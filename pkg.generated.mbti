@@ -23,10 +23,36 @@ pub let min_epoch_minutes : Int64
 // Errors
 
 // Types and methods
+pub(all) struct AccelerationOptions[W] {
+  clone_world_deep : (W) -> W
+  checkpoint_interval : Int32
+  max_checkpoints : Int32
+  estimate_world_size : ((W) -> Int64)?
+  memory_budget : Int64?
+}
+pub fn[W] AccelerationOptions::new((W) -> W, checkpoint_interval? : Int32, max_checkpoints? : Int32, estimate_world_size? : ((W) -> Int64)?, memory_budget? : Int64?) -> Self[W]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AccelerationStats {
+  enabled : Bool
+  frontier_valid : Bool
+  checkpoint_count : Int32
+  estimated_checkpoint_units : Int64
+  frontier_hits : Int32
+  checkpoint_hits : Int32
+  full_replays : Int32
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum ActionCompletionPolicy {
   ApplyAtCompletion
   ApplyAtStart
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ActionDelta[A] {
+  Appended(Int32, Array[ActionRecord[A]])
+  FullResync(Int32, Array[ActionRecord[A]])
 }
 
 #derive(Eq, @debug.Debug)
@@ -68,6 +94,20 @@ pub fn CalendarDate::parse(String) -> Self?
 pub fn CalendarDate::to_epoch_days(Self) -> Int64
 pub fn CalendarDate::try_add_days(Self, Int32) -> Self?
 pub fn CalendarDate::try_from_epoch_days(Int64) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ClockStatus {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  current_time : GameTime
+  carry_seconds : Int32
+  jumps_used : Int32
+  max_jumps : Int32?
+  active_action_count : Int32
+  memory_count : Int32
+  history_epoch : Int32
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum EngineError {
@@ -244,21 +284,31 @@ pub struct TimelineEngine[W, A, E, M, O] {
   memories : Array[M]
   mut jumps_used : Int32
   mut last_report : StepReport[A, M]?
+  // private fields
 }
+pub fn[W, A, E, M, O] TimelineEngine::acceleration_stats(Self[W, A, E, M, O]) -> AccelerationStats
 pub fn[W, A, E, M : Eq, O] TimelineEngine::act(Self[W, A, E, M, O], A) -> Result[StepReport[A, M], EngineError]
+pub fn[W, A, E, M, O] TimelineEngine::actions_since(Self[W, A, E, M, O], Int32, Int32) -> ActionDelta[A]
 pub fn[W, A, E, M, O] TimelineEngine::active_action_count(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(Self[W, A, E, M, O], Int32) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(Self[W, A, E, M, O], Int32) -> Result[StepReport[A, M], EngineError]
+pub fn[W, A, E, M, O] TimelineEngine::clear_checkpoints(Self[W, A, E, M, O]) -> Unit
+pub fn[W, A, E, M, O] TimelineEngine::clock_status(Self[W, A, E, M, O]) -> ClockStatus
+pub fn[W, A, E, M, O] TimelineEngine::disable_acceleration(Self[W, A, E, M, O]) -> Unit
+pub fn[W, A, E, M, O] TimelineEngine::drop_checkpoint_at(Self[W, A, E, M, O], Int32) -> Bool
+pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(Self[W, A, E, M, O], AccelerationOptions[W]) -> Unit
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(Self[W, A, E, M, O], CalendarDate) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_ymd(Self[W, A, E, M, O], Int32, Int32, Int32) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::last_step_report(Self[W, A, E, M, O]) -> StepReport[A, M]?
 pub fn[W, A : Eq, E, M, O] TimelineEngine::load(StoryRules[W, A, E, M, O], SaveData[A, M]) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::memory_count(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(Self[W, A, E, M, O], O) -> Result[ObservationReport[M], EngineError]
+pub fn[W, A, E, M, O] TimelineEngine::recent_actions(Self[W, A, E, M, O], Int32) -> Array[ActionRecord[A]]
 pub fn[W, A, E, M, O] TimelineEngine::save(Self[W, A, E, M, O]) -> SaveData[A, M]
 pub fn[W, A, E, M, O] TimelineEngine::start(StoryRules[W, A, E, M, O]) -> Self[W, A, E, M, O]
 pub fn[W, A, E, M, O] TimelineEngine::try_start(StoryRules[W, A, E, M, O]) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::view(Self[W, A, E, M, O]) -> EngineView[W, A, M]
+pub fn[W, A, E, M, O] TimelineEngine::world_snapshot(Self[W, A, E, M, O]) -> W
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TriggeredEventLog {

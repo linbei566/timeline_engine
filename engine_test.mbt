@@ -811,3 +811,465 @@ test "final_audit: 1000 dense same-minute events settle deterministically via O(
   assert_eq(rep.triggered_events.length(), 1000)
   assert_eq(eng.view().fired_event_ids.length(), 1000)
 }
+
+///|
+fn clone_toy_world(w : ToyWorld) -> ToyWorld {
+  { log: clone_log(w.log), counter: w.counter, blocked_after: w.blocked_after, }
+}
+
+///|
+fn assert_engines_identical(
+  a : @timeline_engine.TimelineEngine[
+    ToyWorld,
+    ToyAction,
+    ToyEvent,
+    ToyMemory,
+    ToyObs,
+  ],
+  b : @timeline_engine.TimelineEngine[
+    ToyWorld,
+    ToyAction,
+    ToyEvent,
+    ToyMemory,
+    ToyObs,
+  ],
+) -> Unit raise {
+  let va = a.view()
+  let vb = b.view()
+  assert_eq(va.world, vb.world)
+  assert_eq(va.current_time, vb.current_time)
+  assert_eq(va.carry_seconds, vb.carry_seconds)
+  assert_eq(va.active_actions, vb.active_actions)
+  assert_eq(va.fired_event_ids, vb.fired_event_ids)
+  assert_eq(va.memories, vb.memories)
+  assert_eq(va.jumps_used, vb.jumps_used)
+  assert_eq(a.world_snapshot(), b.world_snapshot())
+  assert_eq(a.clock_status(), b.clock_status())
+  assert_eq(a.save(), b.save())
+}
+
+///|
+test "v0.2: 4-engine parity across all 16 policies with random cache destruction and intervals 1/2/7/32" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 1, 15).unwrap()
+  let base_events : Array[@timeline_engine.ScheduledEvent[ToyEvent]] = [
+    {
+      id: "e1",
+      at: @timeline_engine.GameTime::new(2025, 1, 1, 10, 10).unwrap(),
+      payload: Ping("1010"),
+    },
+    {
+      id: "e2",
+      at: @timeline_engine.GameTime::new(2025, 1, 2, 10, 0).unwrap(),
+      payload: Ping("d2"),
+    },
+    {
+      id: "e3",
+      at: @timeline_engine.GameTime::new(2025, 1, 3, 10, 10).unwrap(),
+      payload: Ping("d3"),
+    },
+    {
+      id: "e4",
+      at: @timeline_engine.GameTime::new(2025, 1, 5, 10, 0).unwrap(),
+      payload: Ping("d5"),
+    },
+  ]
+  let smos : Array[@timeline_engine.SameMinuteOrder] = [
+    AutoEventsFirst,
+    ActionsFirst,
+  ]
+  let sdjs : Array[@timeline_engine.SameDayJumpPolicy] = [NoOp, Reject]
+  let bops : Array[@timeline_engine.BeforeOriginPolicy] = [
+    Unreachable,
+    ClampToOrigin,
+  ]
+  let acps : Array[@timeline_engine.ActionCompletionPolicy] = [
+    ApplyAtCompletion,
+    ApplyAtStart,
+  ]
+  let intervals : Array[Int32] = [1, 2, 7, 32]
+  let mut seed = 20260201L
+  let mut combo_idx = 0
+  for i = 0; i < smos.length(); i = i + 1 {
+    for j = 0; j < sdjs.length(); j = j + 1 {
+      for k = 0; k < bops.length(); k = k + 1 {
+        for l = 0; l < acps.length(); l = l + 1 {
+          let policy : @timeline_engine.EnginePolicy = {
+            same_minute_order: smos[i],
+            same_day_jump: sdjs[j],
+            before_origin: bops[k],
+            action_completion: acps[l],
+          }
+          let base = make_toy_rules(origin, max_d, base_events, policy~)
+          let rules = {
+            ..base,
+            scheduled_events: fn(w) {
+              let out = base_events.copy()
+              if w.counter > 0 {
+                out.push({
+                  id: "dyn_d4",
+                  at: @timeline_engine.GameTime::new(2025, 1, 4, 10, 5).unwrap(),
+                  payload: Ping("dyn"),
+                })
+              }
+              out
+            },
+            apply_action: fn(w, rec) {
+              let next_log = clone_log(w.log)
+              let mut next_cnt = w.counter
+              match rec.payload {
+                DoWork(lbl, _) => {
+                  next_log.push("act:" + lbl)
+                  if lbl == "arm" {
+                    next_cnt = next_cnt + 1
+                  }
+                }
+              }
+              {
+                world: { ..w, log: next_log, counter: next_cnt, },
+                summary: "work",
+              }
+            },
+          }
+          let interval = intervals[combo_idx % intervals.length()]
+          combo_idx = combo_idx + 1
+
+          // 4 engines: uncached oracle, frontier-only, frontier+checkpoints, random cache destruction
+          let e_oracle = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+          let e_frontier = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+          e_frontier.enable_acceleration(
+            @timeline_engine.AccelerationOptions::new(
+              clone_toy_world,
+              checkpoint_interval=0,
+              max_checkpoints=0,
+            ),
+          )
+          let e_cp = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+          e_cp.enable_acceleration(
+            @timeline_engine.AccelerationOptions::new(
+              clone_toy_world,
+              checkpoint_interval=interval,
+              max_checkpoints=6,
+            ),
+          )
+          let e_chaos = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+          e_chaos.enable_acceleration(
+            @timeline_engine.AccelerationOptions::new(
+              clone_toy_world,
+              checkpoint_interval=1,
+              max_checkpoints=8,
+            ),
+          )
+
+          for step = 0; step < 50; step = step + 1 {
+            seed = (seed * 1103515245L + 12345L) & 0x7fffffffL
+            let chaos_op = (seed % 7L).to_int()
+            if chaos_op == 0 {
+              e_chaos.clear_checkpoints()
+            } else if chaos_op == 1 {
+              ignore(e_chaos.drop_checkpoint_at(0))
+            } else if chaos_op == 2 {
+              let cnt = e_chaos.acceleration_stats().checkpoint_count
+              if cnt > 0 {
+                ignore(e_chaos.drop_checkpoint_at(cnt - 1))
+              }
+            } else if chaos_op == 3 {
+              let cnt = e_chaos.acceleration_stats().checkpoint_count
+              for d = cnt - 1; d >= 0; d = d - 2 {
+                ignore(e_chaos.drop_checkpoint_at(d))
+              }
+            } else if chaos_op == 4 {
+              e_chaos.disable_acceleration()
+            } else if chaos_op == 5 {
+              e_chaos.enable_acceleration(
+                @timeline_engine.AccelerationOptions::new(
+                  clone_toy_world,
+                  checkpoint_interval=2,
+                  max_checkpoints=5,
+                ),
+              )
+            }
+
+            seed = (seed * 1103515245L + 12345L) & 0x7fffffffL
+            let op = (seed % 8L).to_int()
+            if op == 0 {
+              let r0 = e_oracle.act(DoWork("z" + step.to_string(), 0))
+              let r1 = e_frontier.act(DoWork("z" + step.to_string(), 0))
+              let r2 = e_cp.act(DoWork("z" + step.to_string(), 0))
+              let r3 = e_chaos.act(DoWork("z" + step.to_string(), 0))
+              assert_eq(r0, r1)
+              assert_eq(r0, r2)
+              assert_eq(r0, r3)
+            } else if op == 1 {
+              let r0 = e_oracle.act(DoWork("arm", 10))
+              let r1 = e_frontier.act(DoWork("arm", 10))
+              let r2 = e_cp.act(DoWork("arm", 10))
+              let r3 = e_chaos.act(DoWork("arm", 10))
+              assert_eq(r0, r1)
+              assert_eq(r0, r2)
+              assert_eq(r0, r3)
+            } else if op == 2 {
+              // Long action crossing days (exercises ApplyAtStart mid-action rewind!)
+              let r0 = e_oracle.act(DoWork("long" + step.to_string(), 1440))
+              let r1 = e_frontier.act(DoWork("long" + step.to_string(), 1440))
+              let r2 = e_cp.act(DoWork("long" + step.to_string(), 1440))
+              let r3 = e_chaos.act(DoWork("long" + step.to_string(), 1440))
+              assert_eq(r0, r1)
+              assert_eq(r0, r2)
+              assert_eq(r0, r3)
+            } else if op == 3 {
+              let mins = (seed / 7L % 60L).to_int()
+              let r0 = e_oracle.advance_minutes(mins)
+              let r1 = e_frontier.advance_minutes(mins)
+              let r2 = e_cp.advance_minutes(mins)
+              let r3 = e_chaos.advance_minutes(mins)
+              assert_eq(r0, r1)
+              assert_eq(r0, r2)
+              assert_eq(r0, r3)
+            } else if op == 4 {
+              let secs = (seed / 13L % 150L).to_int()
+              let r0 = e_oracle.advance_seconds(secs)
+              let r1 = e_frontier.advance_seconds(secs)
+              let r2 = e_cp.advance_seconds(secs)
+              let r3 = e_chaos.advance_seconds(secs)
+              assert_eq(r0, r1)
+              assert_eq(r0, r2)
+              assert_eq(r0, r3)
+            } else if op == 5 || op == 6 {
+              let day = 1 + (seed / 11L % 8L).to_int()
+              let r0 = e_oracle.jump_to_ymd(2025, 1, day)
+              let r1 = e_frontier.jump_to_ymd(2025, 1, day)
+              let r2 = e_cp.jump_to_ymd(2025, 1, day)
+              let r3 = e_chaos.jump_to_ymd(2025, 1, day)
+              assert_eq(r0, r1)
+              assert_eq(r0, r2)
+              assert_eq(r0, r3)
+            } else {
+              let o0 = e_oracle.observe(Peek)
+              let o1 = e_frontier.observe(Peek)
+              let o2 = e_cp.observe(Peek)
+              let o3 = e_chaos.observe(Peek)
+              assert_eq(o0, o1)
+              assert_eq(o0, o2)
+              assert_eq(o0, o3)
+            }
+
+            assert_engines_identical(e_oracle, e_frontier)
+            assert_engines_identical(e_oracle, e_cp)
+            assert_engines_identical(e_oracle, e_chaos)
+          }
+
+          assert_true(e_frontier.acceleration_stats().frontier_hits > 0)
+          assert_true(e_cp.acceleration_stats().frontier_hits > 0)
+        }
+      }
+    }
+  }
+}
+
+///|
+test "v0.2: ApplyAtStart mid-action rewind rejects future settled_through checkpoint and failed jump never prunes cache" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 8, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 1, 10).unwrap()
+  let evs : Array[@timeline_engine.ScheduledEvent[ToyEvent]] = [
+    {
+      id: "e_d2_09",
+      at: @timeline_engine.GameTime::new(2025, 1, 2, 9, 0).unwrap(),
+      payload: Ping("d2"),
+    },
+    {
+      id: "e_d4_11",
+      at: @timeline_engine.GameTime::new(2025, 1, 4, 11, 0).unwrap(),
+      payload: Ping("d4"),
+    },
+  ]
+  let policy : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    action_completion: ApplyAtStart,
+  }
+  let base = make_toy_rules(origin, max_d, evs, policy~)
+  let blocked_date = @timeline_engine.CalendarDate::new(2025, 1, 2).unwrap()
+  let rules = {
+    ..base,
+    can_arrive: fn(_w, target) {
+      if target.date() == blocked_date {
+        Err("blocked date")
+      } else {
+        Ok(())
+      }
+    },
+  }
+
+  let oracle = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  let accel = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  accel.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=1,
+      max_checkpoints=8,
+    ),
+  )
+
+  // Long 4-day ApplyAtStart action: starts Jan 1 08:00, finishes Jan 5 08:00 -> triggers both e_d2_09 and e_d4_11, creates CP settled at Jan 5
+  assert_true(oracle.act(DoWork("sleep4d", 4 * 1440)) is Ok(_))
+  assert_true(accel.act(DoWork("sleep4d", 4 * 1440)) is Ok(_))
+  assert_eq(accel.acceleration_stats().checkpoint_count, 1)
+  assert_engines_identical(oracle, accel)
+
+  // Failed backward jump to blocked Jan 2 must NOT prune the existing checkpoint!
+  assert_true(oracle.jump_to_ymd(2025, 1, 2) is Err(ArrivalBlocked(_)))
+  assert_true(accel.jump_to_ymd(2025, 1, 2) is Err(ArrivalBlocked(_)))
+  assert_eq(accel.acceleration_stats().checkpoint_count, 1)
+  assert_engines_identical(oracle, accel)
+
+  // Successful backward jump to Jan 3 08:00: sleep4d is STILL kept (action_count=1),
+  // but Jan 5 CP has settled_through > Jan 3 and MUST NOT be reused (e_d4_11 must NOT appear!)
+  assert_true(oracle.jump_to_ymd(2025, 1, 3) is Ok(_))
+  assert_true(accel.jump_to_ymd(2025, 1, 3) is Ok(_))
+  assert_engines_identical(oracle, accel)
+  assert_eq(accel.view().world.log, ["act:sleep4d", "ev:e_d2_09:d2"])
+  assert_eq(accel.acceleration_stats().checkpoint_count, 0)
+  // carry_seconds stays 0 on successful jump per v0.1.0 semantics
+  assert_eq(accel.view().carry_seconds, 0)
+}
+
+///|
+test "v0.2: hostile in-place mutations cannot pollute Frontier/Checkpoints and 9999-12-31 23:59 stays exact" {
+  let origin = @timeline_engine.GameTime::new(9999, 12, 31, 23, 59).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(9999, 12, 31).unwrap()
+  let base = make_toy_rules(origin, max_d, [])
+  let rules = {
+    ..base,
+    scheduled_events: fn(w) {
+      if w.counter > 0 {
+        [{ id: "late_9999", at: origin, payload: Ping("late"), }]
+      } else {
+        []
+      }
+    },
+    prepare_action: fn(w, _now, act) {
+      match act {
+        DoWork("fail_leak", _) => {
+          w.log.push("prep_leak")
+          Err("rejected")
+        }
+        DoWork(_, mins) =>
+          Ok({ duration_minutes: mins, committed_payload: act, })
+      }
+    },
+    apply_action: fn(w, rec) {
+      match rec.payload {
+        DoWork(lbl, _) => {
+          // Deliberately mutate w.log in place!
+          w.log.push("act:" + lbl)
+          {
+            world: {
+              ..w,
+              counter: if lbl == "arm" {
+                w.counter + 1
+              } else {
+                w.counter
+              },
+            },
+            summary: lbl,
+          }
+        }
+      }
+    },
+    observe_world: fn(w, _now, _obs) {
+      w.log.push("obs_leak")
+      Ok({ summary: "ok", fact_id: "f", memories: [], })
+    },
+  }
+
+  let eng = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  eng.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=1,
+      max_checkpoints=4,
+    ),
+  )
+
+  assert_true(eng.act(DoWork("arm", 0)) is Ok(_))
+  assert_true(eng.act(DoWork("fail_leak", 0)) is Err(ActionRejected(_)))
+  assert_true(eng.observe(Peek) is Ok(_))
+  // Hostile external mutations on returned views/snapshots
+  let v = eng.view()
+  v.world.log.push("view_leak")
+  let ws = eng.world_snapshot()
+  ws.log.push("snap_leak")
+
+  // Internal Frontier & Checkpoints must remain 100% clean and 9999-12-31 23:59 event must NOT fire!
+  assert_eq(eng.view().world.log, ["act:arm"])
+  assert_eq(eng.view().fired_event_ids, [])
+  let reloaded = @timeline_engine.TimelineEngine::load(rules, eng.save()).unwrap()
+  assert_eq(reloaded.view().world.log, ["act:arm"])
+}
+
+///|
+test "v0.2: lightweight reads, actions_since rewind epoch resync, and memory_budget eviction" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 12, 31).unwrap()
+  let rules = make_toy_rules(origin, max_d, [])
+  let eng = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  eng.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=2,
+      max_checkpoints=8,
+      estimate_world_size=Some(fn(w) { (w.log.length() * 100 + 100).to_int64() }),
+      memory_budget=Some(1000L),
+    ),
+  )
+
+  // Add 10 actions across days (seq 1..10)
+  for d = 0; d < 10; d = d + 1 {
+    assert_true(eng.act(DoWork("d" + d.to_string(), 1440)) is Ok(_))
+  }
+  let st = eng.clock_status()
+  assert_eq(st.active_action_count, 10)
+  assert_eq(st.history_epoch, 0)
+  assert_eq(eng.recent_actions(3).length(), 3)
+  assert_eq(eng.recent_actions(3)[0].seq, 8)
+  assert_eq(eng.recent_actions(0).length(), 0)
+
+  // Memory budget strictly caps total estimated checkpoint units <= 1000
+  let stats = eng.acceleration_stats()
+  assert_true(stats.estimated_checkpoint_units <= 1000L)
+
+  // Incremental actions_since at same epoch returns Appended delta only
+  assert_true(eng.act(DoWork("d10", 0)) is Ok(_))
+  match eng.actions_since(0, 10) {
+    Appended(ep, delta) => {
+      assert_eq(ep, 0)
+      assert_eq(delta.length(), 1)
+      assert_eq(delta[0].seq, 11)
+    }
+    FullResync(_, _) => fail("expected Appended when epoch unchanged")
+  }
+
+  // Backward jump invalidates tail -> history_epoch increments -> adding new action #12 MUST force FullResync for old epoch 0!
+  assert_true(eng.jump_to_ymd(2025, 1, 5) is Ok(_))
+  assert_true(eng.act(DoWork("branch_new", 0)) is Ok(_))
+  let st2 = eng.clock_status()
+  assert_eq(st2.history_epoch, 1)
+  match eng.actions_since(0, 11) {
+    FullResync(ep, full) => {
+      assert_eq(ep, 1)
+      assert_eq(full.length(), st2.active_action_count)
+      assert_eq(full[full.length() - 1].seq, 12)
+    }
+    Appended(_, _) => fail("expected FullResync after backward rewind")
+  }
+  // Once host adopts epoch 1, subsequent appends resume returning Appended
+  assert_true(eng.act(DoWork("branch_next", 0)) is Ok(_))
+  match eng.actions_since(1, 12) {
+    Appended(ep, delta) => {
+      assert_eq(ep, 1)
+      assert_eq(delta.length(), 1)
+      assert_eq(delta[0].seq, 13)
+    }
+    FullResync(_, _) => fail("expected Appended after resyncing to epoch 1")
+  }
+}
