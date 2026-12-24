@@ -1,0 +1,48 @@
+///|
+/// Tests for Scenario 3: Management Game Deterministic Replay & Cashflow Debugging.
+
+///|
+test "shop_ledger: over-pricing or under-stocking causes day-10 cash crunch; rewind to day 4 fixes balance" {
+  let eng = @shop_ledger.start_shop_session()
+  // Day 1: restock 20 units at cost 8 (160 cash spent -> 40 cash left, 30 stock)
+  assert_true(eng.act(Restock(20, 8)) is Ok(_))
+  // Day 4: jump to 2026-06-04 (09:30), then jump to Day 11 (2026-06-11 09:30) without restocking again
+  assert_true(eng.jump_to_ymd(2026, 6, 4) is Ok(_))
+  // Bad decision on Day 4: raise price to 25 (demand drops to 3/day) and skip restocking
+  assert_true(eng.act(SetPrice(25)) is Ok(_))
+  assert_true(eng.jump_to_ymd(2026, 6, 11) is Ok(_))
+  // Ran out of stock early and failed to cover both rents (250 + 350 = 600)
+  let bad_cash = eng.view().world.cash
+  assert_true(eng.view().world.bankrupt)
+  assert_true(eng.observe(AuditLedger) is Ok(_))
+
+  // Rewind to Day 4 (09:40 -> wait, rewind to Day 3 so Day 4's bad SetPrice(25) is pruned!)
+  assert_true(eng.jump_to_ymd(2026, 6, 3) is Ok(_))
+  assert_eq(eng.view().world.unit_price, 15)
+  // Better decision on Day 3: set sweet-spot price 20 (6 sales/day) and restock 30 units at cost 8 (240)
+  assert_true(eng.act(SetPrice(20)) is Ok(_))
+  assert_true(eng.act(Restock(30, 8)) is Ok(_))
+  // Jump to Day 11 again -> cashflow recovers completely and never goes bankrupt!
+  assert_true(eng.jump_to_ymd(2026, 6, 11) is Ok(_))
+  let good_cash = eng.view().world.cash
+  assert_false(eng.view().world.bankrupt)
+  assert_true(good_cash > bad_cash)
+  assert_true(good_cash > 0)
+  assert_true(eng.observe(AuditLedger) is Ok(_))
+  // Audit memory keeps both the failed run and the fixed run for comparison
+  assert_eq(eng.view().memories.length(), 2)
+}
+
+///|
+test "shop_ledger: identical action sequence produces identical deterministic ledger" {
+  let run_once = fn() {
+    let e = @shop_ledger.start_shop_session()
+    let _ = e.act(Restock(20, 8))
+    let _ = e.jump_to_ymd(2026, 6, 3)
+    let _ = e.act(SetPrice(20))
+    let _ = e.act(Restock(30, 8))
+    let _ = e.jump_to_ymd(2026, 6, 11)
+    e.view().world
+  }
+  assert_eq(run_once(), run_once())
+}

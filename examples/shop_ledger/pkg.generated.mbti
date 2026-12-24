@@ -1,0 +1,50 @@
+// Generated file, DON'T EDIT IT
+package "username/timeline_engine/examples/shop_ledger"
+
+import {
+  "moonbitlang/core/debug",
+  "username/timeline_engine",
+}
+
+// Values
+pub fn shop_story_rules() -> @timeline_engine.StoryRules[ShopWorld, ShopAction, ShopEvent, ShopMemory, ShopObservation]
+
+pub fn start_shop_session() -> @timeline_engine.TimelineEngine[ShopWorld, ShopAction, ShopEvent, ShopMemory, ShopObservation]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum ShopAction {
+  Restock(Int32, Int32)
+  SetPrice(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ShopEvent {
+  DailySales(Int32)
+  RentDue(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ShopMemory {
+  AuditedBalance(String, Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ShopObservation {
+  AuditLedger
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ShopWorld {
+  cash : Int32
+  stock : Int32
+  unit_price : Int32
+  bankrupt : Bool
+  ledger : Array[String]
+}
+
+// Type aliases
+
+// Traits

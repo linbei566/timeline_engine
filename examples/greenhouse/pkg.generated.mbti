@@ -1,0 +1,57 @@
+// Generated file, DON'T EDIT IT
+package "username/timeline_engine/examples/greenhouse"
+
+import {
+  "moonbitlang/core/debug",
+  "username/timeline_engine",
+}
+
+// Values
+pub fn greenhouse_story_rules() -> @timeline_engine.StoryRules[GreenhouseWorld, GreenhouseAction, GreenhouseEvent, GreenhouseMemory, GreenhouseObservation]
+
+pub fn start_greenhouse_session() -> @timeline_engine.TimelineEngine[GreenhouseWorld, GreenhouseAction, GreenhouseEvent, GreenhouseMemory, GreenhouseObservation]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum GreenhouseAction {
+  OpenValve
+  CloseValve
+  WaitHours(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum GreenhouseEvent {
+  Day2Check
+  Day3Settlement
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum GreenhouseMemory {
+  SawPlantOutcome(PlantHealth)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum GreenhouseObservation {
+  InspectPlant
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GreenhouseWorld {
+  valve_open : Bool
+  moisture : Int32
+  plant : PlantHealth
+  notes : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PlantHealth {
+  Seedling
+  Thriving
+  Wilted
+}
+
+// Type aliases
+
+// Traits
