@@ -932,6 +932,9 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
   self : TimelineEngine[W, A, E, M, O],
   target_date : CalendarDate,
 ) -> Result[StepReport[A, M], EngineError] {
+  if !target_date.is_valid() {
+    return Err(InvalidDate(target_date.format()))
+  }
   let from_time = self.current_time
   if target_date == from_time.date() {
     match self.rules.policy.same_day_jump {
@@ -1164,6 +1167,9 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
   if data.next_seq < 1 {
     return Err(CorruptedSave("saved next_seq must be at least 1"))
   }
+  if !data.current_time.is_valid() {
+    return Err(CorruptedSave("saved current_time is not a valid calendar time"))
+  }
   if data.current_time < rules.origin ||
     data.current_time.date() > rules.max_date {
     return Err(CorruptedSave("saved current_time out of bounds"))
@@ -1190,6 +1196,9 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
     let rec = kept[i]
     if rec.seq <= last_seq || rec.seq >= data.next_seq {
       return Err(CorruptedSave("invalid action sequence ordering"))
+    }
+    if !rec.started_at.is_valid() || !rec.completed_at.is_valid() {
+      return Err(CorruptedSave("invalid action calendar timestamps"))
     }
     if rec.started_at < rules.origin || rec.completed_at < rec.started_at {
       return Err(CorruptedSave("invalid action timestamps"))

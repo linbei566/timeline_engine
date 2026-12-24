@@ -53,6 +53,19 @@ pub fn CalendarDate::new(
 }
 
 ///|
+/// Re-validate a CalendarDate struct (guards against invalid struct literals such as Feb 30).
+pub fn CalendarDate::is_valid(self : CalendarDate) -> Bool {
+  CalendarDate::new(self.year, self.month, self.day) is Some(_)
+}
+
+///|
+/// Re-validate a GameTime struct (guards against invalid calendar dates or out-of-range hour/minute).
+pub fn GameTime::is_valid(self : GameTime) -> Bool {
+  GameTime::new(self.year, self.month, self.day, self.hour, self.minute)
+  is Some(_)
+}
+
+///|
 /// Convert a validated Gregorian date into days since 1970-01-01 (Howard Hinnant's O(1) algorithm).
 pub fn CalendarDate::to_epoch_days(self : CalendarDate) -> Int64 {
   let y0 = self.year.to_int64()

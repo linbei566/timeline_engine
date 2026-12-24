@@ -421,3 +421,13 @@ test "load rejects mismatched max_jumps quota and mismatched policy" {
     is Err(SaveVersionMismatch(_)),
   )
 }
+
+///|
+test "review: public date API rejects Feb 30" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let e = @timeline_engine.TimelineEngine::start(make_toy_rules(t, max, []))
+  assert_true(
+    e.jump_to_date({ year: 2020, month: 2, day: 30, }) is Err(InvalidDate(_)),
+  )
+}

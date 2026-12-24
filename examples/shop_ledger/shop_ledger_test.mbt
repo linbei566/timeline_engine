@@ -46,3 +46,24 @@ test "shop_ledger: identical action sequence produces identical deterministic le
   }
   assert_eq(run_once(), run_once())
 }
+
+///|
+test "review: restocking cannot add inventory for free via integer wraparound" {
+  let e = @shop_ledger.start_shop_session()
+  assert_true(e.act(Restock(65536, 65536)) is Err(_))
+}
+
+///|
+test "review: exact balances of both submitted ledger scenarios" {
+  let e = @shop_ledger.start_shop_session()
+  ignore(e.act(Restock(20, 8)).unwrap())
+  ignore(e.jump_to_ymd(2026, 6, 4).unwrap())
+  ignore(e.act(SetPrice(25)).unwrap())
+  ignore(e.jump_to_ymd(2026, 6, 11).unwrap())
+  assert_eq(e.view().world.cash, -50)
+  ignore(e.jump_to_ymd(2026, 6, 3).unwrap())
+  ignore(e.act(SetPrice(20)).unwrap())
+  ignore(e.act(Restock(30, 8)).unwrap())
+  ignore(e.jump_to_ymd(2026, 6, 11).unwrap())
+  assert_eq(e.view().world.cash, 320)
+}

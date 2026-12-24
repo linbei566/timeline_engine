@@ -148,19 +148,23 @@ pub fn shop_story_rules() -> @engine.StoryRules[
     },
     prepare_action: fn(w, _now, act) {
       match act {
-        Restock(units, unit_cost) => {
-          let total = units * unit_cost
+        Restock(units, unit_cost) =>
           if units <= 0 || unit_cost <= 0 {
             Err("进货数量和单价必须大于 0")
-          } else if total > w.cash {
-            Err("现金不足，无法进货")
           } else {
-            Ok({
-              duration_minutes: 30,
-              committed_payload: Restock(units, unit_cost),
-            })
+            let total = units.to_int64() * unit_cost.to_int64()
+            let next_stock = w.stock.to_int64() + units.to_int64()
+            if total > w.cash.to_int64() {
+              Err("现金不足，无法进货")
+            } else if next_stock > 2147483647L {
+              Err("库存超出上限，无法进货")
+            } else {
+              Ok({
+                duration_minutes: 30,
+                committed_payload: Restock(units, unit_cost),
+              })
+            }
           }
-        }
         SetPrice(p) =>
           if p <= 0 {
             Err("售价必须大于 0")
@@ -173,7 +177,7 @@ pub fn shop_story_rules() -> @engine.StoryRules[
       let ledger = clone_ledger(w.ledger)
       match rec.payload {
         Restock(units, unit_cost) => {
-          let total = units * unit_cost
+          let total = (units.to_int64() * unit_cost.to_int64()).to_int()
           let next_cash = w.cash - total
           let next_stock = w.stock + units
           ledger.push(

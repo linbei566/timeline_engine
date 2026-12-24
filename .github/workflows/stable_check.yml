@@ -32,9 +32,10 @@ jobs:
       - name: moon check
         run: moon check --deny-warn
 
-      - name: format diff
+      - name: format and interface diff
         run: |
           moon fmt
+          moon info
           git diff --exit-code
 
       - name: moon test (debug)
@@ -43,8 +44,9 @@ jobs:
       - name: moon test (release)
         run: moon test --target all --release
 
-      - name: build JS web bundle and run CLI demo
+      - name: build JS web bundle, run CLI demo, and verify JS bridge assertions
         run: |
           moon build --target js --release
           moon run cmd/main --target js
           node scripts/build-web.mjs
+          node scripts/check-bridge.mjs

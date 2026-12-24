@@ -18,12 +18,12 @@ It is designed for time-travel narrative games, multi-day life simulations, and 
 
 ### Key Guarantees
 - **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `engine.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
-- **O(1) Gregorian Calendar Clock**: Strict leap-year and invalid-date validation (`2024-02-29` ok, `2026-02-29` rejected), calendar-date jump preserving `HH:MM`, explicit minute advancement, and sub-minute `carry_seconds` accumulation for real-time embedded minigames.
-- **Event vs. Observation Separation**: Forward jumps process scheduled events over `(now, target]` in deterministic `(at, id)` order without auto-granting protagonist knowledge. Read-only `observe()` lets a player witness outcomes without advancing time or polluting action history.
-- **Strict Causality Isolation**: Replay invokes `apply_action(world, record)` using inputs frozen inside `ActionRecord`, with **no access to Layer 2 memories**, no duplicate jump deductions, and no side effects.
-- **Transactional Jumps**: `jump_to_date()` dry-runs bounds, quota, world simulation, and story arrival checks (`can_arrive`) on a shadow state before committing. Any failure leaves state and save snapshots byte-for-byte identical.
+- **O(1) Gregorian Calendar Math**: Strict leap-year and invalid-date validation (`2024-02-29` ok, `2026-02-29` / `2020-02-30` rejected even for raw struct literals), calendar-date jump preserving `HH:MM`, explicit minute advancement, and sub-minute `carry_seconds` accumulation for real-time embedded minigames. (Note: calendar arithmetic is O(1); timeline replay cost scales with retained actions and scheduled events traversed.)
+- **Event vs. Observation Separation**: Forward advancement and full replay share the same monotonic event watermark semantics, preserving same-minute observed order (`after_minute_events`) and preventing dynamically added past events from firing retroactively. Read-only `observe()` lets a player witness outcomes without advancing time or polluting action history.
+- **Strict Causality & Mutable-World Isolation**: Replay invokes `apply_action(world, record)` using inputs frozen inside `ActionRecord`, with **no access to Layer 2 memories**, no duplicate jump deductions, and no side effects. `view()`, `observe()`, `act()`, and transactional `jump_to_date()` operate on freshly rebuilt world copies so in-place callback mutations or external edits to returned views cannot corrupt engine state.
+- **Transactional Jumps & Completion Re-Validation**: `jump_to_date()` dry-runs bounds, quota, world simulation, and story arrival checks (`can_arrive`) before committing; timed actions re-validate preconditions at completion time after intervening events settle so actions overlapping deadlines cannot overwrite settled outcomes.
 - **Pluggable Edge Policies (`EnginePolicy`)**: Same-minute ordering (`AutoEventsFirst` / `ActionsFirst`), same-day jump (`NoOp` / `Reject`), before-origin handling (`Unreachable` / `ClampToOrigin`), and action timing (`ApplyAtCompletion` / `ApplyAtStart`).
-- **Versioned Save Envelopes (`SaveData`)**: Validates `format_version`, `story_id`, `rules_version`, bounds, and chronological integrity before replaying.
+- **Versioned Save Envelopes (`SaveData`, `format_version = 2`)**: Binds `max_jumps` quota and `policy`, validates `format_version`, `story_id`, `rules_version`, `next_seq >= 1`, calendar validity, non-overlapping timestamps, and re-validates every replayed historical action against its contemporaneous world state. Older `format_version = 1` saves are explicitly rejected with `SaveVersionMismatch` rather than silently overwriting progress.
 
 ---
 
@@ -104,8 +104,9 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle and launch the interactive browser demo
+# 4. Build MoonBit -> JS ESM bundle, run bridge assertions, and launch the interactive browser demo
 node scripts/build-web.mjs
+node scripts/check-bridge.mjs
 node scripts/serve-web.mjs
 # Open http://127.0.0.1:4173/ in your browser
 ```

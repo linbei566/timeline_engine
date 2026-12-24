@@ -15,21 +15,7 @@ let session_ref : Ref[
 
 ///|
 fn json_escape(s : String) -> String {
-  let buf = StringBuilder()
-  buf.write_char('"')
-  for i = 0; i < s.length(); i = i + 1 {
-    let ch = s[i]
-    match ch {
-      '"' => buf.write_string("\\\"")
-      '\\' => buf.write_string("\\\\")
-      '\n' => buf.write_string("\\n")
-      '\r' => buf.write_string("\\r")
-      '\t' => buf.write_string("\\t")
-      _ => buf.write_char(ch.unsafe_to_char())
-    }
-  }
-  buf.write_char('"')
-  buf.to_string()
+  Json::string(s).stringify()
 }
 
 ///|
