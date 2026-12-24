@@ -1,0 +1,9 @@
+import {
+  "linbei566/timeline_engine" @engine,
+}
+
+pkgtype(kind: "executable")
+
+options(
+  targets: { "clock_js.mbt": [ "js" ], "clock_nonjs.mbt": [ "not", "js" ] },
+)

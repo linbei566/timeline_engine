@@ -74,10 +74,12 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
   - **10,240** fixed-seed random sequences (**532,466** paired operations across all 16 `EnginePolicy` combinations) against an independent reference scheduler with acceleration enabled: **0 failures**.
   - **300/300** bit-identical cross-version parity against the frozen **`v0.1.0` (`dd16504`)** release bundle (`frontier_hits=601`, `full_replays=0`).
 - **Dual-Profile Adversarial Harness**: **28/28** bridge, acceleration hit/rewind resync, transactional save-bounds rollback, storage migration, multi-tab concurrency (including cloned `sessionStorage` duplicated tabs), wide-branch O(1) index, and static-server probes passing on both `--debug` and `--release` JS bundles.
-- **Measured `v0.1.0` → `v0.2.0` Speedups (Node v24.16 / i7-14700HX, JS Release)**:
-  - **10,000-action compact core timeline**: `1,413.8 ms` → **`8.13 ms`** (**173.8× faster**, `0.0008 ms/act`); 100× `world_snapshot()`: `25.19 ms` → **`0.029 ms`** (**881× faster**); 90%/50%/25% backward rewinds hit checkpoints with **0 full replays**.
-  - **500-action real `time_capsule` bridge** (including growing `chat_log` & full JSON view per step): `7,197.9 ms` (`14.40 ms/act`) → **`625.1 ms`** (`1.25 ms/act`, **11.5× faster**).
-  - **Full 14-year dual-timeline causality loop** (16 ops, 2 rewinds, 2 jumps to 2026): `1.80 ms` → **`0.52 ms`** p50 (**3.5× faster**).
+- **Measured `v0.1.0` → `v0.2.0` Speedups (Interleaved 3-Round Medians, Node v24.16 / i7-14700HX, JS Release)**:
+  - **Reproducible Compact Core (`moon run cmd/bench --target js --release`)**:
+    - `N = 500` acts: `4.37 ms` → **`1.18 ms`** (**3.7×**); 100× `world_snapshot()`: `1.24 ms` → **`0.01 ms`** (**85.7×**).
+    - `N = 2,000` acts: `53.46 ms` → **`4.52 ms`** (**11.8×**); 100× `world_snapshot()`: `4.60 ms` → **`0.01 ms`** (**511×**).
+    - `N = 10,000` acts: `1,208.68 ms` → **`6.80 ms`** (**177.7×**, `0.0007 ms/act`); 100× `world_snapshot()`: `23.29 ms` → **`0.01 ms`** (**2,708×**); 90%/50%/25% rewinds hit checkpoints with **`full_replays = 0`**.
+  - **Real `time_capsule` Bridge (`node scripts/bench.mjs`)**: Full 14-year dual-timeline causality loop reaches **`0.52 ms`** p50; 500-step full-JSON bridge improves ~**2.15×** under same-load interleaved A/B runs (dominated by per-step full JSON serialization of 1,000 chat messages + 500 actions, motivating the new `clock_status` / `world_snapshot` / `actions_since` APIs).
   - **1,000 dense same-minute scheduled events**: `6,458 ms` → **`107 ms`** advance / **`102 ms`** view (**60× faster**).
   - **O(1) Gregorian calendar jump + validation**: **3.65M ops/s** (`0.27 µs/op`); **4,000-memory JSON decode**: **8.90 ms** p50.
 
@@ -98,7 +100,9 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
 │   ├── time_capsule/              # Scenario 1: Time Capsule + JSON save codec + 0.1->0.2 migrator + tests
 │   ├── greenhouse/                # Scenario 2: Greenhouse Watering + tests
 │   └── shop_ledger/               # Scenario 3: Management Cashflow Replay (64-bit ledger) + tests
-├── cmd/main/                      # Headless CLI demo (runs without browser)
+├── cmd/
+│   ├── main/                      # Headless CLI demo (runs without browser)
+│   └── bench/                     # Reproducible 3-round interleaved core scaling benchmark (500/2k/10k)
 ├── web_bridge/                    # MoonBit foreign_library ESM bridge + target-conditional JS type guards
 ├── web/                           # Vanilla HTML/CSS/JS demo + modular Layer 3 guide/migration store (guide_store.js)
 ├── scripts/
@@ -132,9 +136,10 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle (debug & release), run 28 adversarial probes, and benchmark
+# 4. Build MoonBit -> JS ESM bundle (debug & release), run 28 adversarial probes, and run both benchmarks
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
+moon run cmd/bench --target js --release
 node scripts/bench.mjs
 
 # 5. Verify mooncakes.io package manifest and launch the interactive browser demo

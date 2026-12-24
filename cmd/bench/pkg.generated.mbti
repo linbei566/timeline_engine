@@ -1,0 +1,32 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/cmd/bench"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+type BenchAction
+
+#derive(Eq, @debug.Debug)
+type BenchEvent
+
+#derive(Eq, @debug.Debug)
+type BenchMem
+
+#derive(Eq, @debug.Debug)
+type BenchObs
+
+type BenchSample
+
+#derive(Eq, @debug.Debug)
+type BenchWorld
+
+// Type aliases
+
+// Traits
