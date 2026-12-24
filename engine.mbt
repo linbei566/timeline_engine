@@ -433,6 +433,14 @@ fn[W, A, E, M, O] run_forward_events(
 }
 
 ///|
+fn shift_minute_clamped(t : GameTime, delta : Int64) -> GameTime {
+  match t.try_add_minutes(delta) {
+    Some(next) => next
+    None => t
+  }
+}
+
+///|
 /// Pure deterministic full replay from `rules.origin` up to `target_time`,
 /// sharing the exact same monotonic event watermark semantics as live execution
 /// and honoring each record's `after_minute_events` boundary.
@@ -444,7 +452,7 @@ fn[W, A, E, M, O] replay_world_to(
   let mut w = (rules.initial_world)()
   let fired : Array[String] = []
   let logs : Array[TriggeredEventLog] = []
-  let mut watermark = rules.origin.add_minutes(1L)
+  let mut watermark = shift_minute_clamped(rules.origin, 1L)
   let mut idx = 0
   let total_actions = kept_actions.length()
   while true {
@@ -471,7 +479,7 @@ fn[W, A, E, M, O] replay_world_to(
         let outcome = (rules.apply_action)(w, rec)
         w = outcome.world
         let next_floor = if rec.after_minute_events {
-          act_t.add_minutes(1L)
+          shift_minute_clamped(act_t, 1L)
         } else {
           act_t
         }
@@ -498,7 +506,7 @@ fn[W, A, E, M, O] replay_world_to(
           let outcome = (rules.apply_action)(w, rec)
           w = outcome.world
           let next_floor = if rec.after_minute_events {
-            act_t.add_minutes(1L)
+            shift_minute_clamped(act_t, 1L)
           } else {
             act_t
           }
@@ -522,7 +530,7 @@ fn[W, A, E, M, O] replay_and_validate_to(
   let mut w = (rules.initial_world)()
   let mut fired : Array[String] = []
   let logs : Array[TriggeredEventLog] = []
-  let mut watermark = rules.origin.add_minutes(1L)
+  let mut watermark = shift_minute_clamped(rules.origin, 1L)
   for i = 0; i < kept_actions.length(); i = i + 1 {
     let rec = kept_actions[i]
     // Settle all events up to rec.started_at before checking start preconditions.
@@ -539,7 +547,7 @@ fn[W, A, E, M, O] replay_and_validate_to(
       logs.push(l_start[j])
     }
     if rec.started_at >= watermark {
-      watermark = max_time(watermark, rec.started_at.add_minutes(1L))
+      watermark = max_time(watermark, shift_minute_clamped(rec.started_at, 1L))
     }
     let prepared = match
       (rules.prepare_action)(w, rec.started_at, rec.payload) {
@@ -578,18 +586,30 @@ fn[W, A, E, M, O] replay_and_validate_to(
         ),
       )
     }
+    if expected_end.date() > rules.max_date {
+      return Err(
+        CorruptedSave(
+          "replayed action #" +
+          rec.seq.to_string() +
+          " completed_at exceeds rules.max_date",
+        ),
+      )
+    }
     match rules.policy.action_completion {
       ApplyAtStart => {
         let act_out = (rules.apply_action)(w, rec)
         w = act_out.world
-        watermark = max_time(watermark, rec.started_at.add_minutes(1L))
+        watermark = max_time(
+          watermark,
+          shift_minute_clamped(rec.started_at, 1L),
+        )
       }
       ApplyAtCompletion => {
         if rec.completed_at > rec.started_at {
           let pre_end = if rec.after_minute_events {
             rec.completed_at
           } else {
-            rec.completed_at.add_minutes(-1L)
+            shift_minute_clamped(rec.completed_at, -1L)
           }
           let (w_mid, f_mid, l_mid) = run_forward_window(
             rules, w, fired, watermark, pre_end,
@@ -600,7 +620,7 @@ fn[W, A, E, M, O] replay_and_validate_to(
             logs.push(l_mid[j])
           }
           if pre_end >= watermark {
-            watermark = max_time(watermark, pre_end.add_minutes(1L))
+            watermark = max_time(watermark, shift_minute_clamped(pre_end, 1L))
           }
           match (rules.prepare_action)(w, rec.completed_at, rec.payload) {
             Err(reason) =>
@@ -618,7 +638,10 @@ fn[W, A, E, M, O] replay_and_validate_to(
         let act_out = (rules.apply_action)(w, rec)
         w = act_out.world
         if rec.after_minute_events {
-          watermark = max_time(watermark, rec.completed_at.add_minutes(1L))
+          watermark = max_time(
+            watermark,
+            shift_minute_clamped(rec.completed_at, 1L),
+          )
         } else {
           watermark = max_time(watermark, rec.completed_at)
         }
@@ -928,7 +951,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
         }
         ActionsFirst => {
           if completed_at > from_time {
-            let before_end = completed_at.add_minutes(-1L)
+            let before_end = shift_minute_clamped(completed_at, -1L)
             if before_end > from_time {
               let (w1, f1, l1) = run_forward_events(
                 self.rules,
@@ -1028,7 +1051,10 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
   if target_date > self.rules.max_date {
     return Err(AfterMaxDate)
   }
-  let mut target_time = from_time.with_date(target_date)
+  let mut target_time = match from_time.try_with_date(target_date) {
+    Some(t) => t
+    None => return Err(InvalidDate(target_date.format()))
+  }
   if target_time < self.rules.origin {
     match self.rules.policy.before_origin {
       Unreachable => return Err(BeforeOrigin)
@@ -1195,6 +1221,9 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
   data : SaveData[A, M],
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
+  if !rules.origin.is_valid() || !rules.max_date.is_valid() {
+    return Err(CorruptedSave("story rules contain invalid calendar bounds"))
+  }
   if data.format_version != current_save_format_version {
     return Err(
       SaveVersionMismatch(
@@ -1274,6 +1303,15 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
     }
     if rec.started_at < rules.origin || rec.completed_at < rec.started_at {
       return Err(CorruptedSave("invalid action timestamps"))
+    }
+    if rec.completed_at.date() > rules.max_date {
+      return Err(
+        CorruptedSave(
+          "action #" +
+          rec.seq.to_string() +
+          " completed_at exceeds rules.max_date",
+        ),
+      )
     }
     let expected_after = expected_after_minute_events(
       rules.policy,

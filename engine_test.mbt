@@ -122,14 +122,16 @@ test "calendar validation, leap years, cross-year and epoch roundtrip" {
   assert_true(@timeline_engine.CalendarDate::new(2026, 13, 1) is None)
   let leap = @timeline_engine.CalendarDate::new(2024, 2, 29).unwrap()
   assert_eq(
-    @timeline_engine.CalendarDate::from_epoch_days(leap.to_epoch_days()),
+    @timeline_engine.CalendarDate::try_from_epoch_days(leap.to_epoch_days()).unwrap(),
     leap,
   )
   let year_end = @timeline_engine.GameTime::new(2026, 12, 31, 23, 50).unwrap()
-  let next_year = year_end.add_minutes(25L)
+  let next_year = year_end.try_add_minutes(25L).unwrap()
   assert_eq(next_year.format(), "2027-01-01 00:15")
   assert_eq(
-    @timeline_engine.GameTime::from_epoch_minutes(next_year.to_epoch_minutes()),
+    @timeline_engine.GameTime::try_from_epoch_minutes(
+      next_year.to_epoch_minutes(),
+    ).unwrap(),
     next_year,
   )
   assert_eq(
@@ -293,7 +295,7 @@ test "review: ActionsFirst must preserve events already observed before zero min
   let r = make_toy_rules(
     t,
     max,
-    [{ id: "a", at: t.add_minutes(10L), payload: Ping("A"), }],
+    [{ id: "a", at: t.try_add_minutes(10L).unwrap(), payload: Ping("A"), }],
     policy~,
   )
   let e = @timeline_engine.TimelineEngine::start(r)
@@ -313,7 +315,7 @@ test "review: dynamic events cannot retroactively fire on load" {
     ..base,
     scheduled_events: fn(w) {
       if w.counter >= 10 {
-        [{ id: "a", at: t.add_minutes(5L), payload: Ping("A"), }]
+        [{ id: "a", at: t.try_add_minutes(5L).unwrap(), payload: Ping("A"), }]
       } else {
         []
       }
@@ -338,7 +340,7 @@ test "ActionsFirst interleaved same-minute timed action -> event -> zero-minute 
   let r = make_toy_rules(
     t,
     max,
-    [{ id: "a", at: t.add_minutes(10L), payload: Ping("A"), }],
+    [{ id: "a", at: t.try_add_minutes(10L).unwrap(), payload: Ping("A"), }],
     policy~,
   )
   let e = @timeline_engine.TimelineEngine::start(r)
@@ -356,8 +358,8 @@ test "review: rejected arrival cannot change a mutable world" {
   let base = make_toy_rules(
     t,
     max,
-    [{ id: "a", at: t.add_minutes(10L), payload: Ping("A"), }],
-    blocked_after=Some(t.add_minutes(15L)),
+    [{ id: "a", at: t.try_add_minutes(10L).unwrap(), payload: Ping("A"), }],
+    blocked_after=Some(t.try_add_minutes(15L).unwrap()),
   )
   let r = {
     ..base,
@@ -437,7 +439,7 @@ test "audit: tampered after_minute_events flag is rejected by load" {
   let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
   let max = @timeline_engine.CalendarDate::new(2100, 12, 31).unwrap()
   let rules = make_toy_rules(origin, max, [
-    { id: "e", at: origin.add_minutes(10L), payload: Ping("E"), },
+    { id: "e", at: origin.try_add_minutes(10L).unwrap(), payload: Ping("E"), },
   ])
   let eng = @timeline_engine.TimelineEngine::start(rules)
   assert_true(eng.act(DoWork("work", 10)) is Ok(_))
@@ -551,4 +553,48 @@ test "audit: checked calendar arithmetic guards invalid structs and extreme epoc
   assert_true(min_t.try_add_minutes(-1L) is None)
   let max_t = @timeline_engine.GameTime::new(9999, 12, 31, 23, 59).unwrap()
   assert_true(max_t.try_add_minutes(1L) is None)
+}
+
+///|
+test "audit2: ApplyAtStart load rejects forged action completing after rules.max_date" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2020, 1, 10).unwrap()
+  let policy : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    action_completion: ApplyAtStart,
+  }
+  let rules = make_toy_rules(origin, max, [], policy~)
+  let live = @timeline_engine.TimelineEngine::start(rules)
+  // Completing on 2020-01-11 (max_date + 1) is rejected live
+  assert_true(live.act(DoWork("over", 14400)) is Err(AfterMaxDate))
+  // Forged SaveData with completed_at = 2020-01-11 10:00 must also be rejected on load
+  let bad_rec : @timeline_engine.ActionRecord[ToyAction] = {
+    seq: 1,
+    started_at: origin,
+    completed_at: origin.try_add_minutes(14400L).unwrap(),
+    payload: DoWork("over", 14400),
+    after_minute_events: true,
+  }
+  let forged : @timeline_engine.SaveData[ToyAction, ToyMemory] = {
+    format_version: @timeline_engine.current_save_format_version,
+    story_id: "core.toy",
+    rules_version: "1.0.0",
+    max_jumps: None,
+    policy,
+    current_time: origin,
+    carry_seconds: 0,
+    next_seq: 2,
+    active_actions: [bad_rec],
+    memories: [],
+    jumps_used: 0,
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, forged)
+    is Err(CorruptedSave(_)),
+  )
+  // Exact boundary completing on 2020-01-10 10:00 (== max_date) is accepted both live and on load
+  assert_true(live.act(DoWork("exact", 12960)) is Ok(_))
+  assert_true(live.jump_to_date(origin.date()) is Ok(_))
+  let reloaded = @timeline_engine.TimelineEngine::load(rules, live.save()).unwrap()
+  assert_eq(reloaded.view().world.log, ["act:exact"])
 }

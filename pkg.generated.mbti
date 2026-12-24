@@ -57,8 +57,10 @@ pub(all) struct CalendarDate {
   month : Int32
   day : Int32
 }
+#deprecated
 pub fn CalendarDate::add_days(Self, Int32) -> Self
 pub fn CalendarDate::format(Self) -> String
+#deprecated
 pub fn CalendarDate::from_epoch_days(Int64) -> Self
 pub fn CalendarDate::is_valid(Self) -> Bool
 pub fn CalendarDate::new(Int32, Int32, Int32) -> Self?
@@ -120,10 +122,13 @@ pub(all) struct GameTime {
   hour : Int32
   minute : Int32
 }
+#deprecated
 pub fn GameTime::add_days(Self, Int32) -> Self
+#deprecated
 pub fn GameTime::add_minutes(Self, Int64) -> Self
 pub fn GameTime::date(Self) -> CalendarDate
 pub fn GameTime::format(Self) -> String
+#deprecated
 pub fn GameTime::from_epoch_minutes(Int64) -> Self
 pub fn GameTime::is_valid(Self) -> Bool
 pub fn GameTime::new(Int32, Int32, Int32, Int32, Int32) -> Self?
@@ -132,6 +137,7 @@ pub fn GameTime::to_epoch_minutes(Self) -> Int64
 pub fn GameTime::try_add_minutes(Self, Int64) -> Self?
 pub fn GameTime::try_from_epoch_minutes(Int64) -> Self?
 pub fn GameTime::try_with_date(Self, CalendarDate) -> Self?
+#deprecated
 pub fn GameTime::with_date(Self, CalendarDate) -> Self
 
 #derive(Eq, @debug.Debug)

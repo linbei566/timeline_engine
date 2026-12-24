@@ -343,7 +343,11 @@ pub fn smoke_jump_date(
     Some(now) =>
       match @engine.CalendarDate::new(target_y, target_m, target_d) {
         None => "ERR:invalid_target_date"
-        Some(target) => "OK:" + now.with_date(target).format()
+        Some(target) =>
+          match now.try_with_date(target) {
+            Some(next) => "OK:" + next.format()
+            None => "ERR:invalid_date_combination"
+          }
       }
   }
 }
