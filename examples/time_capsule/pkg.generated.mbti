@@ -21,6 +21,8 @@ pub fn load_capsule_from_json(String, config? : CapsuleConfig) -> Result[@timeli
 
 pub fn load_capsule_preserving_save_config(String, host_config~ : CapsuleConfig) -> Result[(@timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation], Int32?), @timeline_engine.EngineError]
 
+pub let max_answer_chars : Int32
+
 pub let max_save_json_chars : Int32
 
 pub let max_saved_actions : Int32
@@ -32,6 +34,8 @@ pub fn migrate_capsule_save_0_1_to_0_2(String, host_config~ : CapsuleConfig) -> 
 pub fn sanitize_utf16(String) -> String
 
 pub fn start_capsule_session(config? : CapsuleConfig) -> @timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation]
+
+pub fn try_encode_save_json(@timeline_engine.SaveData[CapsuleAction, CapsuleMemory]) -> Result[String, @timeline_engine.EngineError]
 
 // Errors
 

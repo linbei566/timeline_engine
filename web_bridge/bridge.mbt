@@ -423,10 +423,27 @@ pub fn tc_view() -> String {
 }
 
 ///|
+fn action_capacity_ok() -> Bool {
+  session_ref.val.view().active_actions.length() < @tc.max_saved_actions
+}
+
+///|
+fn action_capacity_err_json() -> String {
+  invalid_arg_json(
+    "当前时间线有效行动数已达存档上限（" +
+    @tc.max_saved_actions.to_string() +
+    "），无法继续新增",
+  )
+}
+
+///|
 #export_name("tc_sleep_days")
 pub fn tc_sleep_days(days : Int32) -> String {
   if !js_is_strict_i32(days) {
     return invalid_arg_json("睡眠天数必须为 32 位整数")
+  }
+  if !action_capacity_ok() {
+    return action_capacity_err_json()
   }
   wrap_step_result(session_ref.val.act(SleepDays(days)))
 }
@@ -452,6 +469,9 @@ pub fn tc_advance_seconds(seconds : Int32) -> String {
 ///|
 #export_name("tc_ask_favorite")
 pub fn tc_ask_favorite() -> String {
+  if !action_capacity_ok() {
+    return action_capacity_err_json()
+  }
   wrap_step_result(session_ref.val.act(AskDeskMateFavorite))
 }
 
@@ -461,18 +481,27 @@ pub fn tc_write_answer(answer : String) -> String {
   if !js_is_strict_string(answer) {
     return invalid_arg_json("答案必须为字符串")
   }
+  if !action_capacity_ok() {
+    return action_capacity_err_json()
+  }
   wrap_step_result(session_ref.val.act(WriteAnswer(answer)))
 }
 
 ///|
 #export_name("tc_seal_capsule")
 pub fn tc_seal_capsule() -> String {
+  if !action_capacity_ok() {
+    return action_capacity_err_json()
+  }
   wrap_step_result(session_ref.val.act(SealCapsule))
 }
 
 ///|
 #export_name("tc_make_bet")
 pub fn tc_make_bet() -> String {
+  if !action_capacity_ok() {
+    return action_capacity_err_json()
+  }
   wrap_step_result(session_ref.val.act(MakeColaBet))
 }
 
@@ -544,15 +573,24 @@ pub fn tc_read_chat() -> String {
 
 ///|
 /// Export current Layer 1 + Layer 2 session state as validated JSON string.
+/// Enforces symmetric size/count bounds via `try_encode_save_json` so any `ok: true` export is re-importable.
 /// Layer 3 (cross-save player guide) is excluded by design.
 #export_name("tc_export_save")
 pub fn tc_export_save() -> String {
-  let raw_save = @tc.encode_save_json(session_ref.val.save())
-  "{\"ok\":true,\"save_json\":" +
-  json_escape(raw_save) +
-  ",\"state\":" +
-  encode_view_json(session_ref.val) +
-  "}"
+  match @tc.try_encode_save_json(session_ref.val.save()) {
+    Ok(raw_save) =>
+      "{\"ok\":true,\"save_json\":" +
+      json_escape(raw_save) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+    Err(e) =>
+      "{\"ok\":false,\"error\":" +
+      json_escape(error_message(e)) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+  }
 }
 
 ///|
@@ -575,13 +613,20 @@ pub fn tc_import_save(save_json : String) -> String {
   }
   match
     @tc.load_capsule_preserving_save_config(save_json, host_config=host_cfg) {
-    Ok((restored, bound_limit)) => {
-      // Pre-encode before committing so a save can never poison subsequent exports
-      let _ = @tc.encode_save_json(restored.save())
-      session_ref.val = restored
-      active_max_jumps_ref.val = bound_limit
-      "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
-    }
+    Ok((restored, bound_limit)) =>
+      match @tc.try_encode_save_json(restored.save()) {
+        Ok(_) => {
+          session_ref.val = restored
+          active_max_jumps_ref.val = bound_limit
+          "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
+        }
+        Err(e) =>
+          "{\"ok\":false,\"error\":" +
+          json_escape(error_message(e)) +
+          ",\"state\":" +
+          encode_view_json(session_ref.val) +
+          "}"
+      }
     Err(e) =>
       "{\"ok\":false,\"error\":" +
       json_escape(error_message(e)) +

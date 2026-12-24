@@ -647,3 +647,27 @@ test "audit2: memories UTF-16 surrogate rejected, sanitize_utf16 prevents encode
   let decoded = @time_capsule.decode_save_json(many_json).unwrap()
   assert_eq(decoded.memories.length(), 600)
 }
+
+///|
+test "audit3: WriteAnswer max_answer_chars and try_encode_save_json enforce symmetric live/export/decode bounds" {
+  let eng = @time_capsule.start_capsule_session()
+  ignore(eng.act(SleepDays(1)).unwrap())
+  // Build exact max_answer_chars (200) and over-limit (201) answers
+  let ok_buf = StringBuilder()
+  for i = 0; i < @time_capsule.max_answer_chars; i = i + 1 {
+    let _ = i
+    ok_buf.write_char('a')
+  }
+  let max_ans = ok_buf.to_string()
+  let over_ans = max_ans + "x"
+  // Over-limit answer rejected at live prepare_action
+  assert_true(eng.act(WriteAnswer(over_ans)) is Err(ActionRejected(_)))
+  // Exact max_answer_chars succeeds live -> try_encode -> decode -> load roundtrip
+  assert_true(eng.act(WriteAnswer(max_ans)) is Ok(_))
+  let encoded = @time_capsule.try_encode_save_json(eng.save()).unwrap()
+  let loaded = @time_capsule.load_capsule_from_json(encoded).unwrap()
+  assert_eq(loaded.view().world.answer, Some(max_ans))
+  // Over-limit answer inside raw JSON is also rejected by decode_save_json
+  let bad_json = encoded.replace(old=max_ans, new=over_ans)
+  assert_true(@time_capsule.decode_save_json(bad_json) is Err(CorruptedSave(_)))
+}

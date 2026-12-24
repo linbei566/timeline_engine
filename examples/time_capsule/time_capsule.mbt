@@ -99,6 +99,10 @@ pub fn CapsuleConfig::default() -> CapsuleConfig {
 pub let current_capsule_rules_version : String = "0.2.0"
 
 ///|
+/// Maximum UTF-16 code units allowed in a capsule answer (enforced symmetrically by live act and save codec).
+pub let max_answer_chars : Int32 = 200
+
+///|
 pub fn is_well_formed_utf16(s : String) -> Bool {
   let len = s.length()
   let mut i = 0
@@ -330,6 +334,12 @@ pub fn capsule_story_rules(
               Err("时间胶囊活动尚未开放（次日 14:00 开放）")
             } else if trimmed == "" {
               Err("答案不能为空")
+            } else if trimmed.length() > max_answer_chars {
+              Err(
+                "答案长度超出上限（最多 " +
+                max_answer_chars.to_string() +
+                " 个字符）",
+              )
             } else {
               match world.capsule_status {
                 Draft =>

@@ -14,10 +14,29 @@ export const LEGACY_KEYS = {
 };
 
 export const GUIDE_TAB_LOG_PREFIX = 'mbt_timeline_guide_tab_v2:';
+const TAB_ID_SESSION_KEY = 'mbt_timeline_tab_id_v2';
 export const MAX_GUIDE_NODES = 10000;
+export const STALE_TAB_LOG_MS = 5000;
+export const MAX_PEER_TAB_LOGS = 4;
 
 function defaultStorage() {
   return typeof globalThis !== 'undefined' ? globalThis.localStorage : null;
+}
+
+function getOrCreateSessionTabId() {
+  try {
+    const ss = typeof globalThis !== 'undefined' ? globalThis.sessionStorage : null;
+    if (ss) {
+      const existing = ss.getItem(TAB_ID_SESSION_KEY);
+      if (existing && typeof existing === 'string') return existing;
+      const fresh = `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      ss.setItem(TAB_ID_SESSION_KEY, fresh);
+      return fresh;
+    }
+  } catch {
+    // ignore sessionStorage restrictions
+  }
+  return `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export function safeStorageSet(key, value, storage = defaultStorage()) {
@@ -71,6 +90,7 @@ export function createEmptyGuide() {
   return {
     version: 2,
     rev: 0,
+    lastWriter: '',
     rootId: 'root',
     nextId: 1,
     nodes: {
@@ -98,10 +118,67 @@ export function isValidGuideShape(parsed) {
 }
 
 /**
- * Ensure a child node exists under `parentId` keyed structurally by `(kind, stepKey)`.
- * Enforces `MAX_GUIDE_NODES` cleanly (reporting `{ id, truncated }` rather than silently truncating deep paths).
+ * Infer canonical v2 `(stepKey, legacyKey)` for legacy v1 guide nodes that lacked `stepKey`:
+ * - Known Time Capsule action labels map directly to MoonBit's canonical `action_key`.
+ * - Legacy v1 outcome IDs (`...::out:<fact_id>`) extract `<fact_id>` directly.
+ * - Any remaining custom/unrecognized legacy node keeps `legacyKey: true` so the first matching
+ *   canonical record upgrades it in-place rather than creating a duplicate sibling.
  */
-export function ensureChildInGuide(guide, parentId, kind, stepKey, label) {
+export function inferLegacyStepKey(srcId, child) {
+  if (typeof child.stepKey === 'string') {
+    return {
+      stepKey: child.stepKey,
+      legacyKey: Boolean(child.legacyKey),
+    };
+  }
+  const label = child.label;
+  if (child.kind === 'action') {
+    if (label === '问同桌最爱吃什么') {
+      return { stepKey: 'ask_favorite', legacyKey: false };
+    }
+    if (label === '封存时间胶囊') {
+      return { stepKey: 'seal_capsule', legacyKey: false };
+    }
+    if (label === '和同桌打赌一瓶可乐') {
+      return { stepKey: 'make_bet', legacyKey: false };
+    }
+    const ansMatch = /^写下答案「([\s\S]*)」$/.exec(label);
+    if (ansMatch) {
+      return { stepKey: `write_answer:${JSON.stringify(ansMatch[1])}`, legacyKey: false };
+    }
+    const sleepMatch = /^睡 (\d+) 天$/.exec(label);
+    if (sleepMatch) {
+      return { stepKey: `sleep_days:${sleepMatch[1]}`, legacyKey: false };
+    }
+    return { stepKey: label, legacyKey: true };
+  }
+  if (child.kind === 'outcome') {
+    if (typeof srcId === 'string') {
+      const marker = '::out:';
+      const idx = srcId.lastIndexOf(marker);
+      if (idx !== -1) {
+        const factId = srcId.slice(idx + marker.length);
+        if (factId) return { stepKey: factId, legacyKey: false };
+      }
+    }
+    return { stepKey: label, legacyKey: true };
+  }
+  return { stepKey: label, legacyKey: true };
+}
+
+/**
+ * Ensure a child node exists under `parentId` keyed structurally by `(kind, stepKey)`.
+ * Upgrades matching `legacyKey` nodes in-place so migrated v1 nodes never split into duplicate branches.
+ * Enforces `MAX_GUIDE_NODES` cleanly (reporting `{ id, truncated }` rather than silently dropping deep paths).
+ */
+export function ensureChildInGuide(
+  guide,
+  parentId,
+  kind,
+  stepKey,
+  label,
+  legacyKey = false,
+) {
   const parent = guide.nodes[parentId];
   if (!parent || !Array.isArray(parent.children)) {
     return { id: parentId, truncated: false };
@@ -111,17 +188,41 @@ export function ensureChildInGuide(guide, parentId, kind, stepKey, label) {
     const existing = guide.nodes[existingId];
     if (existing && existing.kind === kind && existing.stepKey === stepKey) {
       existing.label = label;
+      if (!legacyKey && existing.legacyKey) {
+        delete existing.legacyKey;
+      }
       return { id: existingId, truncated: false };
     }
   }
 
-  if (Object.keys(guide.nodes).length >= MAX_GUIDE_NODES) {
+  // Upgrade unrecognized legacy fallback node in-place when canonical record arrives
+  if (!legacyKey) {
+    for (const existingId of parent.children) {
+      const existing = guide.nodes[existingId];
+      if (
+        existing &&
+        existing.legacyKey === true &&
+        existing.kind === kind &&
+        existing.label === label
+      ) {
+        existing.stepKey = stepKey;
+        delete existing.legacyKey;
+        return { id: existingId, truncated: false };
+      }
+    }
+  }
+
+  const nodeCount =
+    typeof guide._nodeCount === 'number'
+      ? guide._nodeCount
+      : (guide._nodeCount = Object.keys(guide.nodes).length);
+  if (nodeCount >= MAX_GUIDE_NODES) {
     guide._truncated = true;
     return { id: parentId, truncated: true };
   }
 
   const id = `n${guide.nextId++}`;
-  guide.nodes[id] = {
+  const node = {
     id,
     parentId,
     kind,
@@ -129,6 +230,11 @@ export function ensureChildInGuide(guide, parentId, kind, stepKey, label) {
     label,
     children: [],
   };
+  if (legacyKey) {
+    node.legacyKey = true;
+  }
+  guide.nodes[id] = node;
+  guide._nodeCount = nodeCount + 1;
   parent.children.push(id);
   return { id, truncated: false };
 }
@@ -144,6 +250,9 @@ export function sanitizeGuide(parsed) {
   const clean = createEmptyGuide();
   if (Number.isInteger(parsed.rev) && parsed.rev >= 0) {
     clean.rev = parsed.rev;
+  }
+  if (typeof parsed.lastWriter === 'string') {
+    clean.lastWriter = parsed.lastWriter;
   }
 
   const visited = new Set(['root']);
@@ -163,8 +272,15 @@ export function sanitizeGuide(parsed) {
       if (!child || typeof child !== 'object') continue;
       if (typeof child.label !== 'string' || typeof child.kind !== 'string') continue;
       visited.add(childId);
-      const stepKey = typeof child.stepKey === 'string' ? child.stepKey : child.label;
-      const res = ensureChildInGuide(clean, dstId, child.kind, stepKey, child.label);
+      const { stepKey, legacyKey } = inferLegacyStepKey(childId, child);
+      const res = ensureChildInGuide(
+        clean,
+        dstId,
+        child.kind,
+        stepKey,
+        child.label,
+        legacyKey,
+      );
       if (res.truncated) break;
       nextFrames.push({ srcId: childId, dstId: res.id });
     }
@@ -199,12 +315,14 @@ export function mergeGuideInto(target, source) {
       const child = source.nodes[childId];
       if (!child || typeof child !== 'object') continue;
       visited.add(childId);
+      const { stepKey, legacyKey } = inferLegacyStepKey(childId, child);
       const res = ensureChildInGuide(
         target,
         dstId,
         child.kind,
-        typeof child.stepKey === 'string' ? child.stepKey : child.label,
+        stepKey,
         child.label,
+        legacyKey,
       );
       if (res.truncated) break;
       nextFrames.push({ srcId: childId, dstId: res.id });
@@ -219,7 +337,7 @@ export function applyPathToGuide(guide, actions, witnessedOutcome = null) {
   let cursor = guide.rootId;
   let truncated = false;
   for (const act of actions) {
-    const res = ensureChildInGuide(guide, cursor, 'action', act.key, act.label);
+    const res = ensureChildInGuide(guide, cursor, 'action', act.key, act.label, false);
     cursor = res.id;
     if (res.truncated) {
       truncated = true;
@@ -233,6 +351,7 @@ export function applyPathToGuide(guide, actions, witnessedOutcome = null) {
       'outcome',
       witnessedOutcome.fact_id,
       witnessedOutcome.summary,
+      false,
     );
     if (res.truncated) truncated = true;
   }
@@ -243,6 +362,7 @@ function serializeGuideForDisk(guide) {
   return JSON.stringify({
     version: 2,
     rev: Number.isInteger(guide.rev) ? guide.rev : 0,
+    lastWriter: typeof guide.lastWriter === 'string' ? guide.lastWriter : '',
     rootId: 'root',
     nextId: guide.nextId,
     nodes: guide.nodes,
@@ -260,8 +380,8 @@ function loadRawPrimaryGuide(storage) {
 }
 
 /**
- * Load unified guide by combining the primary snapshot AND all per-tab append logs.
- * Guarantees zero lost branches even if two tabs wrote concurrently without Web Locks.
+ * Load unified guide by combining the primary snapshot AND all active per-tab logs.
+ * Guarantees zero lost branches even if a peer tab crashed mid-compaction or wrote concurrently.
  */
 export function loadMergedGuide(storage = defaultStorage()) {
   const merged = loadRawPrimaryGuide(storage);
@@ -285,30 +405,53 @@ export function loadMergedGuide(storage = defaultStorage()) {
 }
 
 /**
- * Create a multi-tab-safe guide controller:
- * - Each tab writes its own experienced path entries to a disjoint per-tab log key so
- *   concurrent/interleaved tabs can NEVER overwrite each other's branches even without locks.
- * - Also compacts into the primary `STORAGE_KEYS.guide` key inside `navigator.locks` (when available)
- *   with monotonic `rev` checking so primary storage stays canonical and up to date.
+ * Create a multi-tab-safe, storage-bounded guide controller:
+ * - Reuses a stable per-tab `sessionStorage` ID across refreshes by default.
+ * - Uses write-ahead per-tab log keys for crash/race durability, then compacts into
+ *   `STORAGE_KEYS.guide` (inside `navigator.locks` when available) and immediately reclaims
+ *   its own tab log + sweeps stale/excess already-merged peer logs so `localStorage` stays bounded.
  */
 export function createGuideController({
   storage = defaultStorage(),
   locks = typeof globalThis !== 'undefined' && globalThis.navigator
     ? globalThis.navigator.locks
     : null,
-  tabId = `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+  tabId = getOrCreateSessionTabId(),
+  now = () => Date.now(),
 } = {}) {
   const tabKey = `${GUIDE_TAB_LOG_PREFIX}${tabId}`;
   let localEntries = [];
   let guide = loadMergedGuide(storage);
   let writeChain = Promise.resolve();
 
-  function compactOnceSync() {
-    // 1. Persist this tab's own append-only entries to its disjoint key FIRST
+  function sweepMergedPeerLogs(peerSnapshots, insideLock) {
+    const currentTime = now();
+    const sortedPeers = Array.from(peerSnapshots.entries()).sort(
+      (a, b) => a[1].updatedAt - b[1].updatedAt,
+    );
+    let remainingCount = sortedPeers.length;
+    for (const [peerKey, snap] of sortedPeers) {
+      if (peerKey === tabKey) continue;
+      const currentRaw = safeStorageGet(peerKey, storage);
+      if (currentRaw !== snap.raw) {
+        // Peer modified its log while we were compacting; leave it for next cycle
+        continue;
+      }
+      const isStale = currentTime - snap.updatedAt >= STALE_TAB_LOG_MS;
+      const overCap = remainingCount > MAX_PEER_TAB_LOGS;
+      if (insideLock || isStale || overCap) {
+        safeStorageRemove(peerKey, storage);
+        remainingCount--;
+      }
+    }
+  }
+
+  function compactOnceSync(insideLock = false) {
+    // 1. Write-ahead this tab's pending entries to its disjoint key FIRST
     if (localEntries.length > 0) {
       const tabWrite = safeStorageSet(
         tabKey,
-        JSON.stringify({ updatedAt: Date.now(), entries: localEntries }),
+        JSON.stringify({ updatedAt: now(), entries: localEntries }),
         storage,
       );
       if (!tabWrite.ok) {
@@ -316,13 +459,32 @@ export function createGuideController({
       }
     }
 
-    // 2. Read-merge-write primary guide with optimistic rev bump & verification
+    // 2. Read-merge-write primary guide with optimistic rev + lastWriter check
     let lastErr = null;
     for (let attempt = 0; attempt < 3; attempt++) {
+      // Snapshot peer tab logs BEFORE merging so we only ever sweep logs whose exact snapshot was merged
+      const peerSnapshots = new Map();
+      for (const key of listStorageKeys(storage)) {
+        if (!key.startsWith(GUIDE_TAB_LOG_PREFIX) || key === tabKey) continue;
+        const raw = safeStorageGet(key, storage);
+        if (!raw) continue;
+        let updatedAt = 0;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.updatedAt === 'number') {
+            updatedAt = parsed.updatedAt;
+          }
+        } catch {
+          updatedAt = 0;
+        }
+        peerSnapshots.set(key, { raw, updatedAt });
+      }
+
       const diskPrimary = loadRawPrimaryGuide(storage);
       const merged = loadMergedGuide(storage);
       mergeGuideInto(merged, guide);
       merged.rev = Math.max(diskPrimary.rev || 0, merged.rev || 0) + 1;
+      merged.lastWriter = tabId;
 
       const writeRes = safeStorageSet(
         STORAGE_KEYS.guide,
@@ -334,9 +496,14 @@ export function createGuideController({
         break;
       }
 
-      // Verify our revision landed (if another tab raced synchronously, retry merge)
+      // Verify our revision & writer landed before reclaiming write-ahead logs
       const checkPrimary = loadRawPrimaryGuide(storage);
-      if (checkPrimary.rev === merged.rev) {
+      if (checkPrimary.rev === merged.rev && checkPrimary.lastWriter === tabId) {
+        // Reclaim our own write-ahead log immediately so refreshes never leak keys
+        localEntries = [];
+        safeStorageRemove(tabKey, storage);
+        // Sweep any stale/excess peer logs whose exact snapshot was merged
+        sweepMergedPeerLogs(peerSnapshots, insideLock);
         guide = loadMergedGuide(storage);
         return { ok: true, guide, truncated: Boolean(guide._truncated) };
       }
@@ -362,25 +529,22 @@ export function createGuideController({
         }
       : null;
 
-    // Deduplicate identical consecutive entries within this tab's append log
     const sig = JSON.stringify({ a: cleanActions, o: cleanOutcome });
     if (!localEntries.some((e) => e.sig === sig)) {
       localEntries.push({ sig, actions: cleanActions, outcome: cleanOutcome });
     }
     const { truncated } = applyPathToGuide(guide, cleanActions, cleanOutcome);
 
-    // Run synchronous disjoint-key write + primary compaction immediately so state is durable right away,
-    // and ALSO serialize a locked compaction pass when Web Locks are available.
-    const syncResult = compactOnceSync();
+    const syncResult = compactOnceSync(false);
     if (locks && typeof locks.request === 'function') {
       writeChain = writeChain
         .then(() =>
           locks.request('mbt_timeline_guide_v2_lock', async () => {
-            compactOnceSync();
+            compactOnceSync(true);
           }),
         )
         .catch(() => {
-          // ignore lock rejection; synchronous tab log already preserved branches
+          // ignore lock rejection; synchronous write already handled durability
         });
     }
     return {
@@ -422,7 +586,8 @@ export function createGuideController({
  * Lossless v1 -> v2 migration on startup:
  * - Slots A/B: validates and upgrades `0.1.0` -> `0.2.0` via `migrateSlotSave`; writes v2 while
  *   keeping v1 as backup. Incompatible legacy saves are reported clearly and NEVER deleted.
- * - Guide: sanitizes v1 guide to v2; only deletes legacy v1 guide AFTER v2 write succeeds.
+ * - Guide: sanitizes v1 guide to v2 with canonical stepKeys; if > MAX_GUIDE_NODES would truncate,
+ *   warns and keeps v1 intact without deleting; otherwise deletes v1 ONLY after v2 write succeeds.
  */
 export function migrateLegacyStorage({
   storage = defaultStorage(),
@@ -493,7 +658,7 @@ export function migrateLegacyStorage({
     migrated.push(`${slot.name} 档`);
   }
 
-  // 2. Migrate Layer 3 Player Guide (delete v1 ONLY after v2 write succeeds)
+  // 2. Migrate Layer 3 Player Guide (reject silent truncation; delete v1 ONLY after lossless v2 write)
   const existingGuideV2 = safeStorageGet(STORAGE_KEYS.guide, storage);
   const rawGuideV1 = safeStorageGet(LEGACY_KEYS.guide, storage);
   if (existingGuideV2 == null && rawGuideV1 != null) {
@@ -511,20 +676,27 @@ export function migrateLegacyStorage({
         warnings.push('检测到旧版玩家攻略但结构异常，未迁移且原数据已保留未删除。');
       } else {
         const cleanV2 = sanitizeGuide(parsedGuide);
-        cleanV2.rev = 1;
-        const writeRes = safeStorageSet(
-          STORAGE_KEYS.guide,
-          serializeGuideForDisk(cleanV2),
-          storage,
-        );
-        if (!writeRes.ok) {
+        if (cleanV2._truncated) {
           unmigratedKeys.push(LEGACY_KEYS.guide);
           warnings.push(
-            `检测到旧版玩家攻略但写入新版存储失败（${writeRes.error}），原数据已保留未删除。`,
+            `检测到旧版玩家攻略节点数超过上限（${MAX_GUIDE_NODES}），为避免截断丢失未自动覆盖，原旧数据已保留未删除。`,
           );
         } else {
-          safeStorageRemove(LEGACY_KEYS.guide, storage);
-          migrated.push('玩家攻略');
+          cleanV2.rev = 1;
+          const writeRes = safeStorageSet(
+            STORAGE_KEYS.guide,
+            serializeGuideForDisk(cleanV2),
+            storage,
+          );
+          if (!writeRes.ok) {
+            unmigratedKeys.push(LEGACY_KEYS.guide);
+            warnings.push(
+              `检测到旧版玩家攻略但写入新版存储失败（${writeRes.error}），原数据已保留未删除。`,
+            );
+          } else {
+            safeStorageRemove(LEGACY_KEYS.guide, storage);
+            migrated.push('玩家攻略');
+          }
         }
       }
     }

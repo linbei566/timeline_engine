@@ -183,6 +183,37 @@ pub fn encode_save_json(
 }
 
 ///|
+/// Checked JSON serializer enforcing the exact same count & byte limits as `decode_save_json`,
+/// guaranteeing that any `Ok(json)` produced here stays within decoder safety bounds.
+pub fn try_encode_save_json(
+  data : @engine.SaveData[CapsuleAction, CapsuleMemory],
+) -> Result[String, @engine.EngineError] {
+  if data.active_actions.length() > max_saved_actions {
+    return Err(
+      CorruptedSave(
+        "active_actions exceeds maximum allowed count (" +
+        max_saved_actions.to_string() +
+        ")",
+      ),
+    )
+  }
+  if data.memories.length() > max_saved_memories {
+    return Err(
+      CorruptedSave(
+        "memories exceeds maximum allowed count (" +
+        max_saved_memories.to_string() +
+        ")",
+      ),
+    )
+  }
+  let encoded = encode_save_json(data)
+  if encoded.length() > max_save_json_chars {
+    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
+  }
+  Ok(encoded)
+}
+
+///|
 fn get_int_field(
   obj : Map[String, Json],
   key : String,
@@ -274,6 +305,14 @@ fn decode_action_json(v : Json) -> Result[CapsuleAction, @engine.EngineError] {
                 Err(
                   CorruptedSave(
                     "write_answer must be non-empty and already trimmed",
+                  ),
+                )
+              } else if a.length() > max_answer_chars {
+                Err(
+                  CorruptedSave(
+                    "write_answer exceeds maximum allowed length (" +
+                    max_answer_chars.to_string() +
+                    ")",
                   ),
                 )
               } else {
@@ -660,7 +699,7 @@ pub fn migrate_capsule_save_0_1_to_0_2(
       }
       match load_capsule_preserving_save_config(candidate_json, host_config~) {
         Err(e) => Err(e)
-        Ok((restored, _)) => Ok(encode_save_json(restored.save()))
+        Ok((restored, _)) => try_encode_save_json(restored.save())
       }
     }
   }
