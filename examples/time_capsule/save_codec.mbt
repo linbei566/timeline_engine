@@ -79,6 +79,7 @@ pub fn encode_save_json(
     rec_obj["started_at"] = Json::string(rec.started_at.format())
     rec_obj["completed_at"] = Json::string(rec.completed_at.format())
     rec_obj["payload"] = encode_action_json(rec.payload)
+    rec_obj["after_minute_events"] = Json::boolean(rec.after_minute_events)
     acts.push(Json::object(rec_obj))
   }
   root["active_actions"] = Json::array(acts)
@@ -266,7 +267,22 @@ pub fn decode_save_json(
       Ok(p) => p
       Err(e) => return Err(e)
     }
-    active_actions.push({ seq, started_at, completed_at, payload, })
+    let after_minute_events = match rec_obj.get("after_minute_events") {
+      None => true
+      Some(True) => true
+      Some(False) => false
+      Some(_) =>
+        return Err(
+          CorruptedSave("field 'after_minute_events' must be a boolean"),
+        )
+    }
+    active_actions.push({
+      seq,
+      started_at,
+      completed_at,
+      payload,
+      after_minute_events,
+    })
   }
   let mems_raw = match get_array_field(obj, "memories") {
     Ok(v) => v

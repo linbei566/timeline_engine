@@ -281,3 +281,70 @@ test "save/load isolation, version validation, and corrupted save rejection" {
     is Err(CorruptedSave(_)),
   )
 }
+
+///|
+test "review: ActionsFirst must preserve events already observed before zero minute action" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let policy : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    same_minute_order: ActionsFirst,
+  }
+  let r = make_toy_rules(
+    t,
+    max,
+    [{ id: "a", at: t.add_minutes(10L), payload: Ping("A"), }],
+    policy~,
+  )
+  let e = @timeline_engine.TimelineEngine::start(r)
+  ignore(e.advance_minutes(10).unwrap())
+  ignore(e.act(DoWork("now", 0)).unwrap())
+  let loaded = @timeline_engine.TimelineEngine::load(r, e.save()).unwrap()
+  assert_eq(loaded.view().world.log, e.view().world.log)
+  assert_eq(loaded.view().world.log, ["ev:a:A", "act:now"])
+}
+
+///|
+test "review: dynamic events cannot retroactively fire on load" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let base = make_toy_rules(t, max, [])
+  let r = {
+    ..base,
+    scheduled_events: fn(w) {
+      if w.counter >= 10 {
+        [{ id: "a", at: t.add_minutes(5L), payload: Ping("A"), }]
+      } else {
+        []
+      }
+    },
+  }
+  let e = @timeline_engine.TimelineEngine::start(r)
+  ignore(e.act(DoWork("later", 10)).unwrap())
+  ignore(e.advance_minutes(1).unwrap())
+  let loaded = @timeline_engine.TimelineEngine::load(r, e.save()).unwrap()
+  assert_eq(loaded.view().world.log, e.view().world.log)
+  assert_eq(loaded.view().world.log, ["act:later"])
+}
+
+///|
+test "ActionsFirst interleaved same-minute timed action -> event -> zero-minute action matches replay" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let policy : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    same_minute_order: ActionsFirst,
+  }
+  let r = make_toy_rules(
+    t,
+    max,
+    [{ id: "a", at: t.add_minutes(10L), payload: Ping("A"), }],
+    policy~,
+  )
+  let e = @timeline_engine.TimelineEngine::start(r)
+  ignore(e.act(DoWork("timed", 10)).unwrap())
+  ignore(e.act(DoWork("after_ev", 0)).unwrap())
+  assert_eq(e.view().world.log, ["act:timed", "ev:a:A", "act:after_ev"])
+  let loaded = @timeline_engine.TimelineEngine::load(r, e.save()).unwrap()
+  assert_eq(loaded.view().world.log, e.view().world.log)
+}

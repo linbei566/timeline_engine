@@ -33,6 +33,7 @@ pub(all) struct ActionRecord[A] {
   started_at : GameTime
   completed_at : GameTime
   payload : A
+  after_minute_events : Bool
 }
 pub fn[A] ActionRecord::effective_time(Self[A], ActionCompletionPolicy) -> GameTime
 
