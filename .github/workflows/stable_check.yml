@@ -33,11 +33,11 @@ jobs:
       - name: moon check
         run: moon check --deny-warn
 
-      - name: format and interface diff
+      - name: format and interface cleanliness (including untracked .mbti)
         run: |
           moon fmt
           moon info
-          git diff --exit-code
+          node -e "const { execSync } = require('node:child_process'); const out = execSync('git status --porcelain --untracked-files=all', { encoding: 'utf8' }).trim(); if (out) { console.error(out); process.exit(1); }"
 
       - name: moon test (debug)
         run: moon test --target all
@@ -45,11 +45,12 @@ jobs:
       - name: moon test (release)
         run: moon test --target all --release
 
-      - name: build JS web bundle, run CLI demo, and verify JS bridge assertions
+      - name: run CLI demo and verify JS bridge (debug & release)
         run: |
-          moon build --target js --release
           moon run cmd/main --target js
-          node scripts/build-web.mjs
+          node scripts/build-web.mjs --debug
+          node scripts/check-bridge.mjs
+          node scripts/build-web.mjs --release
           node scripts/check-bridge.mjs
 
   check_macos_manual:
@@ -71,5 +72,5 @@ jobs:
         run: |
           moon check --deny-warn
           moon test --target all --release
-          node scripts/build-web.mjs
+          node scripts/build-web.mjs --release
           node scripts/check-bridge.mjs
