@@ -388,11 +388,29 @@ function renderFutureDiff() {
   el.devFutureDiff.appendChild(table);
 }
 
+function renderAccelTelemetryUnavailable() {
+  el.devAccelBadge.textContent = '遥测不可用';
+  el.devAccelBadge.className = 'accel-pill is-off';
+  el.devAccelFrontier.textContent = '不可用';
+  el.devAccelFrontier.className = 'accel-val is-warn';
+  el.devAccelFrontierHits.textContent = '-';
+  el.devAccelFrontierHits.className = 'accel-val';
+  el.devAccelCheckpoints.textContent = '-';
+  el.devAccelCpHits.textContent = '-';
+  el.devAccelCpHits.className = 'accel-val';
+  el.devAccelFullReplays.textContent = '-';
+  el.devAccelFullReplays.className = 'accel-val';
+  el.devAccelEpoch.textContent = '-';
+}
+
 function renderAccelTelemetry() {
   try {
     const accelRes = parseBridgeResponse(bridge.tc_accel_stats());
     const clockRes = parseBridgeResponse(bridge.tc_clock_status());
-    if (!accelRes.ok || !accelRes.stats) return;
+    if (!accelRes.ok || !accelRes.stats) {
+      renderAccelTelemetryUnavailable();
+      return;
+    }
     const s = accelRes.stats;
     currentAccelEnabled = Boolean(s.enabled);
 
@@ -420,10 +438,11 @@ function renderAccelTelemetry() {
     el.devAccelFullReplays.textContent = s.enabled ? String(s.full_replays) : '每步全量';
     el.devAccelFullReplays.className = `accel-val ${s.enabled && s.full_replays === 0 ? 'is-good' : 'is-warn'}`;
 
-    const epoch = clockRes.ok && clockRes.status ? clockRes.status.history_epoch : 0;
-    el.devAccelEpoch.textContent = `epoch #${epoch}`;
+    el.devAccelEpoch.textContent =
+      clockRes.ok && clockRes.status ? `epoch #${clockRes.status.history_epoch}` : '不可用';
   } catch (_) {
-    // Telemetry is strictly diagnostic and must never block primary UI rendering.
+    // Telemetry is strictly diagnostic: clear stale figures without blocking primary UI rendering.
+    renderAccelTelemetryUnavailable();
   }
 }
 
