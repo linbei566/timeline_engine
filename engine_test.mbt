@@ -348,3 +348,76 @@ test "ActionsFirst interleaved same-minute timed action -> event -> zero-minute 
   let loaded = @timeline_engine.TimelineEngine::load(r, e.save()).unwrap()
   assert_eq(loaded.view().world.log, e.view().world.log)
 }
+
+///|
+test "review: rejected arrival cannot change a mutable world" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let base = make_toy_rules(
+    t,
+    max,
+    [{ id: "a", at: t.add_minutes(10L), payload: Ping("A"), }],
+    blocked_after=Some(t.add_minutes(15L)),
+  )
+  let r = {
+    ..base,
+    apply_event: fn(w, _ev) {
+      w.log.push("leak")
+      { world: w, summary: "new event", }
+    },
+  }
+  let e = @timeline_engine.TimelineEngine::start(r)
+  assert_true(e.jump_to_ymd(2020, 1, 2) is Err(ArrivalBlocked(_)))
+  assert_eq(e.view().world.log.length(), 0)
+}
+
+///|
+test "review: mutating a returned view must not affect engine" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let e = @timeline_engine.TimelineEngine::start(make_toy_rules(t, max, []))
+  e.view().world.log.push("external")
+  assert_eq(e.view().world.log.length(), 0)
+}
+
+///|
+test "review: empty history must still reject zero next_seq" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let r = make_toy_rules(t, max, [])
+  let e = @timeline_engine.TimelineEngine::start(r)
+  let data = { ..e.save(), next_seq: 0, }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r, data) is Err(CorruptedSave(_)),
+  )
+}
+
+///|
+test "load rejects mismatched max_jumps quota and mismatched policy" {
+  let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let limited_rules = make_toy_rules(t, max, [], max_jumps=Some(1))
+  let unlimited_rules = make_toy_rules(t, max, [], max_jumps=None)
+  let e = @timeline_engine.TimelineEngine::start(limited_rules)
+  ignore(e.jump_to_ymd(2020, 1, 2).unwrap())
+  let saved = e.save()
+  assert_true(
+    @timeline_engine.TimelineEngine::load(unlimited_rules, saved)
+    is Err(SaveVersionMismatch(_)),
+  )
+  let alt_policy : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    same_minute_order: ActionsFirst,
+  }
+  let alt_rules = make_toy_rules(
+    t,
+    max,
+    [],
+    max_jumps=Some(1),
+    policy=alt_policy,
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::load(alt_rules, saved)
+    is Err(SaveVersionMismatch(_)),
+  )
+}

@@ -231,6 +231,8 @@ pub(all) struct SaveData[A, M] {
   format_version : Int32
   story_id : String
   rules_version : String
+  max_jumps : Int32?
+  policy : EnginePolicy
   current_time : GameTime
   carry_seconds : Int32
   next_seq : Int32
@@ -240,7 +242,7 @@ pub(all) struct SaveData[A, M] {
 }
 
 ///|
-pub let current_save_format_version : Int32 = 1
+pub let current_save_format_version : Int32 = 2
 
 ///|
 /// Generic deterministic timeline causality engine.
@@ -489,6 +491,120 @@ fn[W, A, E, M, O] replay_world_to(
 }
 
 ///|
+/// Strict replay used during `load()`: re-validates each historical action's preconditions
+/// and duration against the contemporaneous world state (never reading future memories).
+fn[W, A, E, M, O] replay_and_validate_to(
+  rules : StoryRules[W, A, E, M, O],
+  kept_actions : Array[ActionRecord[A]],
+  target_time : GameTime,
+) -> Result[(W, Array[String], Array[TriggeredEventLog]), EngineError] {
+  let mut w = (rules.initial_world)()
+  let mut fired : Array[String] = []
+  let logs : Array[TriggeredEventLog] = []
+  let mut watermark = rules.origin.add_minutes(1L)
+  for i = 0; i < kept_actions.length(); i = i + 1 {
+    let rec = kept_actions[i]
+    // Settle all events up to rec.started_at before checking start preconditions.
+    let (w_start, f_start, l_start) = run_forward_window(
+      rules,
+      w,
+      fired,
+      watermark,
+      rec.started_at,
+    )
+    w = w_start
+    fired = f_start
+    for j = 0; j < l_start.length(); j = j + 1 {
+      logs.push(l_start[j])
+    }
+    if rec.started_at >= watermark {
+      watermark = max_time(watermark, rec.started_at.add_minutes(1L))
+    }
+    let prepared = match
+      (rules.prepare_action)(w, rec.started_at, rec.payload) {
+      Err(reason) =>
+        return Err(
+          CorruptedSave(
+            "replayed action #" +
+            rec.seq.to_string() +
+            " failed precondition: " +
+            reason,
+          ),
+        )
+      Ok(p) => p
+    }
+    if prepared.duration_minutes < 0 {
+      return Err(CorruptedSave("replayed action has negative duration"))
+    }
+    let expected_end = rec.started_at.add_minutes(
+      prepared.duration_minutes.to_int64(),
+    )
+    if expected_end != rec.completed_at {
+      return Err(
+        CorruptedSave(
+          "replayed action #" +
+          rec.seq.to_string() +
+          " completed_at does not match rule duration",
+        ),
+      )
+    }
+    match rules.policy.action_completion {
+      ApplyAtStart => {
+        let act_out = (rules.apply_action)(w, rec)
+        w = act_out.world
+        watermark = max_time(watermark, rec.started_at.add_minutes(1L))
+      }
+      ApplyAtCompletion => {
+        if rec.completed_at > rec.started_at {
+          let pre_end = if rec.after_minute_events {
+            rec.completed_at
+          } else {
+            rec.completed_at.add_minutes(-1L)
+          }
+          let (w_mid, f_mid, l_mid) = run_forward_window(
+            rules, w, fired, watermark, pre_end,
+          )
+          w = w_mid
+          fired = f_mid
+          for j = 0; j < l_mid.length(); j = j + 1 {
+            logs.push(l_mid[j])
+          }
+          if pre_end >= watermark {
+            watermark = max_time(watermark, pre_end.add_minutes(1L))
+          }
+          match (rules.prepare_action)(w, rec.completed_at, rec.payload) {
+            Err(reason) =>
+              return Err(
+                CorruptedSave(
+                  "replayed action #" +
+                  rec.seq.to_string() +
+                  " failed completion precondition: " +
+                  reason,
+                ),
+              )
+            Ok(_) => ()
+          }
+        }
+        let act_out = (rules.apply_action)(w, rec)
+        w = act_out.world
+        if rec.after_minute_events {
+          watermark = max_time(watermark, rec.completed_at.add_minutes(1L))
+        } else {
+          watermark = max_time(watermark, rec.completed_at)
+        }
+      }
+    }
+  }
+  let (w_fin, f_fin, l_fin) = run_forward_window(
+    rules, w, fired, watermark, target_time,
+  )
+  for j = 0; j < l_fin.length(); j = j + 1 {
+    logs.push(l_fin[j])
+  }
+  Ok((w_fin, f_fin, logs))
+}
+
+///|
 /// Start a brand-new timeline session at `rules.origin`.
 pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
@@ -509,16 +625,23 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 
 ///|
 /// Read-only view of the session. Guaranteed not to advance time or mutate state.
+/// Rebuilds a fresh isolated world snapshot so external mutation of returned views
+/// can never corrupt internal engine state.
 pub fn[W, A, E, M, O] TimelineEngine::view(
   self : TimelineEngine[W, A, E, M, O],
 ) -> EngineView[W, A, M] {
+  let (isolated_world, _, _) = replay_world_to(
+    self.rules,
+    self.active_actions,
+    self.current_time,
+  )
   {
     story_id: self.rules.story_id,
     rules_version: self.rules.rules_version,
     origin: self.rules.origin,
     current_time: self.current_time,
     carry_seconds: self.carry_seconds,
-    world: self.world,
+    world: isolated_world,
     active_actions: clone_array(self.active_actions),
     fired_event_ids: clone_strings(self.fired_event_ids),
     memories: clone_array(self.memories),
@@ -541,7 +664,13 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
   self : TimelineEngine[W, A, E, M, O],
   observation : O,
 ) -> Result[ObservationReport[M], EngineError] {
-  match (self.rules.observe_world)(self.world, self.current_time, observation) {
+  let (isolated_world, _, _) = replay_world_to(
+    self.rules,
+    self.active_actions,
+    self.current_time,
+  )
+  match
+    (self.rules.observe_world)(isolated_world, self.current_time, observation) {
     Err(reason) => Err(ActionRejected(reason))
     Ok(outcome) => {
       let added_memories = append_unique(self.memories, outcome.memories)
@@ -673,8 +802,13 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     payload: prepared.committed_payload,
     after_minute_events,
   }
-  let mut w = self.world
-  let mut fired = clone_strings(self.fired_event_ids)
+  let (shadow_world, shadow_fired, _) = replay_world_to(
+    self.rules,
+    self.active_actions,
+    from_time,
+  )
+  let mut w = shadow_world
+  let mut fired = shadow_fired
   let logs : Array[TriggeredEventLog] = []
   let mut action_summary = ""
   match self.rules.policy.action_completion {
@@ -848,18 +982,24 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     Some(limit) => if self.jumps_used >= limit { return Err(NoJumpsRemaining) }
     None => ()
   }
-  // Dry-run candidate world without mutating `self`.
+  // Dry-run candidate world on an isolated replay copy so even in-place mutating
+  // callbacks cannot pollute `self.world` when `can_arrive` rejects the jump.
   if target_time > from_time {
-    let (cand_world, cand_fired, logs) = run_forward_events(
+    let (cand_world, cand_fired, all_logs) = replay_world_to(
       self.rules,
-      self.world,
-      self.fired_event_ids,
-      from_time,
+      self.active_actions,
       target_time,
     )
     match (self.rules.can_arrive)(cand_world, target_time) {
       Err(reason) => return Err(ArrivalBlocked(reason))
       Ok(_) => ()
+    }
+    let logs : Array[TriggeredEventLog] = []
+    for i = 0; i < all_logs.length(); i = i + 1 {
+      let ev = all_logs[i]
+      if !contains_string(self.fired_event_ids, ev.id) {
+        logs.push(ev)
+      }
     }
     // Commit atomically.
     self.world = cand_world
@@ -960,6 +1100,8 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
     format_version: current_save_format_version,
     story_id: self.rules.story_id,
     rules_version: self.rules.rules_version,
+    max_jumps: self.rules.max_jumps,
+    policy: self.rules.policy,
     current_time: self.current_time,
     carry_seconds: self.carry_seconds,
     next_seq: self.next_seq,
@@ -971,7 +1113,8 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
 
 ///|
 /// Restore a session cleanly from a SaveData envelope.
-/// Validates format_version, story_id, rules_version, bounds, and replays deterministically.
+/// Validates format_version, story_id, rules_version, quota/policy binding, bounds,
+/// and re-validates every historical action against its contemporaneous world state.
 /// On failure, returns Err without corrupting any existing session.
 pub fn[W, A, E, M, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
@@ -1004,6 +1147,23 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
       ),
     )
   }
+  if data.max_jumps != rules.max_jumps {
+    return Err(
+      SaveVersionMismatch(
+        "saved max_jumps quota does not match active session rules",
+      ),
+    )
+  }
+  if data.policy != rules.policy {
+    return Err(
+      SaveVersionMismatch(
+        "saved engine policy does not match active session rules",
+      ),
+    )
+  }
+  if data.next_seq < 1 {
+    return Err(CorruptedSave("saved next_seq must be at least 1"))
+  }
   if data.current_time < rules.origin ||
     data.current_time.date() > rules.max_date {
     return Err(CorruptedSave("saved current_time out of bounds"))
@@ -1021,9 +1181,10 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
       }
     None => ()
   }
-  // Verify actions are chronologically valid and within [origin, current_time].
+  // Verify actions are chronologically valid, non-overlapping, and within [origin, current_time].
   let kept = clone_array(data.active_actions)
   let mut last_seq = 0
+  let mut last_completed : GameTime? = None
   let mut last_eff : GameTime? = None
   for i = 0; i < kept.length(); i = i + 1 {
     let rec = kept[i]
@@ -1032,6 +1193,13 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
     }
     if rec.started_at < rules.origin || rec.completed_at < rec.started_at {
       return Err(CorruptedSave("invalid action timestamps"))
+    }
+    match last_completed {
+      Some(prev_end) =>
+        if rec.started_at < prev_end {
+          return Err(CorruptedSave("overlapping action timestamps"))
+        }
+      None => ()
     }
     let eff = rec.effective_time(rules.policy.action_completion)
     if eff > data.current_time {
@@ -1047,13 +1215,14 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
       None => ()
     }
     last_seq = rec.seq
+    last_completed = Some(rec.completed_at)
     last_eff = Some(eff)
   }
-  let (rebuilt_world, rebuilt_fired, _) = replay_world_to(
-    rules,
-    kept,
-    data.current_time,
-  )
+  let (rebuilt_world, rebuilt_fired, _) = match
+    replay_and_validate_to(rules, kept, data.current_time) {
+    Err(e) => return Err(e)
+    Ok(res) => res
+  }
   Ok({
     rules,
     current_time: data.current_time,

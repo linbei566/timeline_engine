@@ -164,6 +164,8 @@ pub(all) struct SaveData[A, M] {
   format_version : Int32
   story_id : String
   rules_version : String
+  max_jumps : Int32?
+  policy : EnginePolicy
   current_time : GameTime
   carry_seconds : Int32
   next_seq : Int32

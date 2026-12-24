@@ -305,7 +305,7 @@ test "JSON save/load roundtrip preserves world, memories, jumps; rejects corrupt
   )
   // Wrong format_version
   let wrong_fmt = json_str.replace(
-    old="\"format_version\":1",
+    old="\"format_version\":2",
     new="\"format_version\":99",
   )
   assert_true(
@@ -409,4 +409,47 @@ test "cutoff boundaries 13:49 / 13:50 / 13:51 for sealing and betting with save/
   assert_true(b51.act(MakeColaBet) is Err(ActionRejected(_)))
   assert_eq(b51.save(), bsnap51)
   assert_false(b51.view().world.bet_placed)
+}
+
+///|
+test "tampered save removing seal_capsule before make_bet is rejected on load" {
+  let eng = @time_capsule.start_capsule_session()
+  ignore(eng.act(SleepDays(1)).unwrap())
+  ignore(eng.act(WriteAnswer("苹果")).unwrap())
+  ignore(eng.act(SealCapsule).unwrap())
+  ignore(eng.act(MakeColaBet).unwrap())
+  let saved = eng.save()
+  let tampered_actions : Array[
+    @engine.ActionRecord[@time_capsule.CapsuleAction],
+  ] = []
+  for i = 0; i < saved.active_actions.length(); i = i + 1 {
+    let rec = saved.active_actions[i]
+    if rec.payload != SealCapsule {
+      tampered_actions.push(rec)
+    }
+  }
+  let tampered_save = { ..saved, active_actions: tampered_actions, }
+  let tampered_json = @time_capsule.encode_save_json(tampered_save)
+  assert_true(
+    @time_capsule.load_capsule_from_json(tampered_json) is Err(CorruptedSave(_)),
+  )
+}
+
+///|
+test "one-jump save preserves its jump limit when loaded via save-config preserving loader" {
+  let cfg : @time_capsule.CapsuleConfig = {
+    ..@time_capsule.CapsuleConfig::default(),
+    max_jumps: Some(1),
+  }
+  let eng = @time_capsule.start_capsule_session(config=cfg)
+  ignore(eng.jump_to_ymd(2012, 7, 28).unwrap())
+  let raw = @time_capsule.encode_save_json(eng.save())
+  // Reject loading directly into an unlimited config
+  assert_true(
+    @time_capsule.load_capsule_from_json(raw) is Err(SaveVersionMismatch(_)),
+  )
+  // Preserving loader restores the bound limit=1 so further jumps remain blocked
+  let (restored, limit) = @time_capsule.load_capsule_preserving_save_config(raw).unwrap()
+  assert_eq(limit, Some(1))
+  assert_true(restored.jump_to_ymd(2012, 7, 29) is Err(NoJumpsRemaining))
 }

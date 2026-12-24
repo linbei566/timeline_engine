@@ -15,6 +15,8 @@ pub fn encode_save_json(@timeline_engine.SaveData[CapsuleAction, CapsuleMemory])
 
 pub fn load_capsule_from_json(String, config? : CapsuleConfig) -> Result[@timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation], @timeline_engine.EngineError]
 
+pub fn load_capsule_preserving_save_config(String) -> Result[(@timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation], Int32?), @timeline_engine.EngineError]
+
 pub fn start_capsule_session(config? : CapsuleConfig) -> @timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation]
 
 // Errors

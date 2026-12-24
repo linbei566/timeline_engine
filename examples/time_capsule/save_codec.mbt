@@ -1,6 +1,6 @@
 ///|
-/// Self-contained JSON serialization / deserialization for Time Capsule SaveData.
-/// Strictly validates format_version, story_id, rules_version, timestamps, and payloads.
+/// Self-contained JSON serialization / deserialization for Time Capsule SaveData (format_version = 2).
+/// Strictly validates format_version, story_id, rules_version, max_jumps, policy, timestamps, and payloads.
 
 ///|
 fn encode_action_json(a : CapsuleAction) -> Json {
@@ -58,7 +58,78 @@ fn encode_memory_json(m : CapsuleMemory) -> Json {
 }
 
 ///|
-/// Serialize Layer 1 (active actions & clock) + Layer 2 (memories & jumps) into strict JSON.
+fn encode_policy_json(p : @engine.EnginePolicy) -> Json {
+  let obj : Map[String, Json] = Map([])
+  obj["same_minute_order"] = Json::string(
+    match p.same_minute_order {
+      AutoEventsFirst => "auto_events_first"
+      ActionsFirst => "actions_first"
+    },
+  )
+  obj["same_day_jump"] = Json::string(
+    match p.same_day_jump {
+      NoOp => "no_op"
+      Reject => "reject"
+    },
+  )
+  obj["before_origin"] = Json::string(
+    match p.before_origin {
+      Unreachable => "unreachable"
+      ClampToOrigin => "clamp_to_origin"
+    },
+  )
+  obj["action_completion"] = Json::string(
+    match p.action_completion {
+      ApplyAtCompletion => "apply_at_completion"
+      ApplyAtStart => "apply_at_start"
+    },
+  )
+  Json::object(obj)
+}
+
+///|
+fn decode_policy_json(
+  v : Json,
+) -> Result[@engine.EnginePolicy, @engine.EngineError] {
+  let obj = match v {
+    Object(m) => m
+    _ => return Err(CorruptedSave("policy must be a JSON object"))
+  }
+  let same_minute_order : @engine.SameMinuteOrder = match
+    get_str_field(obj, "same_minute_order") {
+    Ok("auto_events_first") => AutoEventsFirst
+    Ok("actions_first") => ActionsFirst
+    Ok(other) =>
+      return Err(CorruptedSave("unknown same_minute_order: " + other))
+    Err(e) => return Err(e)
+  }
+  let same_day_jump : @engine.SameDayJumpPolicy = match
+    get_str_field(obj, "same_day_jump") {
+    Ok("no_op") => NoOp
+    Ok("reject") => Reject
+    Ok(other) => return Err(CorruptedSave("unknown same_day_jump: " + other))
+    Err(e) => return Err(e)
+  }
+  let before_origin : @engine.BeforeOriginPolicy = match
+    get_str_field(obj, "before_origin") {
+    Ok("unreachable") => Unreachable
+    Ok("clamp_to_origin") => ClampToOrigin
+    Ok(other) => return Err(CorruptedSave("unknown before_origin: " + other))
+    Err(e) => return Err(e)
+  }
+  let action_completion : @engine.ActionCompletionPolicy = match
+    get_str_field(obj, "action_completion") {
+    Ok("apply_at_completion") => ApplyAtCompletion
+    Ok("apply_at_start") => ApplyAtStart
+    Ok(other) =>
+      return Err(CorruptedSave("unknown action_completion: " + other))
+    Err(e) => return Err(e)
+  }
+  Ok({ same_minute_order, same_day_jump, before_origin, action_completion, })
+}
+
+///|
+/// Serialize Layer 1 (active actions & clock) + Layer 2 (memories, jumps, quota, policy) into strict JSON.
 /// Layer 3 (cross-save player guide) is NEVER included here.
 pub fn encode_save_json(
   data : @engine.SaveData[CapsuleAction, CapsuleMemory],
@@ -67,6 +138,11 @@ pub fn encode_save_json(
   root["format_version"] = Json::number(data.format_version.to_double())
   root["story_id"] = Json::string(data.story_id)
   root["rules_version"] = Json::string(data.rules_version)
+  root["max_jumps"] = match data.max_jumps {
+    None => Json::null()
+    Some(n) => Json::number(n.to_double())
+  }
+  root["policy"] = encode_policy_json(data.policy)
   root["current_time"] = Json::string(data.current_time.format())
   root["carry_seconds"] = Json::number(data.carry_seconds.to_double())
   root["next_seq"] = Json::number(data.next_seq.to_double())
@@ -106,6 +182,32 @@ fn get_int_field(
       }
     }
     _ => Err(CorruptedSave("missing or invalid integer field '" + key + "'"))
+  }
+}
+
+///|
+fn get_optional_int_field(
+  obj : Map[String, Json],
+  key : String,
+) -> Result[Int32?, @engine.EngineError] {
+  match obj.get(key) {
+    Some(Null) => Ok(None)
+    Some(Number(v, ..)) => {
+      let i = v.to_int()
+      if i.to_double() != v || i < 0 {
+        Err(
+          CorruptedSave(
+            "field '" + key + "' must be a non-negative integer or null",
+          ),
+        )
+      } else {
+        Ok(Some(i))
+      }
+    }
+    _ =>
+      Err(
+        CorruptedSave("missing or invalid optional integer field '" + key + "'"),
+      )
   }
 }
 
@@ -201,6 +303,16 @@ pub fn decode_save_json(
     Ok(v) => v
     Err(e) => return Err(e)
   }
+  if format_version != @engine.current_save_format_version {
+    return Err(
+      SaveVersionMismatch(
+        "expected format_version=" +
+        @engine.current_save_format_version.to_string() +
+        ", got " +
+        format_version.to_string(),
+      ),
+    )
+  }
   let story_id = match get_str_field(obj, "story_id") {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -208,6 +320,18 @@ pub fn decode_save_json(
   let rules_version = match get_str_field(obj, "rules_version") {
     Ok(v) => v
     Err(e) => return Err(e)
+  }
+  let max_jumps = match get_optional_int_field(obj, "max_jumps") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let policy = match obj.get("policy") {
+    Some(p) =>
+      match decode_policy_json(p) {
+        Ok(pol) => pol
+        Err(e) => return Err(e)
+      }
+    None => return Err(CorruptedSave("missing required field 'policy'"))
   }
   let cur_str = match get_str_field(obj, "current_time") {
     Ok(v) => v
@@ -268,12 +392,13 @@ pub fn decode_save_json(
       Err(e) => return Err(e)
     }
     let after_minute_events = match rec_obj.get("after_minute_events") {
-      None => true
       Some(True) => true
       Some(False) => false
-      Some(_) =>
+      _ =>
         return Err(
-          CorruptedSave("field 'after_minute_events' must be a boolean"),
+          CorruptedSave(
+            "missing or invalid boolean field 'after_minute_events'",
+          ),
         )
     }
     active_actions.push({
@@ -299,6 +424,8 @@ pub fn decode_save_json(
     format_version,
     story_id,
     rules_version,
+    max_jumps,
+    policy,
     current_time,
     carry_seconds,
     next_seq,
@@ -309,7 +436,7 @@ pub fn decode_save_json(
 }
 
 ///|
-/// Convenience helper: parse JSON and load a validated session cleanly.
+/// Convenience helper: parse JSON and load a validated session against an explicit config.
 pub fn load_capsule_from_json(
   raw : String,
   config~ : CapsuleConfig = CapsuleConfig::default(),
@@ -327,5 +454,40 @@ pub fn load_capsule_from_json(
     Err(e) => Err(e)
     Ok(save_data) =>
       @engine.TimelineEngine::load(capsule_story_rules(config~), save_data)
+  }
+}
+
+///|
+/// Restore a validated session while preserving the save file's own bound `max_jumps` quota and `policy`,
+/// so loading a limited-jump save into an unlimited host cannot silently lift its jump limit.
+pub fn load_capsule_preserving_save_config(
+  raw : String,
+) -> Result[
+  (
+    @engine.TimelineEngine[
+      CapsuleWorld,
+      CapsuleAction,
+      CapsuleEvent,
+      CapsuleMemory,
+      CapsuleObservation,
+    ],
+    Int32?,
+  ),
+  @engine.EngineError,
+] {
+  match decode_save_json(raw) {
+    Err(e) => Err(e)
+    Ok(save_data) => {
+      let cfg : CapsuleConfig = {
+        ..CapsuleConfig::default(),
+        max_jumps: save_data.max_jumps,
+        policy: save_data.policy,
+      }
+      match
+        @engine.TimelineEngine::load(capsule_story_rules(config=cfg), save_data) {
+        Err(e) => Err(e)
+        Ok(restored) => Ok((restored, save_data.max_jumps))
+      }
+    }
   }
 }

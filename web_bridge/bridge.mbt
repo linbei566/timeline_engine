@@ -492,18 +492,13 @@ pub fn tc_export_save() -> String {
 /// returns an explicit error and NEVER overwrites the active session.
 #export_name("tc_import_save")
 pub fn tc_import_save(save_json : String) -> String {
-  let limit : Int32? = if max_jumps_ref.val > 0 {
-    Some(max_jumps_ref.val)
-  } else {
-    None
-  }
-  let cfg : @tc.CapsuleConfig = {
-    ..@tc.CapsuleConfig::default(),
-    max_jumps: limit,
-  }
-  match @tc.load_capsule_from_json(save_json, config=cfg) {
-    Ok(restored) => {
+  match @tc.load_capsule_preserving_save_config(save_json) {
+    Ok((restored, bound_limit)) => {
       session_ref.val = restored
+      max_jumps_ref.val = match bound_limit {
+        Some(n) => n
+        None => 0
+      }
       "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
     }
     Err(e) =>
