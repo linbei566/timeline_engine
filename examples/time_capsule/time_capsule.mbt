@@ -472,28 +472,28 @@ pub fn capsule_story_rules(
               "时间胶囊尚未到公开时间（2026-07-28 14:00 自动公开）",
             )
           } else {
-            let ans_label = match world.answer {
-              Some(a) => a
-              None => "（未填写答案）"
+            let (ans_label, ans_mem, fact_suffix) = match world.answer {
+              Some(a) => (a, a, "val:" + a)
+              None => ("（未填写答案）", "", "empty")
             }
             let (fact_id, debt_text) = match world.debt {
               NoDebt =>
                 (
-                  "capsule_open:no_debt:" + ans_label,
+                  "capsule_open:no_debt:" + fact_suffix,
                   "打开胶囊：内容为「" +
                   ans_label +
                   "」。未立赌约（或未封存），无债务。",
                 )
               DeskMateOwesPlayer =>
                 (
-                  "capsule_open:desk_mate_owes:" + ans_label,
+                  "capsule_open:desk_mate_owes:" + fact_suffix,
                   "打开胶囊：内容为「" +
                   ans_label +
                   "」，猜中了！同桌欠你一瓶可乐。",
                 )
               PlayerOwesDeskMate =>
                 (
-                  "capsule_open:player_owes:" + ans_label,
+                  "capsule_open:player_owes:" + fact_suffix,
                   "打开胶囊：内容为「" +
                   ans_label +
                   "」，猜错了！你欠同桌一瓶可乐。",
@@ -502,7 +502,7 @@ pub fn capsule_story_rules(
             Ok({
               summary: debt_text,
               fact_id,
-              memories: [SawPublicOutcome(ans_label, world.debt)],
+              memories: [SawPublicOutcome(ans_mem, world.debt)],
             })
           }
       }

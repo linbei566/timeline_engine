@@ -80,19 +80,23 @@ fn memory_json(m : @tc.CapsuleMemory) -> String {
       ",\"value\":" +
       json_escape(food) +
       "}"
-    SawPublicOutcome(ans, debt) =>
+    SawPublicOutcome(ans, debt) => {
+      let display_ans = if ans == "" { "（未填写答案）" } else { ans }
       "{\"kind\":\"saw_outcome\",\"label\":" +
       json_escape(
         "亲眼见过 2026 公开结果：答案「" +
-        ans +
+        display_ans +
         "」→ " +
         debt_label(debt),
       ) +
       ",\"answer\":" +
       json_escape(ans) +
+      ",\"display_answer\":" +
+      json_escape(display_ans) +
       ",\"debt\":" +
       json_escape(debt_code(debt)) +
       "}"
+    }
   }
 }
 
@@ -395,6 +399,68 @@ let host_max_jumps_ref : Ref[Int32?] = Ref(None)
 let active_max_jumps_ref : Ref[Int32?] = Ref(None)
 
 ///|
+/// Conservative tracked upper-bound estimate of serialized save JSON length.
+/// Exact length is synchronized on reset/import/export and whenever nearing any save cap.
+let est_save_chars_ref : Ref[Int32] = Ref(512)
+
+///|
+fn active_capsule_config() -> @tc.CapsuleConfig {
+  { ..@tc.CapsuleConfig::default(), max_jumps: active_max_jumps_ref.val, }
+}
+
+///|
+fn needs_save_capacity_guard(delta_est : Int32) -> Bool {
+  est_save_chars_ref.val >= @tc.max_save_json_chars - delta_est - 8192 ||
+  session_ref.val.active_action_count() >= @tc.max_saved_actions - 1 ||
+  session_ref.val.memory_count() >= @tc.max_saved_memories - 1
+}
+
+///|
+fn rollback_session(
+  before_save : @engine.SaveData[@tc.CapsuleAction, @tc.CapsuleMemory],
+) -> Unit {
+  match
+    @engine.TimelineEngine::load(
+      @tc.capsule_story_rules(config=active_capsule_config()),
+      before_save,
+    ) {
+    Ok(restored) => session_ref.val = restored
+    Err(_) => ()
+  }
+}
+
+///|
+fn verify_save_bounds_or_rollback(
+  before_save : @engine.SaveData[@tc.CapsuleAction, @tc.CapsuleMemory]?,
+  delta_est : Int32,
+) -> Bool {
+  match before_save {
+    None => {
+      est_save_chars_ref.val = est_save_chars_ref.val + delta_est
+      true
+    }
+    Some(snap) =>
+      match @tc.try_encode_save_json(session_ref.val.save()) {
+        Ok(encoded) => {
+          est_save_chars_ref.val = encoded.length()
+          true
+        }
+        Err(_) => {
+          rollback_session(snap)
+          false
+        }
+      }
+  }
+}
+
+///|
+fn save_bounds_err_json() -> String {
+  invalid_arg_json(
+    "本次操作会使存档记录数或体积超出上限，已回滚以保证存档可导出",
+  )
+}
+
+///|
 /// Reset session. Pass `max_jumps == 0` for unlimited jumps, or `1..2147483647` to set quota.
 /// Rejects negative, fractional, non-number, out-of-range, or non-finite values from JS callers.
 #export_name("tc_reset")
@@ -407,6 +473,7 @@ pub fn tc_reset(max_jumps : Int32) -> String {
   let limit : Int32? = if max_jumps > 0 { Some(max_jumps) } else { None }
   host_max_jumps_ref.val = limit
   active_max_jumps_ref.val = limit
+  est_save_chars_ref.val = 512
   let cfg : @tc.CapsuleConfig = {
     ..@tc.CapsuleConfig::default(),
     max_jumps: limit,
@@ -424,7 +491,7 @@ pub fn tc_view() -> String {
 
 ///|
 fn action_capacity_ok() -> Bool {
-  session_ref.val.view().active_actions.length() < @tc.max_saved_actions
+  session_ref.val.active_action_count() < @tc.max_saved_actions
 }
 
 ///|
@@ -437,15 +504,57 @@ fn action_capacity_err_json() -> String {
 }
 
 ///|
+fn run_guarded_action(action : @tc.CapsuleAction) -> String {
+  if !action_capacity_ok() {
+    return action_capacity_err_json()
+  }
+  let before_save = if needs_save_capacity_guard(4096) {
+    Some(session_ref.val.save())
+  } else {
+    None
+  }
+  match session_ref.val.act(action) {
+    Err(e) => wrap_step_result(Err(e))
+    Ok(rep) =>
+      if verify_save_bounds_or_rollback(before_save, 4096) {
+        wrap_step_result(Ok(rep))
+      } else {
+        save_bounds_err_json()
+      }
+  }
+}
+
+///|
+fn run_guarded_step(
+  delta_est : Int32,
+  step_fn : () -> Result[
+    @engine.StepReport[@tc.CapsuleAction, @tc.CapsuleMemory],
+    @engine.EngineError,
+  ],
+) -> String {
+  let before_save = if needs_save_capacity_guard(delta_est) {
+    Some(session_ref.val.save())
+  } else {
+    None
+  }
+  match step_fn() {
+    Err(e) => wrap_step_result(Err(e))
+    Ok(rep) =>
+      if verify_save_bounds_or_rollback(before_save, delta_est) {
+        wrap_step_result(Ok(rep))
+      } else {
+        save_bounds_err_json()
+      }
+  }
+}
+
+///|
 #export_name("tc_sleep_days")
 pub fn tc_sleep_days(days : Int32) -> String {
   if !js_is_strict_i32(days) {
     return invalid_arg_json("睡眠天数必须为 32 位整数")
   }
-  if !action_capacity_ok() {
-    return action_capacity_err_json()
-  }
-  wrap_step_result(session_ref.val.act(SleepDays(days)))
+  run_guarded_action(SleepDays(days))
 }
 
 ///|
@@ -454,7 +563,7 @@ pub fn tc_advance_minutes(minutes : Int32) -> String {
   if !js_is_strict_i32(minutes) {
     return invalid_arg_json("推进分钟数必须为 32 位整数")
   }
-  wrap_step_result(session_ref.val.advance_minutes(minutes))
+  run_guarded_step(64, fn() { session_ref.val.advance_minutes(minutes) })
 }
 
 ///|
@@ -463,16 +572,13 @@ pub fn tc_advance_seconds(seconds : Int32) -> String {
   if !js_is_strict_i32(seconds) {
     return invalid_arg_json("推进秒数必须为 32 位整数")
   }
-  wrap_step_result(session_ref.val.advance_seconds(seconds))
+  run_guarded_step(64, fn() { session_ref.val.advance_seconds(seconds) })
 }
 
 ///|
 #export_name("tc_ask_favorite")
 pub fn tc_ask_favorite() -> String {
-  if !action_capacity_ok() {
-    return action_capacity_err_json()
-  }
-  wrap_step_result(session_ref.val.act(AskDeskMateFavorite))
+  run_guarded_action(AskDeskMateFavorite)
 }
 
 ///|
@@ -481,28 +587,19 @@ pub fn tc_write_answer(answer : String) -> String {
   if !js_is_strict_string(answer) {
     return invalid_arg_json("答案必须为字符串")
   }
-  if !action_capacity_ok() {
-    return action_capacity_err_json()
-  }
-  wrap_step_result(session_ref.val.act(WriteAnswer(answer)))
+  run_guarded_action(WriteAnswer(answer))
 }
 
 ///|
 #export_name("tc_seal_capsule")
 pub fn tc_seal_capsule() -> String {
-  if !action_capacity_ok() {
-    return action_capacity_err_json()
-  }
-  wrap_step_result(session_ref.val.act(SealCapsule))
+  run_guarded_action(SealCapsule)
 }
 
 ///|
 #export_name("tc_make_bet")
 pub fn tc_make_bet() -> String {
-  if !action_capacity_ok() {
-    return action_capacity_err_json()
-  }
-  wrap_step_result(session_ref.val.act(MakeColaBet))
+  run_guarded_action(MakeColaBet)
 }
 
 ///|
@@ -514,31 +611,40 @@ pub fn tc_jump_date(ymd : String) -> String {
   match @engine.CalendarDate::parse(ymd) {
     None =>
       invalid_arg_json("非法日期格式（需要 YYYY-MM-DD）：" + ymd)
-    Some(target) => wrap_step_result(session_ref.val.jump_to_date(target))
+    Some(target) =>
+      run_guarded_step(64, fn() { session_ref.val.jump_to_date(target) })
   }
 }
 
 ///|
 #export_name("tc_open_capsule")
 pub fn tc_open_capsule() -> String {
+  let before_save = if needs_save_capacity_guard(4096) {
+    Some(session_ref.val.save())
+  } else {
+    None
+  }
   match session_ref.val.observe(OpenCapsule) {
-    Ok(obs) => {
-      let mems : Array[String] = []
-      for i = 0; i < obs.added_memories.length(); i = i + 1 {
-        mems.push(memory_json(obs.added_memories[i]))
+    Ok(obs) =>
+      if verify_save_bounds_or_rollback(before_save, 4096) {
+        let mems : Array[String] = []
+        for i = 0; i < obs.added_memories.length(); i = i + 1 {
+          mems.push(memory_json(obs.added_memories[i]))
+        }
+        "{\"ok\":true,\"observation\":{\"at\":" +
+        json_escape(obs.at.format()) +
+        ",\"fact_id\":" +
+        json_escape(obs.fact_id) +
+        ",\"summary\":" +
+        json_escape(obs.summary) +
+        ",\"added_memories\":" +
+        json_array(mems) +
+        "},\"state\":" +
+        encode_view_json(session_ref.val) +
+        "}"
+      } else {
+        save_bounds_err_json()
       }
-      "{\"ok\":true,\"observation\":{\"at\":" +
-      json_escape(obs.at.format()) +
-      ",\"fact_id\":" +
-      json_escape(obs.fact_id) +
-      ",\"summary\":" +
-      json_escape(obs.summary) +
-      ",\"added_memories\":" +
-      json_array(mems) +
-      "},\"state\":" +
-      encode_view_json(session_ref.val) +
-      "}"
-    }
     Err(e) =>
       "{\"ok\":false,\"error\":" +
       json_escape(error_message(e)) +
@@ -578,12 +684,14 @@ pub fn tc_read_chat() -> String {
 #export_name("tc_export_save")
 pub fn tc_export_save() -> String {
   match @tc.try_encode_save_json(session_ref.val.save()) {
-    Ok(raw_save) =>
+    Ok(raw_save) => {
+      est_save_chars_ref.val = raw_save.length()
       "{\"ok\":true,\"save_json\":" +
       json_escape(raw_save) +
       ",\"state\":" +
       encode_view_json(session_ref.val) +
       "}"
+    }
     Err(e) =>
       "{\"ok\":false,\"error\":" +
       json_escape(error_message(e)) +
@@ -615,9 +723,10 @@ pub fn tc_import_save(save_json : String) -> String {
     @tc.load_capsule_preserving_save_config(save_json, host_config=host_cfg) {
     Ok((restored, bound_limit)) =>
       match @tc.try_encode_save_json(restored.save()) {
-        Ok(_) => {
+        Ok(encoded) => {
           session_ref.val = restored
           active_max_jumps_ref.val = bound_limit
+          est_save_chars_ref.val = encoded.length()
           "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
         }
         Err(e) =>

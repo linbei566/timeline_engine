@@ -58,7 +58,7 @@ test "full section-2 walkthrough: apple route -> pear route -> load B -> load A"
 
   // Open capsule explicitly (observe) -> protagonist witnesses result
   let obs1 = eng.observe(OpenCapsule).unwrap()
-  assert_eq(obs1.fact_id, "capsule_open:desk_mate_owes:苹果")
+  assert_eq(obs1.fact_id, "capsule_open:desk_mate_owes:val:苹果")
   assert_eq(eng.view().current_time.format(), "2026-07-28 14:40")
   assert_eq(eng.view().memories, [
     KnowsFavorite("苹果"),
@@ -90,7 +90,7 @@ test "full section-2 walkthrough: apple route -> pear route -> load B -> load A"
   }
   // Open capsule -> protagonist remembers BOTH old apple win and new pear loss
   let obs2 = eng.observe(OpenCapsule).unwrap()
-  assert_eq(obs2.fact_id, "capsule_open:player_owes:梨")
+  assert_eq(obs2.fact_id, "capsule_open:player_owes:val:梨")
   assert_eq(eng.view().memories, [
     KnowsFavorite("苹果"),
     SawPublicOutcome("苹果", DeskMateOwesPlayer),
@@ -128,7 +128,8 @@ test "causality isolation: knowing answer in memory without acting yields NO deb
   assert_false(eng.view().world.bet_placed)
   assert_eq(eng.view().world.debt, NoDebt)
   let obs = eng.observe(OpenCapsule).unwrap()
-  assert_eq(obs.fact_id, "capsule_open:no_debt:（未填写答案）")
+  assert_eq(obs.fact_id, "capsule_open:no_debt:empty")
+  assert_eq(obs.added_memories, [SawPublicOutcome("", NoDebt)])
 }
 
 ///|
@@ -670,4 +671,49 @@ test "audit3: WriteAnswer max_answer_chars and try_encode_save_json enforce symm
   // Over-limit answer inside raw JSON is also rejected by decode_save_json
   let bad_json = encoded.replace(old=max_ans, new=over_ans)
   assert_true(@time_capsule.decode_save_json(bad_json) is Err(CorruptedSave(_)))
+}
+
+///|
+test "final_audit: OpenCapsule blank vs literal placeholder distinct and memory length bounds enforced" {
+  // 1. Blank capsule vs literal "（未填写答案）" produce distinct fact_ids and memories
+  let eng = @time_capsule.start_capsule_session()
+  ignore(eng.jump_to_ymd(2026, 7, 28).unwrap())
+  let obs_empty = eng.observe(OpenCapsule).unwrap()
+  assert_eq(obs_empty.fact_id, "capsule_open:no_debt:empty")
+  assert_eq(obs_empty.added_memories, [SawPublicOutcome("", NoDebt)])
+  ignore(eng.jump_to_ymd(2012, 7, 27).unwrap())
+  ignore(eng.act(SleepDays(1)).unwrap())
+  ignore(eng.act(WriteAnswer("（未填写答案）")).unwrap())
+  ignore(eng.jump_to_ymd(2026, 7, 28).unwrap())
+  let obs_lit = eng.observe(OpenCapsule).unwrap()
+  assert_eq(obs_lit.fact_id, "capsule_open:no_debt:val:（未填写答案）")
+  assert_eq(obs_lit.added_memories, [
+    SawPublicOutcome("（未填写答案）", NoDebt),
+  ])
+  assert_eq(eng.view().memories.length(), 2)
+
+  // 2. Oversized memory strings (> max_answer_chars) rejected by decode_save_json
+  let buf = StringBuilder()
+  for i = 0; i <= @time_capsule.max_answer_chars; i = i + 1 {
+    let _ = i
+    buf.write_char('m')
+  }
+  let over_mem = buf.to_string()
+  let base_json = @time_capsule.encode_save_json(
+    @time_capsule.start_capsule_session().save(),
+  )
+  let bad_fav = base_json.replace(
+    old="\"memories\":[]",
+    new="\"memories\":[{\"kind\":\"knows_favorite\",\"food\":\"" +
+      over_mem +
+      "\"}]",
+  )
+  assert_true(@time_capsule.decode_save_json(bad_fav) is Err(CorruptedSave(_)))
+  let bad_out = base_json.replace(
+    old="\"memories\":[]",
+    new="\"memories\":[{\"kind\":\"saw_public_outcome\",\"answer\":\"" +
+      over_mem +
+      "\",\"debt\":\"none\"}]",
+  )
+  assert_true(@time_capsule.decode_save_json(bad_out) is Err(CorruptedSave(_)))
 }

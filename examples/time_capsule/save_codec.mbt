@@ -353,6 +353,14 @@ fn decode_memory_json(v : Json) -> Result[CapsuleMemory, @engine.EngineError] {
                     "memory knows_favorite.food contains unpaired UTF-16 surrogate",
                   ),
                 )
+              } else if food.length() > max_answer_chars {
+                Err(
+                  CorruptedSave(
+                    "memory knows_favorite.food exceeds maximum allowed length (" +
+                    max_answer_chars.to_string() +
+                    ")",
+                  ),
+                )
               } else {
                 Ok(KnowsFavorite(food))
               }
@@ -364,6 +372,14 @@ fn decode_memory_json(v : Json) -> Result[CapsuleMemory, @engine.EngineError] {
                 Err(
                   CorruptedSave(
                     "memory saw_public_outcome.answer contains unpaired UTF-16 surrogate",
+                  ),
+                )
+              } else if ans.length() > max_answer_chars {
+                Err(
+                  CorruptedSave(
+                    "memory saw_public_outcome.answer exceeds maximum allowed length (" +
+                    max_answer_chars.to_string() +
+                    ")",
                   ),
                 )
               } else {
