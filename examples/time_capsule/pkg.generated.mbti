@@ -7,7 +7,11 @@ import {
 }
 
 // Values
+pub fn capsule_acceleration_options() -> @timeline_engine.AccelerationOptions[CapsuleWorld]
+
 pub fn capsule_story_rules(config? : CapsuleConfig) -> @timeline_engine.StoryRules[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation]
+
+pub fn clone_capsule_world(CapsuleWorld) -> CapsuleWorld
 
 pub let current_capsule_rules_version : String
 

@@ -237,6 +237,11 @@ pub fn shop_story_rules() -> @engine.StoryRules[
 }
 
 ///|
+pub fn clone_shop_world(w : ShopWorld) -> ShopWorld {
+  { ..w, ledger: clone_ledger(w.ledger), }
+}
+
+///|
 pub fn start_shop_session() -> @engine.TimelineEngine[
   ShopWorld,
   ShopAction,
@@ -244,5 +249,13 @@ pub fn start_shop_session() -> @engine.TimelineEngine[
   ShopMemory,
   ShopObservation,
 ] {
-  @engine.TimelineEngine::start(shop_story_rules())
+  let eng = @engine.TimelineEngine::start(shop_story_rules())
+  eng.enable_acceleration(
+    @engine.AccelerationOptions::new(
+      clone_shop_world,
+      checkpoint_interval=16,
+      max_checkpoints=16,
+    ),
+  )
+  eng
 }

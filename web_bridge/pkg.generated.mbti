@@ -4,11 +4,17 @@ package "linbei566/timeline_engine/web_bridge"
 // Values
 pub fn smoke_jump_date(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> String
 
+pub fn tc_accel_stats() -> String
+
+pub fn tc_actions_since(Int32, Int32) -> String
+
 pub fn tc_advance_minutes(Int32) -> String
 
 pub fn tc_advance_seconds(Int32) -> String
 
 pub fn tc_ask_favorite() -> String
+
+pub fn tc_clock_status() -> String
 
 pub fn tc_export_save() -> String
 

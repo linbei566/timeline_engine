@@ -424,7 +424,10 @@ fn rollback_session(
       @tc.capsule_story_rules(config=active_capsule_config()),
       before_save,
     ) {
-    Ok(restored) => session_ref.val = restored
+    Ok(restored) => {
+      restored.enable_acceleration(@tc.capsule_acceleration_options())
+      session_ref.val = restored
+    }
     Err(_) => ()
   }
 }
@@ -742,6 +745,93 @@ pub fn tc_import_save(save_json : String) -> String {
       ",\"state\":" +
       encode_view_json(session_ref.val) +
       "}"
+  }
+}
+
+///|
+/// O(1) lightweight clock & metadata snapshot without world cloning or history serialization.
+#export_name("tc_clock_status")
+pub fn tc_clock_status() -> String {
+  let st = session_ref.val.clock_status()
+  let max_jumps_json = match st.max_jumps {
+    None => "null"
+    Some(n) => n.to_string()
+  }
+  "{\"ok\":true,\"status\":{\"story_id\":" +
+  json_escape(st.story_id) +
+  ",\"rules_version\":" +
+  json_escape(st.rules_version) +
+  ",\"origin\":" +
+  json_escape(st.origin.format()) +
+  ",\"current_time\":" +
+  json_escape(st.current_time.format()) +
+  ",\"carry_seconds\":" +
+  st.carry_seconds.to_string() +
+  ",\"jumps_used\":" +
+  st.jumps_used.to_string() +
+  ",\"max_jumps\":" +
+  max_jumps_json +
+  ",\"active_action_count\":" +
+  st.active_action_count.to_string() +
+  ",\"memory_count\":" +
+  st.memory_count.to_string() +
+  ",\"history_epoch\":" +
+  st.history_epoch.to_string() +
+  "}}"
+}
+
+///|
+/// Runtime Frontier + Checkpoint acceleration telemetry for verification and benchmarking.
+#export_name("tc_accel_stats")
+pub fn tc_accel_stats() -> String {
+  let s = session_ref.val.acceleration_stats()
+  "{\"ok\":true,\"stats\":{\"enabled\":" +
+  (if s.enabled { "true" } else { "false" }) +
+  ",\"frontier_valid\":" +
+  (if s.frontier_valid { "true" } else { "false" }) +
+  ",\"checkpoint_count\":" +
+  s.checkpoint_count.to_string() +
+  ",\"estimated_checkpoint_units\":" +
+  s.estimated_checkpoint_units.to_string() +
+  ",\"frontier_hits\":" +
+  s.frontier_hits.to_string() +
+  ",\"checkpoint_hits\":" +
+  s.checkpoint_hits.to_string() +
+  ",\"full_replays\":" +
+  s.full_replays.to_string() +
+  "}}"
+}
+
+///|
+/// Epoch-aware incremental action sync (`mode: "appended"` vs `"full_resync"`).
+#export_name("tc_actions_since")
+pub fn tc_actions_since(known_epoch : Int32, after_seq : Int32) -> String {
+  if !js_is_strict_i32(known_epoch) || !js_is_strict_i32(after_seq) {
+    return invalid_arg_json("epoch 与 after_seq 必须为 32 位整数")
+  }
+  match session_ref.val.actions_since(known_epoch, after_seq) {
+    Appended(ep, recs) => {
+      let arr : Array[String] = []
+      for i = 0; i < recs.length(); i = i + 1 {
+        arr.push(action_record_json(recs[i]))
+      }
+      "{\"ok\":true,\"mode\":\"appended\",\"history_epoch\":" +
+      ep.to_string() +
+      ",\"actions\":" +
+      json_array(arr) +
+      "}"
+    }
+    FullResync(ep, recs) => {
+      let arr : Array[String] = []
+      for i = 0; i < recs.length(); i = i + 1 {
+        arr.push(action_record_json(recs[i]))
+      }
+      "{\"ok\":true,\"mode\":\"full_resync\",\"history_epoch\":" +
+      ep.to_string() +
+      ",\"actions\":" +
+      json_array(arr) +
+      "}"
+    }
   }
 }
 

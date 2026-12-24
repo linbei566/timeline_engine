@@ -614,7 +614,14 @@ pub fn load_capsule_from_json(
   match decode_save_json(raw) {
     Err(e) => Err(e)
     Ok(save_data) =>
-      @engine.TimelineEngine::load(capsule_story_rules(config~), save_data)
+      match
+        @engine.TimelineEngine::load(capsule_story_rules(config~), save_data) {
+        Err(e) => Err(e)
+        Ok(restored) => {
+          restored.enable_acceleration(capsule_acceleration_options())
+          Ok(restored)
+        }
+      }
   }
 }
 
@@ -683,7 +690,10 @@ pub fn load_capsule_preserving_save_config(
           tightened_save,
         ) {
         Err(e) => Err(e)
-        Ok(restored) => Ok((restored, effective_limit))
+        Ok(restored) => {
+          restored.enable_acceleration(capsule_acceleration_options())
+          Ok((restored, effective_limit))
+        }
       }
     }
   }

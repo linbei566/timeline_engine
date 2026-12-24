@@ -187,6 +187,11 @@ pub fn greenhouse_story_rules() -> @engine.StoryRules[
 }
 
 ///|
+pub fn clone_greenhouse_world(w : GreenhouseWorld) -> GreenhouseWorld {
+  { ..w, notes: clone_notes(w.notes), }
+}
+
+///|
 pub fn start_greenhouse_session() -> @engine.TimelineEngine[
   GreenhouseWorld,
   GreenhouseAction,
@@ -194,5 +199,13 @@ pub fn start_greenhouse_session() -> @engine.TimelineEngine[
   GreenhouseMemory,
   GreenhouseObservation,
 ] {
-  @engine.TimelineEngine::start(greenhouse_story_rules())
+  let eng = @engine.TimelineEngine::start(greenhouse_story_rules())
+  eng.enable_acceleration(
+    @engine.AccelerationOptions::new(
+      clone_greenhouse_world,
+      checkpoint_interval=16,
+      max_checkpoints=16,
+    ),
+  )
+  eng
 }

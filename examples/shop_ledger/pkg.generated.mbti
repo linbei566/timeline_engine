@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub fn clone_shop_world(ShopWorld) -> ShopWorld
+
 pub fn shop_story_rules() -> @timeline_engine.StoryRules[ShopWorld, ShopAction, ShopEvent, ShopMemory, ShopObservation]
 
 pub fn start_shop_session() -> @timeline_engine.TimelineEngine[ShopWorld, ShopAction, ShopEvent, ShopMemory, ShopObservation]

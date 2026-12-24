@@ -779,4 +779,50 @@ await probeAsync('27. duplicated tabs sharing cloned sessionStorage get distinct
   }
 });
 
+probe('28. v0.2 acceleration hits Frontier & Checkpoints cleanly and tc_actions_since resyncs across rewind', () => {
+  ok(b.tc_reset(0));
+  ok(b.tc_sleep_days(1));
+  // Run 40 days of actions across distinct dates so >= 1 periodic checkpoint (stride=32) is captured
+  for (let i = 0; i < 40; i++) {
+    ok(b.tc_sleep_days(1));
+  }
+  const st1 = JSON.parse(b.tc_clock_status());
+  assert.equal(st1.ok, true);
+  assert.equal(st1.status.active_action_count, 41);
+  assert.equal(st1.status.history_epoch, 0);
+
+  const stats1 = JSON.parse(b.tc_accel_stats()).stats;
+  assert.equal(stats1.enabled, true);
+  assert.equal(stats1.frontier_valid, true);
+  assert.ok(stats1.frontier_hits >= 40, `expected frontier hits, got ${stats1.frontier_hits}`);
+  assert.ok(stats1.checkpoint_count >= 1, `expected >= 1 checkpoint, got ${stats1.checkpoint_count}`);
+  assert.equal(stats1.full_replays, 0);
+
+  // Appended delta at matching epoch
+  ok(b.tc_write_answer('苹果'));
+  const delta1 = JSON.parse(b.tc_actions_since(0, 41));
+  assert.equal(delta1.ok, true);
+  assert.equal(delta1.mode, 'appended');
+  assert.equal(delta1.actions.length, 1);
+  assert.equal(delta1.actions[0].seq, 42);
+
+  // Backward jump to 2012-09-01 (after checkpoint at action 32 on 2012-08-28!) must hit Checkpoint!
+  ok(b.tc_jump_date('2012-09-01'));
+  const stats2 = JSON.parse(b.tc_accel_stats()).stats;
+  assert.ok(stats2.checkpoint_hits >= 1, `expected checkpoint hit on rewind, got ${stats2.checkpoint_hits}`);
+  assert.equal(stats2.full_replays, 0);
+
+  // New action after rewind increments epoch -> old epoch 0 MUST get full_resync (not appended)
+  ok(b.tc_write_answer('梨'));
+  const resync = JSON.parse(b.tc_actions_since(0, 42));
+  assert.equal(resync.ok, true);
+  assert.equal(resync.mode, 'full_resync');
+  assert.equal(resync.history_epoch, 1);
+  assert.equal(resync.actions[resync.actions.length - 1].seq, 43);
+
+  // Strict JS Int32 guard on tc_actions_since
+  assert.equal(JSON.parse(b.tc_actions_since(1.5, 0)).ok, false);
+  assert.equal(JSON.parse(b.tc_actions_since(0, null)).ok, false);
+});
+
 process.exitCode = failures ? 1 : 0;

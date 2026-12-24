@@ -524,6 +524,28 @@ pub fn capsule_story_rules(
 }
 
 ///|
+/// Deep-copy helper isolating `CapsuleWorld`'s mutable `chat_log` array for Frontier & Checkpoint acceleration.
+pub fn clone_capsule_world(w : CapsuleWorld) -> CapsuleWorld {
+  { ..w, chat_log: clone_chats(w.chat_log), }
+}
+
+///|
+/// Default runtime acceleration options for Time Capsule sessions (Frontier + bounded 4 MiB checkpoint pool).
+pub fn capsule_acceleration_options() -> @engine.AccelerationOptions[
+  CapsuleWorld,
+] {
+  @engine.AccelerationOptions::new(
+    clone_capsule_world,
+    checkpoint_interval=32,
+    max_checkpoints=24,
+    estimate_world_size=Some(fn(w) {
+      (w.chat_log.length() * 96 + 256).to_int64()
+    }),
+    memory_budget=Some(4194304L),
+  )
+}
+
+///|
 pub fn start_capsule_session(
   config~ : CapsuleConfig = CapsuleConfig::default(),
 ) -> @engine.TimelineEngine[
@@ -533,5 +555,7 @@ pub fn start_capsule_session(
   CapsuleMemory,
   CapsuleObservation,
 ] {
-  @engine.TimelineEngine::start(capsule_story_rules(config~))
+  let eng = @engine.TimelineEngine::start(capsule_story_rules(config~))
+  eng.enable_acceleration(capsule_acceleration_options())
+  eng
 }
