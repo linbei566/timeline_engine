@@ -10,6 +10,117 @@ It is designed for time-travel narrative games, multi-day life simulations, and 
 
 ---
 
+## Install & Quick Start
+
+Add the package from [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine):
+
+```bash
+moon add linbei566/timeline_engine
+```
+
+Import `"linbei566/timeline_engine"` in your `moon.pkg` and plug any pure domain state into `StoryRules`:
+
+```moonbit nocheck
+///|
+struct GardenWorld {
+  watered : Bool
+  bloomed : Bool
+}
+
+///|
+#derive(Eq)
+enum GardenAction {
+  Water
+}
+
+///|
+enum GardenEvent {
+  NoonCheck
+}
+
+///|
+#derive(Eq)
+enum GardenMemory {
+  SawBloom(Bool)
+}
+
+///|
+enum GardenObs {
+  Inspect
+}
+
+///|
+test "quick start: rewind and rewrite causality" {
+  let origin = @timeline_engine.GameTime::new(2026, 7, 1, 9, 0).unwrap()
+  let check_at = @timeline_engine.GameTime::new(2026, 7, 3, 12, 0).unwrap()
+  let rules : @timeline_engine.StoryRules[
+    GardenWorld,
+    GardenAction,
+    GardenEvent,
+    GardenMemory,
+    GardenObs,
+  ] = {
+    story_id: "demo.garden",
+    rules_version: "1.0.0",
+    origin,
+    max_date: @timeline_engine.CalendarDate::new(2026, 12, 31).unwrap(),
+    max_jumps: None,
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() { { watered: false, bloomed: false, } },
+    scheduled_events: fn(_) {
+      [{ id: "noon_check", at: check_at, payload: NoonCheck, }]
+    },
+    apply_event: fn(w, _ev) {
+      { world: { ..w, bloomed: w.watered, }, summary: "Noon bloom check", }
+    },
+    prepare_action: fn(_w, _at, act) {
+      Ok({ duration_minutes: 10, committed_payload: act, })
+    },
+    apply_action: fn(w, _rec) {
+      { world: { ..w, watered: true, }, summary: "Watered garden", }
+    },
+    collect_live_memories: fn(_w, _rec) { [] },
+    observe_world: fn(w, _at, _obs) {
+      Ok({
+        summary: if w.bloomed {
+          "Bloomed"
+        } else {
+          "Dry"
+        },
+        fact_id: "bloom:" + w.bloomed.to_string(),
+        memories: [SawBloom(w.bloomed)],
+      })
+    },
+    can_arrive: fn(_w, _at) { Ok(()) },
+  }
+
+  guard @timeline_engine.TimelineEngine::try_start(rules) is Ok(eng) else {
+    fail("invalid rules")
+  }
+  // Optional v0.2.0 Incremental Frontier + Bounded Checkpoints acceleration
+  eng.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(fn(w) {
+      { watered: w.watered, bloomed: w.bloomed, }
+    }),
+  )
+
+  // 1. Jump to Day 4 without watering -> dry; protagonist remembers SawBloom(false)
+  guard eng.jump_to_ymd(2026, 7, 4) is Ok(_) else { fail("jump failed") }
+  guard eng.observe(Inspect) is Ok(_) else { fail("observe failed") }
+  assert_eq(eng.world_snapshot().bloomed, false)
+
+  // 2. Rewind to Day 1, water, jump forward -> bloomed! Both memories preserved.
+  guard eng.jump_to_ymd(2026, 7, 1) is Ok(_) else { fail("rewind failed") }
+  guard eng.act(Water) is Ok(_) else { fail("act failed") }
+  guard eng.jump_to_ymd(2026, 7, 4) is Ok(_) else { fail("jump2 failed") }
+  guard eng.observe(Inspect) is Ok(_) else { fail("observe2 failed") }
+  assert_eq(eng.world_snapshot().bloomed, true)
+  assert_eq(eng.clock_status().memory_count, 2)
+}
+```
+
+---
+
 ## Core Design: Three Data Lifetimes
 
 | Layer | Examples | Rewind to an Earlier Date | Load an Older Save |

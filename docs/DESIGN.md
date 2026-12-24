@@ -71,7 +71,7 @@ flowchart LR
 
 ### 3.1 O(1) 公历算法与 Checked 日历边界（`calendar.mbt`）
 
-- 采用 Howard Hinnant 公历与 epoch days 双向 O(1) 换算算法，跳 14 年与跳 1 天算力完全等价（实测 **138 万次/秒**），绝不逐分钟空跑循环。
+- 采用 Howard Hinnant 公历与 epoch days 双向 O(1) 换算算法，跳 14 年与跳 1 天算力完全等价（实测 **365 万次/秒**，`0.27 µs/op`），绝不逐分钟空跑循环。
 - 严格校检公历闰年（2000/2024 闰年合法，2100/2026 非闰年 `02-29` 拒绝）及 `0001-01-01 .. 9999-12-31` 全范围。
 - 针对 MoonBit 公开 struct 字段可被绕过构造函数直接字面量构造（如 `{ year: 2020, month: 2, day: 30 }`）的问题，引擎入口与 `try_*` 方法一律调用 `is_valid()` 复核，并将旧未校验算术标记 `#deprecated` 引导统一迁移到 `try_add_days` / `try_add_minutes` / `try_with_date` / `try_from_epoch_*`。
 - 亚分钟时间推进采用 `Int64` 累计 `carry_seconds` 并统一进位，彻底避免大秒数输入触发 `Int32` 回绕误报 `NegativeDuration`。
@@ -95,10 +95,10 @@ flowchart LR
 sequenceDiagram
   participant Caller as 调用方
   participant Engine as TimelineEngine
-  participant Shadow as Shadow World (重放副本)
+  participant Shadow as Shadow World (隔离副本)
 
   Caller->>Engine: act(action) / jump_to_date(date)
-  Engine->>Shadow: 从 origin 重建干净副本（绝不触碰活 world）
+  Engine->>Shadow: 从活前沿深拷贝、最近快照恢复或从 origin 重建干净副本（绝不触碰活 world）
   Shadow->>Shadow: 1. 起点 prepare_action 前置校验
   Shadow->>Shadow: 2. 推进至完成时刻并结算中途定时事件
   Shadow->>Shadow: 3. 完成时刻二次 prepare_action 复验（防止跨截止点覆盖）
@@ -141,6 +141,6 @@ sequenceDiagram
 |---|---|---|
 | **存档安全边界** | 纯客户端存档校验承诺**结构、策略与因果自洽**（杜绝损坏、非法时间、越权策略与不可达状态），不承诺无服务端密钥场景下的防本地修改器作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
 | **泛型载荷与深拷贝契约** | 引擎跨 API 边界克隆顶层数组/报告容器；泛型 `A`（Action）与 `M`（Memory）约定为不可变值类型；启用加速时调用方必须确保 `clone_world_deep` 为真深拷贝；`scheduled_events` / `observe_world` / `can_arrive` / `collect_live_memories` 必须对 `W` 只读且事件 `id` 唯一 | 若未来引入可变载荷可追加 `Clone` trait 约束 |
-| **长历史重放复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（仅取决于 `O(|W|)` 深拷贝，10,000 步核心推进 `8.13 ms`、`world_snapshot` 提速 **881×**）；未启用时保留纯全量重放兜底。首次 `load()` 仍需一次完整校验重放（`SaveData` 不存缓存快照） | 业务层如遇超长聊天记录可配合分块/持久化数组降低 `|W|` 拷贝成本 |
+| **长历史重放复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（仅取决于 `O(|W|)` 深拷贝，10,000 步核心推进 `6.80 ms` / **177.7×**，独立复测达 **271×–273×**，`world_snapshot` 提速 **2,708×**）；未启用时保留纯全量重放兜底。首次 `load()` 仍需一次完整校验重放（`SaveData` 不存缓存快照） | 业务层如遇超长聊天记录可配合分块/持久化数组降低 `|W|` 拷贝成本 |
 | **事件调度表达力** | 支持静态与动态状态驱动的 `scheduled_events(world)`；`time_capsule` 的 `death_at` 明确约定为穿越到达边界 | v0.3 可增补显式静态事件源索引、内置 `RecurringRule` 周期事件生成器与核心级 Timeline Diff 辅助器 |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |

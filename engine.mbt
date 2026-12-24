@@ -42,6 +42,8 @@ pub(all) struct EnginePolicy {
 }
 
 ///|
+/// Default policy: `AutoEventsFirst`, `NoOp` on same-day jump,
+/// `Unreachable` before origin, and `ApplyAtCompletion`.
 pub fn EnginePolicy::default() -> EnginePolicy {
   {
     same_minute_order: AutoEventsFirst,
@@ -67,6 +69,8 @@ pub(all) struct ActionRecord[A] {
 }
 
 ///|
+/// Effective timestamp governing timeline ordering and backward-jump retention
+/// (`completed_at` for `ApplyAtCompletion`, `started_at` for `ApplyAtStart`).
 pub fn[A] ActionRecord::effective_time(
   self : ActionRecord[A],
   policy : ActionCompletionPolicy,
@@ -269,6 +273,8 @@ pub(all) struct SaveData[A, M] {
 }
 
 ///|
+/// Active `SaveData` envelope format version (`2`).
+/// Older format versions are rejected with `SaveVersionMismatch`.
 pub let current_save_format_version : Int32 = 2
 
 ///|
@@ -305,6 +311,9 @@ pub(all) struct AccelerationOptions[W] {
 }
 
 ///|
+/// Build runtime-only acceleration options from a caller-supplied deep-clone function `clone_world_deep`.
+/// Negative `checkpoint_interval` or `max_checkpoints` values are clamped to `0`.
+/// When `memory_budget` is set without `estimate_world_size`, each retained checkpoint counts as `1L` unit.
 pub fn[W] AccelerationOptions::new(
   clone_world_deep : (W) -> W,
   checkpoint_interval~ : Int32 = 32,
@@ -1414,6 +1423,8 @@ pub fn[W, A, E, M, O] TimelineEngine::view(
 }
 
 ///|
+/// Return an isolated copy of the most recent `StepReport` emitted by `act`,
+/// `advance_minutes`, `advance_seconds`, or `jump_to_date`.
 pub fn[W, A, E, M, O] TimelineEngine::last_step_report(
   self : TimelineEngine[W, A, E, M, O],
 ) -> StepReport[A, M]? {

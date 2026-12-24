@@ -19,11 +19,13 @@ pub(all) struct GameTime {
 }
 
 ///|
+/// Return `true` if `year` is a Gregorian leap year.
 pub fn is_leap_year(year : Int32) -> Bool {
   (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
 ///|
+/// Return the number of days in `month` (1..12) of `year`, or `0` for invalid months.
 pub fn days_in_month(year : Int32, month : Int32) -> Int32 {
   match month {
     1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
@@ -34,6 +36,8 @@ pub fn days_in_month(year : Int32, month : Int32) -> Int32 {
 }
 
 ///|
+/// Construct a strictly validated Gregorian date in `0001-01-01..9999-12-31`.
+/// Returns `None` for out-of-range or invalid dates (such as non-leap Feb 29 or Feb 30).
 pub fn CalendarDate::new(
   year : Int32,
   month : Int32,
@@ -104,15 +108,19 @@ pub fn CalendarDate::from_epoch_days(z_in : Int64) -> CalendarDate {
 }
 
 ///|
+/// Minimum supported epoch day count (`0001-01-01`, relative to `1970-01-01`).
 pub let min_epoch_days : Int64 = -719162L // 0001-01-01
 
 ///|
+/// Maximum supported epoch day count (`9999-12-31`, relative to `1970-01-01`).
 pub let max_epoch_days : Int64 = 2932896L // 9999-12-31
 
 ///|
+/// Minimum supported epoch minute count (`0001-01-01 00:00`).
 pub let min_epoch_minutes : Int64 = -719162L * 1440L
 
 ///|
+/// Maximum supported epoch minute count (`9999-12-31 23:59`).
 pub let max_epoch_minutes : Int64 = 2932896L * 1440L + 1439L
 
 ///|
@@ -151,6 +159,8 @@ pub fn CalendarDate::try_add_days(
 }
 
 ///|
+/// Construct a strictly validated minute-precision timestamp in `0001-01-01 00:00..9999-12-31 23:59`.
+/// Returns `None` if the date, hour (`0..23`), or minute (`0..59`) is out of range.
 pub fn GameTime::new(
   year : Int32,
   month : Int32,
@@ -170,6 +180,7 @@ pub fn GameTime::new(
 }
 
 ///|
+/// Extract the calendar date component (`YYYY-MM-DD`) from a `GameTime`.
 pub fn GameTime::date(self : GameTime) -> CalendarDate {
   { year: self.year, month: self.month, day: self.day, }
 }
@@ -207,6 +218,7 @@ pub fn GameTime::try_with_date(
 }
 
 ///|
+/// Convert a validated `GameTime` into signed minutes since `1970-01-01 00:00`.
 pub fn GameTime::to_epoch_minutes(self : GameTime) -> Int64 {
   let days = self.date().to_epoch_days()
   days * 1440L + self.hour.to_int64() * 60L + self.minute.to_int64()
@@ -311,11 +323,13 @@ fn pad4(n : Int32) -> String {
 }
 
 ///|
+/// Format a `CalendarDate` as zero-padded `"YYYY-MM-DD"`.
 pub fn CalendarDate::format(self : CalendarDate) -> String {
   pad4(self.year) + "-" + pad2(self.month) + "-" + pad2(self.day)
 }
 
 ///|
+/// Format a `GameTime` as zero-padded `"YYYY-MM-DD HH:MM"`.
 pub fn GameTime::format(self : GameTime) -> String {
   self.date().format() + " " + pad2(self.hour) + ":" + pad2(self.minute)
 }

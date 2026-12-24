@@ -14,7 +14,7 @@ flowchart TD
   B --> C["3. 全后端单元测试（55/55）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
   C --> D["4. CLI 端到端冒烟<br/>moon run cmd/main --target js"]
   D --> E["5. Web 桥接与存储对抗探针（28/28）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
-  E --> F["6. 发包清单校验 & 性能基准<br/>moon package --list<br/>node scripts/bench.mjs"]
+  E --> F["6. 发包清单校验 & 性能基准<br/>moon package --list<br/>moon run cmd/bench --target js --release<br/>node scripts/bench.mjs"]
 ```
 
 ### 一键本地复现命令
@@ -27,6 +27,7 @@ moon test --target all --release
 moon run cmd/main --target js
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
+moon run cmd/bench --target js --release
 node scripts/bench.mjs
 moon package --list
 ```
@@ -34,8 +35,8 @@ moon package --list
 ### 远端 CI 实测记录
 
 - 工作流配置：[`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml)
-- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI 以及 debug/release 双模式 28 项桥接探针）。
-- `v0.1.0` 已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine) 并在全新空白工程通过 `moon add linbei566/timeline_engine` 三后端安装验证。
+- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI 以及 debug/release 双模式 28 项桥接探针；`v0.2.0` 对应 CI [Run #51672397068](https://github.com/linbei566/timeline_engine/actions/runs/51672397068) 全绿）。
+- `v0.1.0` 与 `v0.2.0` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Release [`v0.2.0`](https://github.com/linbei566/timeline_engine/releases/tag/v0.2.0)），并在全新空白工程通过 `moon add linbei566/timeline_engine` 完成 `js --release` / `wasm-gc --release` / `wasm` 三后端安装实测。
 - **明确未自动化项**：`macos-latest` 因免费 runner 队列频繁超时被设为 `workflow_dispatch` 手动触发，未随每次 push 自动执行。
 
 ---
@@ -52,7 +53,7 @@ moon package --list
 | **第 4 轮** | 三次只读复验（基线 `09fd53e`，0 P0 / 0 P1，捕获最后 3 个收尾 P2） | 1. v1 攻略迁移把 `label` 当 `stepKey`，与新 `action_key` 不一致导致重复分支；超 10,000 节点静默删旧备份<br>2. `WriteAnswer` 与导出未执行 2MB/4096 上限，live 可写出自己读不回的存档<br>3. 每次刷新新建随机 tab 日志 key 且不回收导致 `localStorage` 增长 | `449e06d` | 单元测试扩至 **45/45** + `check-bridge.mjs` 扩至 **20/20**（Probe #18–#20 全覆盖） |
 | **第 5 轮** | 外部独立消费者工程 + 16 策略全组合 960 步模糊测试与极限历法边界探针 | 1. `9999-12-31 23:59` 动作动态生成同分钟事件时，旧 `GameTime` 水位触顶钳位导致 `view()` / `load()` 倒灌触发<br>2. `save_codec` 显式 `Int32` 边界保护与前端重置占位符/`btnDevWrongVer` 导出空值防御 | `7a7ccb9` | 内部水位升级为无钳位 `Int64` epoch 分钟，单元测试扩至 **47/47**（含 16 策略随机一致模糊测试与 `9999-12-31 23:59` 回归） |
 | **第 6 轮（v0.1.0 三方联合审计 + 终审）** | 独立黑盒 10,240 组随机差分测试（532,466 次操作）+ 白盒深度审计 + 独立外部终审 | 1. 同分钟密集事件 `O(E³)` 线性查重导致 `E=1000` 耗时 `6,458 ms`<br>2. **P1**：导入合法 4096 记忆或近 2MB 存档后，单次合法 `act`/`observe` 可永久打崩 `tc_export_save()`<br>3. **P1**：多标签页攻略在锁外提前删除 `tabKey` 及复制标签页共享 `sessionStorage` 撞车同一 `tabId`<br>4. `load()` 漏验规范化 `committed_payload`、缺少 `try_start`、`bridge` 多余一次 `view()` 重放、`guide_store` 宽分支 `O(K²)` 与 `truncated` 标记被覆盖、空胶囊哨兵碰撞 | `cf10a5c`<br>`e1028c5`<br>`88683b1`<br>`dd16504` | 单元测试扩至 **50/50** + `check-bridge.mjs` 扩至 **27/27**；核心库 `0.1.0` 发布至 `mooncakes.io` 并通过空项目 `moon add` 验装、`10,240` 组差分 0 失败，`E=1000` 降至 **107 ms（60× 提速）** |
-| **第 7 轮（v0.2.0 三方架构 RFC + 跨版本黄金裁判 + 独立黑盒复审）** | 多视角架构评审收敛方案 B（活前沿 + 冻结 Checkpoint）+ 方向 E（轻量只读 API）+ 肥鱼独立黑盒 10,240 组加速复审 | 预先堵死四大架构陷阱并在独立复审中顺手清零最后 2 个 `memory_budget` P2 边界：<br>1. `ApplyAtStart` 中段回溯与未提交失败事务保护<br>2. `actions_since` 引入 `history_epoch` + `FullResync`<br>3. 无 `estimate_world_size` 时 `memory_budget` 兜底按每张 1 单位生效<br>4. `Int64.MAX` 估算求和改用防溢出比较与饱和加法，杜绝负总和绕过预算 | `b55240b`<br>`1e79e1c`<br>`29411c8`<br>最新提交 | 单元测试扩至 **55/55**（含 4 引擎 16 策略**随机销毁缓存**与预算溢出回归）+ 桥接探针 **28/28** + 独立冻结 `v0.1.0 (dd16504)` 10,240 组全量对拍一致 + 加速开启下 **10,240 组（266,264 步）0 失败** |
+| **第 7 轮（v0.2.0 三方架构 RFC + 跨版本黄金裁判 + 双独立终审）** | 多视角架构评审收敛方案 B（活前沿 + 冻结 Checkpoint）+ 方向 E（轻量只读 API）+ 肥鱼独立黑盒 30,720 组随机差分复审 + 阿吉独立基准与源码终审（100/100） | 预先堵死四大架构陷阱并在独立复审中清零最后 2 个 `memory_budget` P2 边界：<br>1. `ApplyAtStart` 中段回溯与未提交失败事务保护<br>2. `actions_since` 引入 `history_epoch` + `FullResync`<br>3. 无 `estimate_world_size` 时 `memory_budget` 兜底按每张 1 单位生效<br>4. `Int64.MAX` 估算求和改用防溢出比较与饱和加法，杜绝负总和绕过预算 | `b55240b`<br>`1e79e1c`<br>`29411c8`<br>`185a777` | 单元测试扩至 **55/55**（含 4 引擎 16 策略**随机销毁缓存**与预算溢出回归）+ 桥接探针 **28/28** + 独立冻结 `v0.1.0 (dd16504)` 10,240 组全量对拍一致 + 加速开启下 **10,240 组（266,264 步）0 失败**；独立复测 10,000 步核心加速 **271.33×–272.84×** |
 
 **闭环实效总结**：每一类被 AI 红队揭露的真实缺陷，都没有停留在“口头修复”，而是全部转化为自动化单元测试或 `check-bridge.mjs` 探针进入 CI 门禁，确保后续任何改动都不会让已修漏洞复发。
 
@@ -71,10 +72,10 @@ moon package --list
 
 | 构建目标 | 产物路径 | Release 体积 | 说明 |
 |---|---|---:|---|
-| `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **26.2 KiB** (`26,853 B`) | 完整引擎 + 时间胶囊 CLI |
-| `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **38.2 KiB** (`39,084 B`) | 线性内存 Wasm 完整引擎 + CLI |
-| `js --release` | `_build/js/release/build/cmd/main/main.js` | **146.4 KiB** (`149,870 B`) | JS CLI 完整演示 |
-| `js --release` (ESM Bridge) | `web/gen/web_bridge.js` | **598.6 KiB** (`612,962 B`) | 含完整 JSON 存档编解码、事务容量保护、版本迁移器与 Web 桥接导出 |
+| `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **31.0 KiB** (`31,707 B`) | 完整引擎（含 v0.2.0 加速层）+ 时间胶囊 CLI |
+| `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **43.6 KiB** (`44,674 B`) | 线性内存 Wasm 完整引擎 + CLI |
+| `js --release` | `_build/js/release/build/cmd/main/main.js` | **180.3 KiB** (`184,613 B`) | JS CLI 完整演示 |
+| `js --release` (ESM Bridge) | `web/gen/web_bridge.js` | **648.2 KiB** (`663,788 B`) | 含完整 JSON 存档编解码、事务容量保护、版本迁移器、加速遥测与 Web 桥接导出 |
 
 ### 3.2 `v0.1.0`（全量重放）vs `v0.2.0`（Frontier + Checkpoint 加速）核心实测对比（JS Release）
 
