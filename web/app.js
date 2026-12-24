@@ -1,10 +1,13 @@
 import * as bridge from './gen/web_bridge.js';
 
 const STORAGE_KEYS = {
-  saveA: 'mbt_timeline_slot_A_v1',
-  saveB: 'mbt_timeline_slot_B_v1',
-  guide: 'mbt_timeline_player_guide_v1',
+  saveA: 'mbt_timeline_slot_A_v2',
+  saveB: 'mbt_timeline_slot_B_v2',
+  guide: 'mbt_timeline_player_guide_v2',
 };
+
+const MAX_I32 = 2147483647;
+const MAX_GUIDE_DEPTH = 64;
 
 const el = {
   clock: document.getElementById('game-clock'),
@@ -61,30 +64,141 @@ const el = {
 let witnessedResultText = null;
 const futureSnapshots = [];
 
-// ---- Layer 3: Independent Cross-Save Player Guide (Host-only, never read by MoonBit engine) ----
+// ---- Safe storage adapter (never silently drops QuotaExceededError) ----
+function safeStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : '浏览器本地存储写入失败' };
+  }
+}
+
+function safeStorageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageRemove(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+// ---- Layer 3: Independent Cross-Save Player Guide (Host-only, collision-free, multi-tab safe) ----
 function createEmptyGuide() {
   return {
-    version: 1,
+    version: 2,
     rootId: 'root',
+    nextId: 1,
     nodes: {
       root: {
         id: 'root',
         parentId: null,
-        label: '2012-07-27 起点',
         kind: 'root',
+        stepKey: 'root',
+        label: '2012-07-27 起点',
         children: [],
       },
     },
   };
 }
 
+function sanitizeGuide(parsed) {
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    typeof parsed.nodes !== 'object' ||
+    !parsed.nodes ||
+    !parsed.nodes.root ||
+    typeof parsed.nodes.root !== 'object'
+  ) {
+    return createEmptyGuide();
+  }
+  const clean = createEmptyGuide();
+  const visited = new Set();
+
+  function copySubtree(srcId, targetParentId, depth) {
+    if (depth > MAX_GUIDE_DEPTH || visited.has(srcId)) return;
+    const srcNode = parsed.nodes[srcId];
+    if (!srcNode || typeof srcNode !== 'object') return;
+    visited.add(srcId);
+
+    const children = Array.isArray(srcNode.children) ? srcNode.children : [];
+    for (const childId of children) {
+      if (typeof childId !== 'string' || visited.has(childId)) continue;
+      const child = parsed.nodes[childId];
+      if (!child || typeof child !== 'object') continue;
+      if (typeof child.label !== 'string' || typeof child.kind !== 'string') continue;
+      const stepKey = typeof child.stepKey === 'string' ? child.stepKey : child.label;
+      const newChildId = ensureChildInGuide(clean, targetParentId, child.kind, stepKey, child.label);
+      copySubtree(childId, newChildId, depth + 1);
+    }
+  }
+
+  copySubtree('root', 'root', 0);
+  return clean;
+}
+
+function ensureChildInGuide(guide, parentId, kind, stepKey, label) {
+  const parent = guide.nodes[parentId];
+  if (!parent || !Array.isArray(parent.children)) return parentId;
+
+  for (const existingId of parent.children) {
+    const existing = guide.nodes[existingId];
+    if (existing && existing.kind === kind && existing.stepKey === stepKey) {
+      // Refresh display label if copy improved without duplicating the branch node
+      existing.label = label;
+      return existingId;
+    }
+  }
+
+  const id = `n${guide.nextId++}`;
+  guide.nodes[id] = {
+    id,
+    parentId,
+    kind,
+    stepKey,
+    label,
+    children: [],
+  };
+  parent.children.push(id);
+  return id;
+}
+
+function mergeGuideInto(target, source) {
+  const visited = new Set();
+  function walk(srcId, dstId, depth) {
+    if (depth > MAX_GUIDE_DEPTH || visited.has(srcId)) return;
+    visited.add(srcId);
+    const srcNode = source.nodes[srcId];
+    if (!srcNode || !Array.isArray(srcNode.children)) return;
+    for (const childId of srcNode.children) {
+      const child = source.nodes[childId];
+      if (!child) continue;
+      const dstChildId = ensureChildInGuide(
+        target,
+        dstId,
+        child.kind,
+        child.stepKey,
+        child.label,
+      );
+      walk(childId, dstChildId, depth + 1);
+    }
+  }
+  walk('root', 'root', 0);
+}
+
 function loadGuide() {
+  const raw = safeStorageGet(STORAGE_KEYS.guide);
+  if (!raw) return createEmptyGuide();
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.guide);
-    if (!raw) return createEmptyGuide();
-    const parsed = JSON.parse(raw);
-    if (!parsed || !parsed.nodes || !parsed.nodes.root) return createEmptyGuide();
-    return parsed;
+    return sanitizeGuide(JSON.parse(raw));
   } catch {
     return createEmptyGuide();
   }
@@ -92,60 +206,61 @@ function loadGuide() {
 
 let playerGuide = loadGuide();
 
-function persistGuide() {
-  try {
-    localStorage.setItem(STORAGE_KEYS.guide, JSON.stringify(playerGuide));
-  } catch {
-    // ignore storage quota error in private mode
+function persistGuideMerged() {
+  // Merge latest storage snapshot first so multi-tab updates never clobber each other
+  const latestOnDisk = loadGuide();
+  mergeGuideInto(latestOnDisk, playerGuide);
+  playerGuide = latestOnDisk;
+  const res = safeStorageSet(STORAGE_KEYS.guide, JSON.stringify(playerGuide));
+  if (!res.ok) {
+    setFeedback(`玩家攻略保存失败（${res.error}），刷新后可能丢失最新记录。`, 'error');
   }
 }
 
-function ensureGuideChild(parentId, stepKey, label, kind) {
-  const id = `${parentId}::${stepKey}`;
-  if (!playerGuide.nodes[id]) {
-    playerGuide.nodes[id] = {
-      id,
-      parentId,
-      label,
-      kind,
-      children: [],
-    };
-    const parent = playerGuide.nodes[parentId];
-    if (parent && !parent.children.includes(id)) {
-      parent.children.push(id);
-    }
-    persistGuide();
+window.addEventListener('storage', (ev) => {
+  if (ev.key === STORAGE_KEYS.guide) {
+    playerGuide = loadGuide();
+    renderGuide();
+  } else if (ev.key === STORAGE_KEYS.saveA || ev.key === STORAGE_KEYS.saveB) {
+    updateSlotBadges();
   }
-  return id;
-}
+});
 
 /**
  * Append only genuinely experienced actions (and optional witnessed public outcome)
- * as parent-child path nodes into the cross-save guide.
- * Never appends unchosen options, never displays counts/completion/question marks.
+ * as collision-free parent-child path nodes into the cross-save guide.
+ * Strictly isolated from core rendering via try/catch.
  */
 function recordExperiencedPath(state, witnessedOutcome = null) {
-  const meaningfulActions = state.active_actions.filter(
-    (a) => !a.label.startsWith('睡 '),
-  );
-  let cursor = playerGuide.rootId;
-  for (const act of meaningfulActions) {
-    cursor = ensureGuideChild(cursor, `act:${act.label}`, act.label, 'action');
+  try {
+    const meaningfulActions = state.active_actions.filter((a) => !a.is_sleep);
+    let cursor = playerGuide.rootId;
+    for (const act of meaningfulActions) {
+      const key = act.action_key || act.label;
+      cursor = ensureChildInGuide(playerGuide, cursor, 'action', key, act.label);
+    }
+    if (witnessedOutcome) {
+      ensureChildInGuide(
+        playerGuide,
+        cursor,
+        'outcome',
+        witnessedOutcome.fact_id,
+        witnessedOutcome.summary,
+      );
+    }
+    persistGuideMerged();
+    renderGuide();
+  } catch (err) {
+    setFeedback(`记录玩家攻略时出现异常：${err?.message || err}`, 'error');
   }
-  if (witnessedOutcome) {
-    ensureGuideChild(
-      cursor,
-      `out:${witnessedOutcome.fact_id}`,
-      witnessedOutcome.summary,
-      'outcome',
-    );
-  }
-  renderGuide();
 }
 
-function renderGuideSubtree(nodeId, isRoot = false) {
+function renderGuideSubtree(nodeId, isRoot = false, depth = 0, visited = new Set()) {
+  if (depth > MAX_GUIDE_DEPTH || visited.has(nodeId)) return null;
   const node = playerGuide.nodes[nodeId];
   if (!node) return null;
+  visited.add(nodeId);
+
   const ul = document.createElement('ul');
   ul.className = isRoot ? 'guide-ul is-root' : 'guide-ul';
 
@@ -165,8 +280,9 @@ function renderGuideSubtree(nodeId, isRoot = false) {
   }
   li.appendChild(pill);
 
-  for (const childId of node.children) {
-    const childTree = renderGuideSubtree(childId, false);
+  const children = Array.isArray(node.children) ? node.children : [];
+  for (const childId of children) {
+    const childTree = renderGuideSubtree(childId, false, depth + 1, visited);
     if (childTree) li.appendChild(childTree);
   }
 
@@ -175,21 +291,26 @@ function renderGuideSubtree(nodeId, isRoot = false) {
 }
 
 function renderGuide() {
-  el.guideTree.innerHTML = '';
-  const rootNode = playerGuide.nodes[playerGuide.rootId];
-  if (!rootNode || rootNode.children.length === 0) {
-    el.guideTree.textContent =
-      '目前还没有记录到已亲历的分支。行动或在 2026 年亲眼打开胶囊后，走过的路径会自然生长在这里。';
-    return;
+  try {
+    el.guideTree.innerHTML = '';
+    const rootNode = playerGuide.nodes && playerGuide.nodes[playerGuide.rootId];
+    const children = rootNode && Array.isArray(rootNode.children) ? rootNode.children : [];
+    if (children.length === 0) {
+      el.guideTree.textContent =
+        '目前还没有记录到已亲历的分支。行动或在 2026 年亲眼打开胶囊后，走过的路径会自然生长在这里。';
+      return;
+    }
+    const tree = renderGuideSubtree(playerGuide.rootId, true);
+    if (tree) el.guideTree.appendChild(tree);
+  } catch {
+    el.guideTree.textContent = '攻略数据格式异常，已安全跳过渲染。';
   }
-  const tree = renderGuideSubtree(playerGuide.rootId, true);
-  if (tree) el.guideTree.appendChild(tree);
 }
 
 // ---- Save Slot persistence (localStorage stores raw MoonBit JSON + public metadata WITHOUT jump count) ----
 function readSlotRecord(slotKey) {
   try {
-    const raw = localStorage.getItem(slotKey);
+    const raw = safeStorageGet(slotKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed.saveJson !== 'string') return null;
@@ -202,13 +323,18 @@ function readSlotRecord(slotKey) {
 function updateSlotBadges() {
   const a = readSlotRecord(STORAGE_KEYS.saveA);
   const b = readSlotRecord(STORAGE_KEYS.saveB);
-  // Intentionally hide jump counts from ordinary save slot UI
   el.slotAMeta.textContent = a ? a.savedTime : '空';
   el.slotBMeta.textContent = b ? b.savedTime : '空';
 }
 
 function saveToSlot(slotName, slotKey) {
-  const res = JSON.parse(bridge.tc_export_save());
+  let res;
+  try {
+    res = JSON.parse(bridge.tc_export_save());
+  } catch (err) {
+    setFeedback(`存档导出失败：${err?.message || err}`, 'error');
+    return;
+  }
   if (!res.ok) {
     setFeedback(res.error || '存档失败', 'error');
     return;
@@ -217,7 +343,11 @@ function saveToSlot(slotName, slotKey) {
     savedTime: res.state.current_time,
     saveJson: res.save_json,
   };
-  localStorage.setItem(slotKey, JSON.stringify(record));
+  const writeRes = safeStorageSet(slotKey, JSON.stringify(record));
+  if (!writeRes.ok) {
+    setFeedback(`存入 ${slotName} 档失败（${writeRes.error}）。`, 'error');
+    return;
+  }
   updateSlotBadges();
   setFeedback(`已存入 ${slotName} 档（${record.savedTime}）。`, 'ok');
 }
@@ -228,13 +358,21 @@ function loadFromSlot(slotName, slotKey) {
     setFeedback(`${slotName} 档目前为空，请先存档。`, 'error');
     return;
   }
-  const res = JSON.parse(bridge.tc_import_save(rec.saveJson));
+  let res;
+  try {
+    res = JSON.parse(bridge.tc_import_save(rec.saveJson));
+  } catch (err) {
+    setFeedback(`读取 ${slotName} 档异常：${err?.message || err}`, 'error');
+    return;
+  }
   if (!res.ok) {
     setFeedback(`读取 ${slotName} 档失败：${res.error}`, 'error');
     if (res.state) render(res.state);
     return;
   }
   witnessedResultText = null;
+  // Sync developer quota box with actual effective max_jumps after loading
+  el.devMaxJumps.value = res.state.max_jumps == null ? '0' : String(res.state.max_jumps);
   setFeedback(`已读取 ${slotName} 档（恢复至 ${res.state.current_time}；玩家攻略保持不变）。`, 'ok');
   render(res.state);
 }
@@ -454,7 +592,13 @@ function render(state) {
 }
 
 function handleResponse(raw, { recordActionToGuide = false, fallbackMsg = '已完成' } = {}) {
-  const res = parseBridgeResponse(raw);
+  let res;
+  try {
+    res = parseBridgeResponse(raw);
+  } catch (err) {
+    setFeedback(`引擎返回解析异常：${err?.message || err}`, 'error');
+    return null;
+  }
   if (!res.ok) {
     setFeedback(res.error || '操作未生效', 'error');
     if (res.state) render(res.state);
@@ -477,11 +621,12 @@ function handleResponse(raw, { recordActionToGuide = false, fallbackMsg = '已�
       msg = `时间推进至 ${rep.to_time}`;
     }
   }
+  // Render primary state FIRST so any guide storage fault never leaves UI stale
+  setFeedback(msg, 'ok');
+  render(res.state);
   if (recordActionToGuide) {
     recordExperiencedPath(res.state);
   }
-  setFeedback(msg, 'ok');
-  render(res.state);
   return res;
 }
 
@@ -530,17 +675,23 @@ el.btnOpen.addEventListener('click', () => {
   }
   witnessedResultText = res.observation.summary;
   const st = res.state;
-  futureSnapshots.push({
-    time: st.current_time,
-    answer: st.world.answer ?? '（空白）',
-    bet: st.world.bet_placed,
-    debtLabel: st.world.debt_label,
-    actionsText: st.active_actions.map((a) => a.label).join(' → ') || '（无行动）',
-  });
-  // Only record outcome into cross-save guide once the player has explicitly witnessed it!
-  recordExperiencedPath(st, res.observation);
+  const actionsKeys = st.active_actions.map((a) => a.action_key || a.label).join('|');
+  const fingerprint = `${st.current_time}|${st.world.answer ?? ''}|${st.world.bet_placed}|${st.world.debt}|${actionsKeys}`;
+  const prevSnap = futureSnapshots.length > 0 ? futureSnapshots[futureSnapshots.length - 1] : null;
+  if (!prevSnap || prevSnap.fingerprint !== fingerprint) {
+    futureSnapshots.push({
+      fingerprint,
+      time: st.current_time,
+      answer: st.world.answer ?? '（空白）',
+      bet: st.world.bet_placed,
+      debtLabel: st.world.debt_label,
+      actionsText: st.active_actions.map((a) => a.label).join(' → ') || '（无行动）',
+    });
+  }
   setFeedback(res.observation.summary, 'ok');
   render(st);
+  // Only record outcome into cross-save guide once the player has explicitly witnessed it!
+  recordExperiencedPath(st, res.observation);
 });
 
 // ---- Save slots & Guide ----
@@ -577,11 +728,24 @@ el.btnToggleDev.addEventListener('click', () => {
 });
 
 el.btnApplyQuota.addEventListener('click', () => {
-  const quota = Math.max(0, Number.parseInt(el.devMaxJumps.value, 10) || 0);
+  const rawStr = String(el.devMaxJumps.value).trim();
+  if (!/^\d+$/.test(rawStr)) {
+    setFeedback('穿越额度请输入 0～2147483647 之间的非负整数。', 'error');
+    return;
+  }
+  const quota = Number(rawStr);
+  if (!Number.isSafeInteger(quota) || quota < 0 || quota > MAX_I32) {
+    setFeedback('穿越额度超出 32 位整数上限（0～2147483647）。', 'error');
+    return;
+  }
   witnessedResultText = null;
   futureSnapshots.length = 0;
   el.answerInput.value = '';
   const res = parseBridgeResponse(bridge.tc_reset(quota));
+  if (!res.ok) {
+    setFeedback(res.error || '重置失败', 'error');
+    return;
+  }
   setFeedback(
     quota > 0 ? `已按穿越上限 ${quota} 次重置实验。` : '已按不限次数重置实验。',
     'ok',
@@ -619,16 +783,20 @@ el.btnDevCorruptSave.addEventListener('click', () => {
 
 el.btnDevWrongVer.addEventListener('click', () => {
   const exported = parseBridgeResponse(bridge.tc_export_save());
-  const bad = exported.save_json.replace('"demo.time_capsule"', '"other.incompatible_story"');
+  const bad = exported.save_json.replace('"format_version":2', '"format_version":99');
   const res = parseBridgeResponse(bridge.tc_import_save(bad));
-  setFeedback(`安全拦截验证：${res.error}（当前进度未被覆盖）`, 'error');
+  setFeedback(`错版本拦截验证：${res.error}（当前进度未被覆盖）`, 'error');
   render(res.state);
 });
 
 el.btnDevClearStorage.addEventListener('click', () => {
-  localStorage.removeItem(STORAGE_KEYS.saveA);
-  localStorage.removeItem(STORAGE_KEYS.saveB);
-  localStorage.removeItem(STORAGE_KEYS.guide);
+  safeStorageRemove(STORAGE_KEYS.saveA);
+  safeStorageRemove(STORAGE_KEYS.saveB);
+  safeStorageRemove(STORAGE_KEYS.guide);
+  // Also clean legacy v1 slot/guide keys if present
+  safeStorageRemove('mbt_timeline_slot_A_v1');
+  safeStorageRemove('mbt_timeline_slot_B_v1');
+  safeStorageRemove('mbt_timeline_player_guide_v1');
   playerGuide = createEmptyGuide();
   updateSlotBadges();
   renderGuide();

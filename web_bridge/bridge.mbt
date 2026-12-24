@@ -97,6 +97,25 @@ fn memory_json(m : @tc.CapsuleMemory) -> String {
 }
 
 ///|
+fn action_key(a : @tc.CapsuleAction) -> String {
+  match a {
+    SleepDays(n) => "sleep_days:" + n.to_string()
+    AskDeskMateFavorite => "ask_favorite"
+    WriteAnswer(ans) => "write_answer:" + Json::string(ans).stringify()
+    SealCapsule => "seal_capsule"
+    MakeColaBet => "make_bet"
+  }
+}
+
+///|
+fn is_sleep_action(a : @tc.CapsuleAction) -> Bool {
+  match a {
+    SleepDays(_) => true
+    _ => false
+  }
+}
+
+///|
 fn action_record_json(rec : @engine.ActionRecord[@tc.CapsuleAction]) -> String {
   "{\"seq\":" +
   rec.seq.to_string() +
@@ -104,6 +123,10 @@ fn action_record_json(rec : @engine.ActionRecord[@tc.CapsuleAction]) -> String {
   json_escape(rec.started_at.format()) +
   ",\"completed_at\":" +
   json_escape(rec.completed_at.format()) +
+  ",\"action_key\":" +
+  json_escape(action_key(rec.payload)) +
+  ",\"is_sleep\":" +
+  (if is_sleep_action(rec.payload) { "true" } else { "false" }) +
   ",\"label\":" +
   json_escape(action_label(rec.payload)) +
   "}"
@@ -326,9 +349,23 @@ pub fn smoke_jump_date(
 }
 
 ///|
-/// Reset session. Pass `max_jumps <= 0` for unlimited jumps, or positive int to test quota exhaustion.
+fn is_valid_non_negative_i32(v : Int32) -> Bool {
+  let d = v.to_double()
+  d >= 0.0 && d <= 2147483647.0 && d == v.to_int().to_double()
+}
+
+///|
+/// Reset session. Pass `max_jumps == 0` for unlimited jumps, or `1..2147483647` to set quota.
+/// Rejects negative, out-of-range, or non-finite values from JS callers.
 #export_name("tc_reset")
 pub fn tc_reset(max_jumps : Int32) -> String {
+  if !is_valid_non_negative_i32(max_jumps) {
+    return "{\"ok\":false,\"error\":" +
+      json_escape("穿越额度必须为 0～2147483647 之间的整数") +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+  }
   max_jumps_ref.val = max_jumps
   let limit : Int32? = if max_jumps > 0 { Some(max_jumps) } else { None }
   let cfg : @tc.CapsuleConfig = {
@@ -473,12 +510,23 @@ pub fn tc_export_save() -> String {
 }
 
 ///|
-/// Import a JSON save string via MoonBit core `TimelineEngine::load`.
-/// On failure (corrupted JSON, wrong story_id, incompatible format/rules version),
+/// Import a JSON save string via MoonBit core `TimelineEngine::load`, anchored to the active
+/// host session's trusted configuration and enforcing the stricter jump quota between host and save.
+/// On failure (corrupted JSON, wrong story_id, incompatible format/rules/policy/quota),
 /// returns an explicit error and NEVER overwrites the active session.
 #export_name("tc_import_save")
 pub fn tc_import_save(save_json : String) -> String {
-  match @tc.load_capsule_preserving_save_config(save_json) {
+  let host_limit : Int32? = if max_jumps_ref.val > 0 {
+    Some(max_jumps_ref.val)
+  } else {
+    None
+  }
+  let host_cfg : @tc.CapsuleConfig = {
+    ..@tc.CapsuleConfig::default(),
+    max_jumps: host_limit,
+  }
+  match
+    @tc.load_capsule_preserving_save_config(save_json, host_config=host_cfg) {
     Ok((restored, bound_limit)) => {
       session_ref.val = restored
       max_jumps_ref.val = match bound_limit {
