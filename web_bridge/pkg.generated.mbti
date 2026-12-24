@@ -1,5 +1,5 @@
 // Generated file, DON'T EDIT IT
-package "username/timeline_engine/web_bridge"
+package "linbei566/timeline_engine/web_bridge"
 
 // Values
 pub fn smoke_jump_date(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> String

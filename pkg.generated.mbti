@@ -1,5 +1,5 @@
 // Generated file, DON'T EDIT IT
-package "username/timeline_engine"
+package "linbei566/timeline_engine"
 
 import {
   "moonbitlang/core/debug",

@@ -1,5 +1,5 @@
 import {
-  "username/timeline_engine/examples/time_capsule" @tc,
+  "linbei566/timeline_engine/examples/time_capsule" @tc,
 }
 
 pkgtype(kind: "executable")

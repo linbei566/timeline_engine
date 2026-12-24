@@ -1,13 +1,12 @@
 // MoonBit Timeline Engine module manifest.
-// Replace `username` with your GitHub / mooncakes.io handle before publishing.
 
-name = "username/timeline_engine"
+name = "linbei566/timeline_engine"
 
 version = "0.1.0"
 
 readme = "README.mbt.md"
 
-repository = ""
+repository = "https://github.com/linbei566/timeline_engine"
 
 license = "Apache-2.0"
 

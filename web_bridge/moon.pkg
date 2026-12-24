@@ -1,6 +1,6 @@
 import {
-  "username/timeline_engine" @engine,
-  "username/timeline_engine/examples/time_capsule" @tc,
+  "linbei566/timeline_engine" @engine,
+  "linbei566/timeline_engine/examples/time_capsule" @tc,
 }
 
 pkgtype(kind: "foreign_library")

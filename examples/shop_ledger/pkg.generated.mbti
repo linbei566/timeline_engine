@@ -1,9 +1,9 @@
 // Generated file, DON'T EDIT IT
-package "username/timeline_engine/examples/shop_ledger"
+package "linbei566/timeline_engine/examples/shop_ledger"
 
 import {
+  "linbei566/timeline_engine",
   "moonbitlang/core/debug",
-  "username/timeline_engine",
 }
 
 // Values
