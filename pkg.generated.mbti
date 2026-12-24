@@ -12,6 +12,14 @@ pub fn days_in_month(Int32, Int32) -> Int32
 
 pub fn is_leap_year(Int32) -> Bool
 
+pub let max_epoch_days : Int64
+
+pub let max_epoch_minutes : Int64
+
+pub let min_epoch_days : Int64
+
+pub let min_epoch_minutes : Int64
+
 // Errors
 
 // Types and methods
@@ -56,6 +64,8 @@ pub fn CalendarDate::is_valid(Self) -> Bool
 pub fn CalendarDate::new(Int32, Int32, Int32) -> Self?
 pub fn CalendarDate::parse(String) -> Self?
 pub fn CalendarDate::to_epoch_days(Self) -> Int64
+pub fn CalendarDate::try_add_days(Self, Int32) -> Self?
+pub fn CalendarDate::try_from_epoch_days(Int64) -> Self?
 
 #derive(Eq, @debug.Debug)
 pub(all) enum EngineError {
@@ -119,6 +129,9 @@ pub fn GameTime::is_valid(Self) -> Bool
 pub fn GameTime::new(Int32, Int32, Int32, Int32, Int32) -> Self?
 pub fn GameTime::parse(String) -> Self?
 pub fn GameTime::to_epoch_minutes(Self) -> Int64
+pub fn GameTime::try_add_minutes(Self, Int64) -> Self?
+pub fn GameTime::try_from_epoch_minutes(Int64) -> Self?
+pub fn GameTime::try_with_date(Self, CalendarDate) -> Self?
 pub fn GameTime::with_date(Self, CalendarDate) -> Self
 
 #derive(Eq, @debug.Debug)

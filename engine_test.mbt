@@ -431,3 +431,124 @@ test "review: public date API rejects Feb 30" {
     e.jump_to_date({ year: 2020, month: 2, day: 30, }) is Err(InvalidDate(_)),
   )
 }
+
+///|
+test "audit: tampered after_minute_events flag is rejected by load" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2100, 12, 31).unwrap()
+  let rules = make_toy_rules(origin, max, [
+    { id: "e", at: origin.add_minutes(10L), payload: Ping("E"), },
+  ])
+  let eng = @timeline_engine.TimelineEngine::start(rules)
+  assert_true(eng.act(DoWork("work", 10)) is Ok(_))
+  assert_eq(eng.view().world.log, ["ev:e:E", "act:work"])
+  let good = eng.save()
+  let bad_rec = { ..good.active_actions[0], after_minute_events: false, }
+  let bad = { ..good, active_actions: [bad_rec], }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, bad) is Err(CorruptedSave(_)),
+  )
+}
+
+///|
+test "audit: ApplyAtStart mid-action rewind followed by new action reloads cleanly" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2100, 12, 31).unwrap()
+  let policy : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    action_completion: ApplyAtStart,
+  }
+  let rules = make_toy_rules(origin, max, [], policy~)
+  let eng = @timeline_engine.TimelineEngine::start(rules)
+  assert_true(eng.act(DoWork("long", 1440)) is Ok(_))
+  assert_true(eng.jump_to_date(origin.date()) is Ok(_))
+  assert_true(eng.act(DoWork("short", 0)) is Ok(_))
+  let saved = eng.save()
+  assert_eq(saved.active_actions.length(), 2)
+  let reloaded = @timeline_engine.TimelineEngine::load(rules, saved).unwrap()
+  assert_eq(reloaded.view().world.log, eng.view().world.log)
+  assert_eq(reloaded.view().world.log, ["act:long", "act:short"])
+}
+
+///|
+test "audit: next_seq max Int32 guard prevents overflow and poisoned save" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2100, 12, 31).unwrap()
+  let rules = make_toy_rules(origin, max, [])
+  let eng = @timeline_engine.TimelineEngine::start(rules)
+  assert_true(eng.act(DoWork("a", 0)) is Ok(_))
+  let maxed = { ..eng.save(), next_seq: 2147483647, }
+  let loaded = @timeline_engine.TimelineEngine::load(rules, maxed).unwrap()
+  assert_true(loaded.act(DoWork("b", 0)) is Err(ActionRejected(_)))
+  // Save remains reloadable and clean
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, loaded.save()) is Ok(_),
+  )
+}
+
+///|
+test "audit: advance_seconds large positive input does not overflow to NegativeDuration" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2100, 12, 31).unwrap()
+  let eng = @timeline_engine.TimelineEngine::start(
+    make_toy_rules(origin, max, []),
+  )
+  assert_true(eng.advance_seconds(50) is Ok(_))
+  // 2147483647 seconds is ~68 years -> valid forward advance within 2100-12-31, never NegativeDuration
+  let res = eng.advance_seconds(2147483647)
+  assert_true(res is Ok(_))
+  assert_true(eng.view().current_time > origin)
+  // Now exceeding 2100-12-31 cleanly yields AfterMaxDate
+  assert_true(eng.advance_seconds(2147483647) is Err(AfterMaxDate))
+}
+
+///|
+test "audit: rejected prepare_action cannot mutate live engine world" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max = @timeline_engine.CalendarDate::new(2100, 12, 31).unwrap()
+  let base = make_toy_rules(origin, max, [])
+  let rules = {
+    ..base,
+    prepare_action: fn(w, _now, act) {
+      match act {
+        DoWork("reject", _) => {
+          w.log.push("leaked")
+          Err("reject")
+        }
+        DoWork("gate", _) =>
+          if w.log.length() > 0 {
+            Ok({ duration_minutes: 0, committed_payload: act, })
+          } else {
+            Err("clean world rejects")
+          }
+        DoWork(_, mins) =>
+          Ok({ duration_minutes: mins, committed_payload: act, })
+      }
+    },
+  }
+  let eng = @timeline_engine.TimelineEngine::start(rules)
+  assert_true(eng.act(DoWork("reject", 0)) is Err(ActionRejected(_)))
+  assert_eq(eng.view().world.log, [])
+  // Subsequent action must still see a clean world and be rejected
+  assert_true(eng.act(DoWork("gate", 0)) is Err(ActionRejected(_)))
+}
+
+///|
+test "audit: checked calendar arithmetic guards invalid structs and extreme epoch boundaries" {
+  let bad_d : @timeline_engine.CalendarDate = { year: 2020, month: 2, day: 30, }
+  assert_true(bad_d.try_add_days(1) is None)
+  assert_true(
+    @timeline_engine.CalendarDate::try_from_epoch_days(9223372036854775807L)
+    is None,
+  )
+  assert_true(
+    @timeline_engine.GameTime::try_from_epoch_minutes(9223372036854775807L)
+    is None,
+  )
+  let g0 = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  assert_true(g0.try_with_date(bad_d) is None)
+  let min_t = @timeline_engine.GameTime::new(1, 1, 1, 0, 0).unwrap()
+  assert_true(min_t.try_add_minutes(-1L) is None)
+  let max_t = @timeline_engine.GameTime::new(9999, 12, 31, 23, 59).unwrap()
+  assert_true(max_t.try_add_minutes(1L) is None)
+}

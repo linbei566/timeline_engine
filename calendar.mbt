@@ -97,11 +97,47 @@ pub fn CalendarDate::from_epoch_days(z_in : Int64) -> CalendarDate {
 }
 
 ///|
+pub let min_epoch_days : Int64 = -719162L // 0001-01-01
+
+///|
+pub let max_epoch_days : Int64 = 2932896L // 9999-12-31
+
+///|
+pub let min_epoch_minutes : Int64 = -719162L * 1440L
+
+///|
+pub let max_epoch_minutes : Int64 = 2932896L * 1440L + 1439L
+
+///|
+/// Checked conversion from days since 1970-01-01 into a validated CalendarDate (0001-01-01..9999-12-31).
+pub fn CalendarDate::try_from_epoch_days(z_in : Int64) -> CalendarDate? {
+  if z_in < min_epoch_days || z_in > max_epoch_days {
+    None
+  } else {
+    Some(CalendarDate::from_epoch_days(z_in))
+  }
+}
+
+///|
 pub fn CalendarDate::add_days(
   self : CalendarDate,
   delta_days : Int32,
 ) -> CalendarDate {
   CalendarDate::from_epoch_days(self.to_epoch_days() + delta_days.to_int64())
+}
+
+///|
+/// Checked date addition: returns None if `self` is invalid or result falls outside 0001-01-01..9999-12-31.
+pub fn CalendarDate::try_add_days(
+  self : CalendarDate,
+  delta_days : Int32,
+) -> CalendarDate? {
+  if !self.is_valid() {
+    return None
+  }
+  CalendarDate::try_from_epoch_days(
+    self.to_epoch_days() + delta_days.to_int64(),
+  )
 }
 
 ///|
@@ -140,6 +176,18 @@ pub fn GameTime::with_date(self : GameTime, target : CalendarDate) -> GameTime {
 }
 
 ///|
+/// Checked calendar-date replacement: returns None if either `self` or `target` is invalid.
+pub fn GameTime::try_with_date(
+  self : GameTime,
+  target : CalendarDate,
+) -> GameTime? {
+  if !self.is_valid() || !target.is_valid() {
+    return None
+  }
+  Some(self.with_date(target))
+}
+
+///|
 pub fn GameTime::to_epoch_minutes(self : GameTime) -> Int64 {
   let days = self.date().to_epoch_days()
   days * 1440L + self.hour.to_int64() * 60L + self.minute.to_int64()
@@ -160,11 +208,40 @@ pub fn GameTime::from_epoch_minutes(total_minutes : Int64) -> GameTime {
 }
 
 ///|
+/// Checked conversion from epoch minutes into a validated GameTime (0001-01-01 00:00..9999-12-31 23:59).
+pub fn GameTime::try_from_epoch_minutes(total_minutes : Int64) -> GameTime? {
+  if total_minutes < min_epoch_minutes || total_minutes > max_epoch_minutes {
+    None
+  } else {
+    Some(GameTime::from_epoch_minutes(total_minutes))
+  }
+}
+
+///|
 pub fn GameTime::add_minutes(
   self : GameTime,
   delta_minutes : Int64,
 ) -> GameTime {
   GameTime::from_epoch_minutes(self.to_epoch_minutes() + delta_minutes)
+}
+
+///|
+/// Checked minute addition: guards against invalid `self`, Int64 overflow, and years outside 0001..9999.
+pub fn GameTime::try_add_minutes(
+  self : GameTime,
+  delta_minutes : Int64,
+) -> GameTime? {
+  if !self.is_valid() {
+    return None
+  }
+  let base = self.to_epoch_minutes()
+  if delta_minutes > 0L && base > max_epoch_minutes - delta_minutes {
+    return None
+  }
+  if delta_minutes < 0L && base < min_epoch_minutes - delta_minutes {
+    return None
+  }
+  GameTime::try_from_epoch_minutes(base + delta_minutes)
 }
 
 ///|
@@ -183,7 +260,9 @@ fn pad2(n : Int32) -> String {
 
 ///|
 fn pad4(n : Int32) -> String {
-  if n < 10 {
+  if n < 0 {
+    n.to_string()
+  } else if n < 10 {
     "000" + n.to_string()
   } else if n < 100 {
     "00" + n.to_string()

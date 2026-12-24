@@ -245,6 +245,27 @@ pub(all) struct SaveData[A, M] {
 pub let current_save_format_version : Int32 = 2
 
 ///|
+let max_i32 : Int32 = 2147483647
+
+///|
+/// Canonical derivation of `ActionRecord.after_minute_events` from trusted policy and timestamps.
+/// Shared by live `act()` and `load()` validation so tampered saves cannot flip same-minute order.
+fn expected_after_minute_events(
+  policy : EnginePolicy,
+  started_at : GameTime,
+  completed_at : GameTime,
+) -> Bool {
+  match policy.action_completion {
+    ApplyAtStart => true
+    ApplyAtCompletion =>
+      match policy.same_minute_order {
+        AutoEventsFirst => true
+        ActionsFirst => completed_at == started_at
+      }
+  }
+}
+
+///|
 /// Generic deterministic timeline causality engine.
 pub struct TimelineEngine[W, A, E, M, O] {
   rules : StoryRules[W, A, E, M, O]
@@ -402,13 +423,13 @@ fn[W, A, E, M, O] run_forward_events(
   if target_time <= interval_start {
     return (start_world, clone_strings(start_fired), [])
   }
-  run_forward_window(
-    rules,
-    start_world,
-    start_fired,
-    interval_start.add_minutes(1L),
-    target_time,
-  )
+  match interval_start.try_add_minutes(1L) {
+    None => (start_world, clone_strings(start_fired), [])
+    Some(start_plus_one) =>
+      run_forward_window(
+        rules, start_world, start_fired, start_plus_one, target_time,
+      )
+  }
 }
 
 ///|
@@ -536,9 +557,18 @@ fn[W, A, E, M, O] replay_and_validate_to(
     if prepared.duration_minutes < 0 {
       return Err(CorruptedSave("replayed action has negative duration"))
     }
-    let expected_end = rec.started_at.add_minutes(
-      prepared.duration_minutes.to_int64(),
-    )
+    let expected_end = match
+      rec.started_at.try_add_minutes(prepared.duration_minutes.to_int64()) {
+      None =>
+        return Err(
+          CorruptedSave(
+            "replayed action #" +
+            rec.seq.to_string() +
+            " duration overflows calendar range",
+          ),
+        )
+      Some(t) => t
+    }
     if expected_end != rec.completed_at {
       return Err(
         CorruptedSave(
@@ -654,7 +684,21 @@ pub fn[W, A, E, M, O] TimelineEngine::view(
 pub fn[W, A, E, M, O] TimelineEngine::last_step_report(
   self : TimelineEngine[W, A, E, M, O],
 ) -> StepReport[A, M]? {
-  self.last_report
+  match self.last_report {
+    None => None
+    Some(r) =>
+      Some({
+        direction: r.direction,
+        from_time: r.from_time,
+        to_time: r.to_time,
+        triggered_events: clone_array(r.triggered_events),
+        invalidated_event_ids: clone_strings(r.invalidated_event_ids),
+        pruned_actions: clone_array(r.pruned_actions),
+        added_memories: clone_array(r.added_memories),
+        action_summary: r.action_summary,
+        jump_consumed: r.jump_consumed,
+      })
+  }
 }
 
 ///|
@@ -685,17 +729,15 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
 }
 
 ///|
-/// Advance in-game time by an explicit number of whole minutes (e.g. waiting or minigame time).
-/// Executes any scheduled events in (current_time, target_time] in deterministic order.
-pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(
+fn[W, A, E, M, O] advance_minutes_i64(
   self : TimelineEngine[W, A, E, M, O],
-  minutes : Int32,
+  minutes : Int64,
 ) -> Result[StepReport[A, M], EngineError] {
-  if minutes < 0 {
+  if minutes < 0L {
     return Err(NegativeDuration)
   }
   let from_time = self.current_time
-  if minutes == 0 {
+  if minutes == 0L {
     let report : StepReport[A, M] = {
       direction: NoChange,
       from_time,
@@ -710,14 +752,22 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(
     self.last_report = Some(report)
     return Ok(report)
   }
-  let to_time = from_time.add_minutes(minutes.to_int64())
+  let to_time = match from_time.try_add_minutes(minutes) {
+    None => return Err(AfterMaxDate)
+    Some(t) => t
+  }
   if to_time.date() > self.rules.max_date {
     return Err(AfterMaxDate)
   }
+  let (shadow_world, shadow_fired, _) = replay_world_to(
+    self.rules,
+    self.active_actions,
+    from_time,
+  )
   let (next_world, next_fired, logs) = run_forward_events(
     self.rules,
-    self.world,
-    self.fired_event_ids,
+    shadow_world,
+    shadow_fired,
     from_time,
     to_time,
   )
@@ -740,8 +790,19 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(
 }
 
 ///|
+/// Advance in-game time by an explicit number of whole minutes (e.g. waiting or minigame time).
+/// Executes any scheduled events in (current_time, target_time] in deterministic order.
+pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(
+  self : TimelineEngine[W, A, E, M, O],
+  minutes : Int32,
+) -> Result[StepReport[A, M], EngineError] {
+  advance_minutes_i64(self, minutes.to_int64())
+}
+
+///|
 /// Advance time by elapsed real-time seconds (e.g. during embedded minigames),
 /// accumulating sub-minute remainders across calls without double-charging on exit.
+/// Uses 64-bit arithmetic to prevent Int32 addition wraparound.
 pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
   self : TimelineEngine[W, A, E, M, O],
   seconds : Int32,
@@ -749,16 +810,19 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
   if seconds < 0 {
     return Err(NegativeDuration)
   }
-  let total_secs = self.carry_seconds + seconds
-  let whole_minutes = total_secs / 60
-  let rem_secs = total_secs % 60
-  if whole_minutes > 0 {
-    let target = self.current_time.add_minutes(whole_minutes.to_int64())
-    if target.date() > self.rules.max_date {
-      return Err(AfterMaxDate)
+  let total_secs = self.carry_seconds.to_int64() + seconds.to_int64()
+  let whole_minutes = total_secs / 60L
+  let rem_secs = (total_secs % 60L).to_int()
+  if whole_minutes > 0L {
+    match self.current_time.try_add_minutes(whole_minutes) {
+      None => return Err(AfterMaxDate)
+      Some(target) =>
+        if target.date() > self.rules.max_date {
+          return Err(AfterMaxDate)
+        }
     }
   }
-  match self.advance_minutes(whole_minutes) {
+  match advance_minutes_i64(self, whole_minutes) {
     Err(e) => Err(e)
     Ok(report) => {
       self.carry_seconds = rem_secs
@@ -769,32 +833,42 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
 
 ///|
 /// Execute a player action on the live timeline.
-/// Validates preconditions first; on failure leaves time, world, history, and memories untouched.
+/// Builds an isolated shadow world BEFORE calling `prepare_action` so rejected actions
+/// can never leak in-place mutations into `self.world`.
 pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
   self : TimelineEngine[W, A, E, M, O],
   action : A,
 ) -> Result[StepReport[A, M], EngineError] {
+  if self.next_seq >= max_i32 {
+    return Err(ActionRejected("action sequence counter reached maximum limit"))
+  }
   let from_time = self.current_time
+  let (shadow_world, shadow_fired, _) = replay_world_to(
+    self.rules,
+    self.active_actions,
+    from_time,
+  )
   let prepared = match
-    (self.rules.prepare_action)(self.world, from_time, action) {
+    (self.rules.prepare_action)(shadow_world, from_time, action) {
     Err(reason) => return Err(ActionRejected(reason))
     Ok(p) => p
   }
   if prepared.duration_minutes < 0 {
     return Err(NegativeDuration)
   }
-  let completed_at = from_time.add_minutes(prepared.duration_minutes.to_int64())
+  let completed_at = match
+    from_time.try_add_minutes(prepared.duration_minutes.to_int64()) {
+    None => return Err(AfterMaxDate)
+    Some(t) => t
+  }
   if completed_at.date() > self.rules.max_date {
     return Err(AfterMaxDate)
   }
-  let after_minute_events = match self.rules.policy.action_completion {
-    ApplyAtStart => true
-    ApplyAtCompletion =>
-      match self.rules.policy.same_minute_order {
-        AutoEventsFirst => true
-        ActionsFirst => completed_at == from_time
-      }
-  }
+  let after_minute_events = expected_after_minute_events(
+    self.rules.policy,
+    from_time,
+    completed_at,
+  )
   let record : ActionRecord[A] = {
     seq: self.next_seq,
     started_at: from_time,
@@ -802,11 +876,6 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     payload: prepared.committed_payload,
     after_minute_events,
   }
-  let (shadow_world, shadow_fired, _) = replay_world_to(
-    self.rules,
-    self.active_actions,
-    from_time,
-  )
   let mut w = shadow_world
   let mut fired = shadow_fired
   let logs : Array[TriggeredEventLog] = []
@@ -980,6 +1049,9 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     }
     self.last_report = Some(report)
     return Ok(report)
+  }
+  if self.jumps_used >= max_i32 {
+    return Err(NoJumpsRemaining)
   }
   match self.rules.max_jumps {
     Some(limit) => if self.jumps_used >= limit { return Err(NoJumpsRemaining) }
@@ -1187,7 +1259,7 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
       }
     None => ()
   }
-  // Verify actions are chronologically valid, non-overlapping, and within [origin, current_time].
+  // Verify actions are chronologically valid, consistent with policy, and within [origin, current_time].
   let kept = clone_array(data.active_actions)
   let mut last_seq = 0
   let mut last_completed : GameTime? = None
@@ -1203,12 +1275,26 @@ pub fn[W, A, E, M, O] TimelineEngine::load(
     if rec.started_at < rules.origin || rec.completed_at < rec.started_at {
       return Err(CorruptedSave("invalid action timestamps"))
     }
-    match last_completed {
-      Some(prev_end) =>
+    let expected_after = expected_after_minute_events(
+      rules.policy,
+      rec.started_at,
+      rec.completed_at,
+    )
+    if rec.after_minute_events != expected_after {
+      return Err(
+        CorruptedSave(
+          "action #" +
+          rec.seq.to_string() +
+          " after_minute_events does not match policy",
+        ),
+      )
+    }
+    match (rules.policy.action_completion, last_completed) {
+      (ApplyAtCompletion, Some(prev_end)) =>
         if rec.started_at < prev_end {
           return Err(CorruptedSave("overlapping action timestamps"))
         }
-      None => ()
+      _ => ()
     }
     let eff = rec.effective_time(rules.policy.action_completion)
     if eff > data.current_time {
