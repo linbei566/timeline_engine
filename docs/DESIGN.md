@@ -1,0 +1,137 @@
+# 架构设计、核心攻关与边界取舍（Design & Trade-offs）
+
+本文档面向评测者与二次开发者，说明 `linbei566/timeline_engine` 的 MoonBit 原生抽象设计、时间线因果一致性攻关思路、以及明确划定的工程边界。
+
+---
+
+## 1. 问题背景：为什么时间穿越与跨日模拟容易“写崩”？
+
+在做时间穿越叙事游戏、跨多天生活模拟或经营复盘工具时，传统的“原地修改全局状态 + 定时器”架构往往会在中后期集中爆发四类顽疾：
+
+1. **回溯残留污染**：回到过去修改前提后，未来已经触发的聊天、任务、状态旗标没有被彻底清空或按新前提重算，导致世界状态自相矛盾。
+2. **线上执行与读档重放分叉**：同分钟内定时事件与玩家行动的先后顺序、或动作执行途中动态新增的事件，在 live 推进与 `load()` 重放时结果不一致。
+3. **跨截止点动作覆盖已结算结局**：例如一个耗时 10 分钟的动作在 `13:50` 开始，跨越 `14:00` 结算事件，若只在起点校验前提，完成时会把已经结算的结果覆盖回旧状态。
+4. **不同寿命的数据混在一起**：当前时间线的世界状态（应随回溯重算）、主角跨越回溯保留的记忆（应随存档走但不随回溯清空）、以及玩家跨存档亲历路线图（不应随读档丢失），一旦混在同一棵状态树里就会互相踩踏。
+
+`timeline_engine` 采用 **零依赖纯函数规则驱动 + 确定性事件溯源重放（Deterministic Event-Sourced Replay）**，把这四类问题在引擎底层一次性解决。
+
+---
+
+## 2. 核心架构：零业务硬编码与三层数据隔离
+
+### 2.1 泛型规则契约 `StoryRules[W, A, E, M, O]`
+
+根包仅由 [calendar.mbt](../calendar.mbt) 与 [engine.mbt](../engine.mbt) 组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
+
+- `W`（World）：当前时间线世界状态（可由 `origin` 起点 + 有效行动列表完全确定性重建）
+- `A`（Action）：玩家行动载荷（作为不可变值冻结进 `ActionRecord[A]`）
+- `E`（Event）：定时事件载荷
+- `M`（Memory）：主角跨回溯持久记忆
+- `O`（Observation）：只读观测查询（如打开胶囊、读聊天、审计账本，绝不推进时间）
+
+```mermaid
+flowchart LR
+  subgraph Core["Core Library (Zero Domain Hardcoding)"]
+    Cal["calendar.mbt<br/>O(1) Gregorian Clock"]
+    Eng["engine.mbt<br/>TimelineEngine & Replay"]
+    Cal --> Eng
+  end
+
+  subgraph Rules["Pluggable StoryRules[W, A, E, M, O]"]
+    S1["examples/time_capsule<br/>时间穿越叙事 + JSON 存档"]
+    S2["examples/greenhouse<br/>跨日生活模拟"]
+    S3["examples/shop_ledger<br/>经营现金流复盘"]
+  end
+
+  subgraph Hosts["Multi-Target Hosts"]
+    CLI["cmd/main<br/>Native / JS / Wasm CLI"]
+    Bridge["web_bridge + web/<br/>JS ESM + Layer 3 Guide"]
+  end
+
+  Core --> S1
+  Core --> S2
+  Core --> S3
+  S1 --> CLI
+  S1 --> Bridge
+```
+
+**复用证明**：在提交 [`02dd97b`](https://github.com/linbei566/timeline_engine/commit/02dd97b) 接入温室浇水与小卖部账本两个全新领域时，核心源码 `engine.mbt` / `calendar.mbt` **零行修改**。
+
+### 2.2 三层数据寿命严格分离
+
+| 层级 | 含义 | 所在位置 | 回溯时 | 读档时 | 能否影响因果重算 |
+|---|---|---|---|---|---|
+| **Layer 1：当前世界** | 由 `origin` + `active_actions` 重放出的世界状态与已触发事件 | `TimelineEngine` 核心 | 按目标时刻截断并从起点重算 | 从存档行动完整校验重放 | 是（仅依赖自身与行动记录） |
+| **Layer 2：角色记忆与穿越计次** | 主角亲历后记住的情报 `memories`、已用次数 `jumps_used` | `TimelineEngine` + `SaveData` | **保留不清空** | 随存档完整恢复 | **禁止**（`apply_action` 签名不接收 `memories`） |
+| **Layer 3：跨档玩家攻略** | 宿主记录的亲历分支树（仅展示已走过路径） | 宿主层（如 `web/guide_store.js`） | **保留不清空** | **保留不被覆盖** | **禁止**（核心库完全不感知 Layer 3） |
+
+---
+
+## 3. 五项关键技术攻关
+
+### 3.1 O(1) 公历算法与 Checked 日历边界（`calendar.mbt`）
+
+- 采用 Howard Hinnant 公历与 epoch days 双向 O(1) 换算算法，跳 14 年与跳 1 天算力完全等价（实测 **138 万次/秒**），绝不逐分钟空跑循环。
+- 严格校检公历闰年（2000/2024 闰年合法，2100/2026 非闰年 `02-29` 拒绝）及 `0001-01-01 .. 9999-12-31` 全范围。
+- 针对 MoonBit 公开 struct 字段可被绕过构造函数直接字面量构造（如 `{ year: 2020, month: 2, day: 30 }`）的问题，引擎入口与 `try_*` 方法一律调用 `is_valid()` 复核，并将旧未校验算术标记 `#deprecated` 引导统一迁移到 `try_add_days` / `try_add_minutes` / `try_with_date` / `try_from_epoch_*`。
+- 亚分钟时间推进采用 `Int64` 累计 `carry_seconds` 并统一进位，彻底避免大秒数输入触发 `Int32` 回绕误报 `NegativeDuration`。
+
+### 3.2 单调事件水位与 `after_minute_events` 派生不变量（`engine.mbt`）
+
+这是时间线引擎最隐蔽的因果一致难题之一：
+
+- **问题 A（同分钟顺序漂移）**：在 `ActionsFirst` 策略下，若玩家先 `advance_minutes` 到 `10:10`（此时 `10:10` 的事件 A 已经触发），再在 `10:10` 执行一个 0 分钟动作 B，玩家真实经历是 `A -> B`；如果读档重放只按策略机械把动作排在事件前，就会变成 `B -> A`。
+- **问题 B（动态过去事件倒灌）**：若动作在 `10:10` 改变了世界并导致 `scheduled_events(world)` 返回了一条 `10:05` 的新事件，重放若不维护单调推进水位（watermark），会导致 `10:05` 的过去事件凭空触发。
+- **问题 C（存档伪造标志绕过截止点）**：如果 `load()` 盲信存档里保存的 `after_minute_events` 布尔值，恶意修改为 `false` 就能在 `AutoEventsFirst` 下把 `13:50 -> 14:00` 动作塞到 `14:00` 公开事件之前执行。
+
+**根治方案**：
+1. 引入严格单调递增的 `watermark`，live 推进与 `replay_world_to` / `replay_and_validate_to` 共用同一套窗口筛选语义；
+2. 抽取统一的确定性派生函数 `expected_after_minute_events(policy, started_at, completed_at)`，live 写入与 `load()` 校验必须完全一致，彻底消灭伪造空间；
+3. 动作耗时与 `completed_at.date() <= rules.max_date` 在所有策略（包括 `ApplyAtStart`）下统一由 `load()` 与 `replay_and_validate_to()` 强制校验。
+
+### 3.3 事务性试算、Shadow World 隔离与两阶段动作复验
+
+```mermaid
+sequenceDiagram
+  participant Caller as 调用方
+  participant Engine as TimelineEngine
+  participant Shadow as Shadow World (重放副本)
+
+  Caller->>Engine: act(action) / jump_to_date(date)
+  Engine->>Shadow: 从 origin 重建干净副本（绝不触碰活 world）
+  Shadow->>Shadow: 1. 起点 prepare_action 前置校验
+  Shadow->>Shadow: 2. 推进至完成时刻并结算中途定时事件
+  Shadow->>Shadow: 3. 完成时刻二次 prepare_action 复验（防止跨截止点覆盖）
+  alt 任意阶段失败 / can_arrive 拒绝
+    Shadow-->>Engine: 丢弃副本
+    Engine-->>Caller: Err(...)（活 world / 行动 / 记忆 / 计次 0 改动）
+  else 全部通过
+    Engine->>Engine: 原子替换 self.world、current_time、active_actions
+    Engine-->>Caller: Ok(StepReport)
+  end
+```
+
+### 3.4 可信宿主锚定与三端对称的存档防线（`save_codec.mbt` & `web_bridge`）
+
+- **绝不让不可信存档自选规则**：`load_capsule_preserving_save_config(raw, host_config~)` 将 `host_config` 设为**编译期必填参数**，策略 `policy`、`death_at`、`enable_evening_messages`、`max_date` 一律锚定宿主可信配置；穿越额度按宿主与存档**两者取更严格**执行，且在桥接层用 `Ref[Int32?]` 把 `Some(0)`（零次额度）与 `None`（无限额度）彻底分离，杜绝哨兵碰撞穿透。
+- **规则收窄必升版本 + 显式迁移**：示例业务收窄输入上限时同步升 `rules_version` 到 `"0.2.0"`，直读 `"0.1.0"` 明确报 `SaveVersionMismatch`，另提供只读显式迁移器 `migrate_capsule_save_0_1_to_0_2`。
+- **三端上限对称与 O(n) 抗卡死**：`max_answer_chars = 200`、`max_saved_actions = 4096`、`max_saved_memories = 4096`、`max_save_json_chars = 2,000,000` 在 live 入口、`try_encode_save_json` 与 `decode_save_json` 三端一致执行；记忆去重使用碰撞无关的规范键 `Map[String, Bool]` 达到线性 O(n)。
+- **UTF-16 完整防线**：校验 `WriteAnswer`、两类 `memories` 及元数据中的孤立代理项（如 `U+DC00`），编码层再叠加 `sanitize_utf16` 兜底，保证任何输入都不触发 JSON 序列化 Panic。
+
+### 3.5 条件编译 JS FFI 边界守卫与前端持久化工程
+
+- MoonBit 编译到 JS 时，外部 JS 调用者仍可能向 `Int32` / `String` 导出函数传入 `1.5`、`null`、`"3"`、`true`、`Infinity`、`NaN`（导致静默强转或 `BigInt` 抛 `RangeError`）。
+- 本项目利用 `web_bridge/moon.pkg` 的 `targets` 条件编译：JS 后端链接 [guard_js.mbt](../web_bridge/guard_js.mbt) 执行真实 `typeof v === 'number' && Number.isInteger(v)` 守卫，Native / Wasm / Wasm-GC 后端链接零开销静态桩 [guard_nonjs.mbt](../web_bridge/guard_nonjs.mbt)，一套源码全后端零警告通过。
+- 前端 Layer 3 攻略抽离为纯 ESM 模块 [guide_store.js](../web/guide_store.js)：显式栈迭代遍历（取消深度 64 静默截断，支持万级节点保护）、`v1 -> v2` 规范 `stepKey` 原地升级与超限旧备份保护、写前分页日志 + `navigator.locks` + 合并验证后自动回收，做到跨标签不丢分支且长期刷新存储键恒有界。
+
+---
+
+## 4. 明确的设计边界与演进路线（不夸大承诺）
+
+| 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
+|---|---|---|
+| **存档安全边界** | 纯客户端存档校验承诺**结构、策略与因果自洽**（杜绝损坏、非法时间、越权策略与不可达状态），不承诺无服务端密钥场景下的防本地修改器作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
+| **泛型载荷可变性** | 引擎跨 API 边界克隆顶层数组/报告容器；泛型 `A`（Action）与 `M`（Memory）约定为不可变值类型（三个内置示例均满足） | 若未来引入可变载荷可追加 `Clone` trait 约束 |
+| **长历史重放复杂度** | 每次 `act` / `advance_minutes` / `view` 从 `origin` 重放，200 步以内单步 `< 5 ms`；500 步全量重放约 `18.9 ms/act`（见 [VERIFICATION.md](./VERIFICATION.md) 实测） | v0.2 引入每 N 步不可变 **Checkpoint 增量快照**，前推 O(1) 增量、回溯仅截断尾部 |
+| **事件调度表达力** | 支持静态与动态状态驱动的 `scheduled_events(world)`；`time_capsule` 的 `death_at` 明确约定为穿越到达边界 | v0.2 可增补内置 `RecurringRule` 周期事件生成器与核心级 Timeline Diff 辅助器 |
+| **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |

@@ -4,6 +4,8 @@ A zero-dependency, deterministic **game-clock and timeline causality replay engi
 
 It is designed for time-travel narrative games, multi-day life simulations, and management games that need **calendar-date jumping, deterministic backward truncation & replay, isolated data lifetimes, and browser-ready JS interop**.
 
+> **Deep-Dive Docs**: [Architecture, Core Techniques & Trade-offs (`docs/DESIGN.md`)](docs/DESIGN.md) · [Verification Harness, Multi-Round AI Red-Team Log & Benchmarks (`docs/VERIFICATION.md`)](docs/VERIFICATION.md)
+
 ![Interactive Web Demo Preview](docs/demo-preview.png)
 
 ---
@@ -61,25 +63,46 @@ All three example modules live under `examples/` and plug into the exact same un
 
 ---
 
+## Verification & Performance Snapshot
+
+Full reproducible methodology, multi-round AI red-team bug catch logs (25+ real issues found and locked into permanent regressions), and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+
+- **Multi-Target Test Suite**: **45/45** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings.
+- **Dual-Profile Adversarial Harness**: **20/20** bridge, storage migration, concurrency, and static-server probes passing on both `--debug` and `--release` JS bundles (`~496 ms` total).
+- **Compact Zero-Dependency Footprint**: `wasm-gc --release` CLI is **25.4 KiB** (`25,373 B`), `wasm --release` is **38.3 KiB**, and the full browser ESM bridge with JSON save codec + migrator is **586.7 KiB**.
+- **Measured Throughput (`node scripts/bench.mjs`, Node v24.16 / i7-14700HX)**:
+  - O(1) Gregorian calendar jump + validation: **1,383,363 ops/s** (`0.72 µs/op`)
+  - Full 14-year dual-timeline causality loop (16 ops, 2 rewinds, 2 jumps to 2026): **1.70 ms** p50
+  - O(n) memory deduplication & JSON save import (4,000 unique memories, 175 KiB): **24.1 ms** p50
+  - Full-replay action scaling: `<= 200` actions stays `< 5 ms/act`; `500` actions reaches `18.9 ms/act` (motivating immutable Checkpoint caching in v0.2).
+
+---
+
 ## Project Layout
 
 ```text
 .
-├── calendar.mbt                   # Core Gregorian CalendarDate / GameTime (O(1) epoch math)
-├── engine.mbt                     # Core generic TimelineEngine, EnginePolicy, SaveData
-├── engine_test.mbt                # Core domain-agnostic black-box tests
+├── calendar.mbt                   # Core Gregorian CalendarDate / GameTime (O(1) epoch math + try_* checked APIs)
+├── engine.mbt                     # Core generic TimelineEngine, EnginePolicy, SaveData, deterministic replay
+├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
+├── docs/
+│   ├── DESIGN.md                  # Architecture, causality invariants, FFI guards, and explicit trade-offs
+│   ├── VERIFICATION.md            # Verification harness, 4-round AI red-team log, and benchmark tables
+│   └── demo-preview.png           # Interactive browser demo screenshot
 ├── examples/
-│   ├── time_capsule/              # Scenario 1: Time Capsule + JSON save codec + tests
+│   ├── time_capsule/              # Scenario 1: Time Capsule + JSON save codec + 0.1->0.2 migrator + tests
 │   ├── greenhouse/                # Scenario 2: Greenhouse Watering + tests
-│   └── shop_ledger/               # Scenario 3: Management Cashflow Replay + tests
+│   └── shop_ledger/               # Scenario 3: Management Cashflow Replay (64-bit ledger) + tests
 ├── cmd/main/                      # Headless CLI demo (runs without browser)
-├── web_bridge/                    # MoonBit foreign_library exporting JS ESM bindings
-├── web/                           # Vanilla HTML/CSS/JS interactive demo (zero causality logic in JS)
+├── web_bridge/                    # MoonBit foreign_library ESM bridge + target-conditional JS type guards
+├── web/                           # Vanilla HTML/CSS/JS demo + modular Layer 3 guide/migration store (guide_store.js)
 ├── scripts/
-│   ├── build-web.mjs              # Compiles MoonBit -> JS and syncs to web/gen/
-│   └── serve-web.mjs              # Zero-dependency local HTTP server for web/
+│   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
+│   ├── check-bridge.mjs           # 20 automated adversarial probes (bridge, migration, concurrency, traversal)
+│   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
+│   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/
-    └── stable_check.yml           # CI: check (--deny-warn), fmt, multi-target test, JS build
+    └── stable_check.yml           # CI: --deny-warn, untracked .mbti gate, all-target tests, debug & release bridge checks
 ```
 
 ---
@@ -95,8 +118,8 @@ moon info
 moon check --deny-warn
 
 # 2. Run all unit tests (core + all 3 example scenarios)
-moon test --target js -v
-moon test --target wasm-gc
+moon test --target js --release
+moon test --target wasm-gc --release
 moon test --target wasm
 # On machines with a C compiler (gcc/clang), also run:
 # moon test --target all --release
@@ -104,12 +127,24 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle, run bridge assertions, and launch the interactive browser demo
-node scripts/build-web.mjs
-node scripts/check-bridge.mjs
+# 4. Build MoonBit -> JS ESM bundle (debug & release), run 20 adversarial probes, and benchmark
+node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
+node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
+node scripts/bench.mjs
+
+# 5. Verify mooncakes.io package manifest and launch the interactive browser demo
+moon package --list
 node scripts/serve-web.mjs
 # Open http://127.0.0.1:4173/ in your browser
 ```
+
+---
+
+## Scope, Limitations & Roadmap
+
+- **Client-side save contract**: Validation guarantees structural, policy, and causal self-consistency for single-player / local games; competitive online anti-cheat requires server-authoritative counters and signatures.
+- **CI runner coverage**: `ubuntu-latest` and `windows-latest` run automatically on every push/PR; `macos-latest` is kept as manual `workflow_dispatch` to avoid free-tier queue cancellations.
+- **Planned for v0.2**: Immutable periodic Checkpoint caching for O(1) incremental forward replay on 1,000+ action timelines, built-in `RecurringRule` periodic event generator, and core-level timeline causality diff helper.
 
 ---
 
