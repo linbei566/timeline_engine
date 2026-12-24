@@ -14,29 +14,36 @@ export const LEGACY_KEYS = {
 };
 
 export const GUIDE_TAB_LOG_PREFIX = 'mbt_timeline_guide_tab_v2:';
-const TAB_ID_SESSION_KEY = 'mbt_timeline_tab_id_v2';
 export const MAX_GUIDE_NODES = 10000;
 export const STALE_TAB_LOG_MS = 5000;
 export const MAX_PEER_TAB_LOGS = 4;
+
+let instanceCounter = 0;
 
 function defaultStorage() {
   return typeof globalThis !== 'undefined' ? globalThis.localStorage : null;
 }
 
-function getOrCreateSessionTabId() {
+/**
+ * Generate a strictly unique per-page-instance writer ID.
+ * Intentionally does NOT read/store in `sessionStorage`, because duplicating a tab or
+ * calling `window.open()` clones `sessionStorage` across two live pages and would otherwise
+ * cause both pages to collide on the same write-ahead `tabKey`.
+ */
+function createPageInstanceId() {
+  instanceCounter += 1;
   try {
-    const ss = typeof globalThis !== 'undefined' ? globalThis.sessionStorage : null;
-    if (ss) {
-      const existing = ss.getItem(TAB_ID_SESSION_KEY);
-      if (existing && typeof existing === 'string') return existing;
-      const fresh = `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      ss.setItem(TAB_ID_SESSION_KEY, fresh);
-      return fresh;
+    if (
+      typeof globalThis !== 'undefined' &&
+      globalThis.crypto &&
+      typeof globalThis.crypto.randomUUID === 'function'
+    ) {
+      return `p_${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)}_${instanceCounter.toString(36)}`;
     }
   } catch {
-    // ignore sessionStorage restrictions
+    // ignore crypto restrictions
   }
-  return `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return `p_${Date.now().toString(36)}_${instanceCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function safeStorageSet(key, value, storage = defaultStorage()) {
@@ -494,17 +501,18 @@ export function loadMergedGuide(storage = defaultStorage()) {
 
 /**
  * Create a multi-tab-safe, storage-bounded guide controller:
- * - Reuses a stable per-tab `sessionStorage` ID across refreshes by default.
- * - Uses write-ahead per-tab log keys for crash/race durability, then compacts into
- *   `STORAGE_KEYS.guide` (inside `navigator.locks` when available) and immediately reclaims
- *   its own tab log + sweeps stale/excess already-merged peer logs so `localStorage` stays bounded.
+ * - Generates a fresh unique per-page-instance writer ID (never inherited via `sessionStorage`
+ *   on duplicated tabs or `window.open()`).
+ * - Uses write-ahead per-page log keys for crash/race durability, then compacts into
+ *   `STORAGE_KEYS.guide` (strictly inside `navigator.locks` when available) and reclaims
+ *   its own log + sweeps stale/excess already-merged peer logs so `localStorage` stays bounded.
  */
 export function createGuideController({
   storage = defaultStorage(),
   locks = typeof globalThis !== 'undefined' && globalThis.navigator
     ? globalThis.navigator.locks
     : null,
-  tabId = getOrCreateSessionTabId(),
+  tabId = createPageInstanceId(),
   now = () => Date.now(),
 } = {}) {
   const tabKey = `${GUIDE_TAB_LOG_PREFIX}${tabId}`;

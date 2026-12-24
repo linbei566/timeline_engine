@@ -722,4 +722,61 @@ probe('26. wide-branch guide with 2500 direct children sanitizes and merges in O
   assert.ok(elapsedMs < 300, `expected O(K) wide merge < 300ms, took ${elapsedMs}ms`);
 });
 
+await probeAsync('27. duplicated tabs sharing cloned sessionStorage get distinct writer IDs and survive early page close', async () => {
+  const storage = makeMockStorage();
+  // Simulate duplicated tab / window.open() where sessionStorage is cloned identically across two live pages
+  const clonedSessionStorage = makeMockStorage({
+    mbt_timeline_tab_id_v2: 'inherited_session_id',
+  });
+  const hadSessionStorage = Object.hasOwn(globalThis, 'sessionStorage');
+  const prevSessionStorage = globalThis.sessionStorage;
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    value: clonedSessionStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    // Pause async lock execution to simulate Tab B closing right after synchronous recordPath before lock flush
+    const pendingLocks = [];
+    const deferredLocks = {
+      request(_name, cb) {
+        return new Promise((resolve, reject) => {
+          pendingLocks.push(() => Promise.resolve().then(cb).then(resolve, reject));
+        });
+      },
+    };
+
+    const pageA = createGuideController({ storage, locks: deferredLocks });
+    const pageB = createGuideController({ storage, locks: deferredLocks });
+    assert.notEqual(pageA.tabId, pageB.tabId, 'duplicated tabs must not share the same writer ID');
+    assert.notEqual(pageA.tabKey, pageB.tabKey, 'duplicated tabs must use disjoint write-ahead keys');
+
+    assert.equal(pageA.recordPath([{ key: 'write_answer:"A"', label: '写下答案「A」' }]).ok, true);
+    assert.equal(pageB.recordPath([{ key: 'write_answer:"B"', label: '写下答案「B」' }]).ok, true);
+
+    // Let microtask queue enqueue both lock requests, then simulate Page B closing early before its lock runs
+    await Promise.resolve();
+    assert.equal(pendingLocks.length, 2);
+    const runPageALock = pendingLocks[0];
+    await runPageALock();
+
+    const recovered = loadMergedGuide(storage);
+    const labels = recovered.nodes.root.children.map((id) => recovered.nodes[id].label).sort();
+    assert.deepEqual(labels, ['写下答案「A」', '写下答案「B」']);
+    const remainingTabLogs = listStorageKeys(storage).filter((k) => k.startsWith(GUIDE_TAB_LOG_PREFIX));
+    assert.equal(remainingTabLogs.length, 0, 'merged peer log should be reclaimed inside lock');
+  } finally {
+    if (hadSessionStorage) {
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        value: prevSessionStorage,
+        configurable: true,
+        writable: true,
+      });
+    } else {
+      delete globalThis.sessionStorage;
+    }
+  }
+});
+
 process.exitCode = failures ? 1 : 0;

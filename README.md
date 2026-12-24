@@ -69,7 +69,7 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
 
 - **Multi-Target Test Suite**: **50/50** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings, including an all-16-`EnginePolicy`-combination randomized parity fuzzer and a 1,000-event dense settlement test.
 - **Independent Reference Fuzzing**: Verified across **10,240** fixed-seed random sequences (**532,466** paired operations across all 16 `EnginePolicy` combinations) with **0 failures**.
-- **Dual-Profile Adversarial Harness**: **26/26** bridge, transactional save-bounds rollback, storage migration, multi-tab concurrency, wide-branch O(1) index, and static-server probes passing on both `--debug` and `--release` JS bundles.
+- **Dual-Profile Adversarial Harness**: **27/27** bridge, transactional save-bounds rollback, storage migration, multi-tab concurrency (including cloned `sessionStorage` duplicated tabs), wide-branch O(1) index, and static-server probes passing on both `--debug` and `--release` JS bundles.
 - **Compact Zero-Dependency Footprint**: `wasm-gc --release` CLI is **26.2 KiB** (`26,853 B`), `wasm --release` is **38.2 KiB**, and the full browser ESM bridge with JSON save codec + transactional bounds guard + migrator is **598.6 KiB**.
 - **Measured Throughput (`node scripts/bench.mjs` & dense-event suite, Node v24.16 / i7-14700HX)**:
   - O(1) Gregorian calendar jump + validation: **1,787,265 ops/s** (`0.56 µs/op`)
@@ -100,7 +100,7 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
 ├── web/                           # Vanilla HTML/CSS/JS demo + modular Layer 3 guide/migration store (guide_store.js)
 ├── scripts/
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
-│   ├── check-bridge.mjs           # 26 automated adversarial probes (bridge, rollback, migration, concurrency, traversal)
+│   ├── check-bridge.mjs           # 27 automated adversarial probes (bridge, rollback, migration, concurrency, traversal)
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/
@@ -129,7 +129,7 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle (debug & release), run 26 adversarial probes, and benchmark
+# 4. Build MoonBit -> JS ESM bundle (debug & release), run 27 adversarial probes, and benchmark
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
 node scripts/bench.mjs
