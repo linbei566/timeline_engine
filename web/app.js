@@ -608,6 +608,7 @@ el.btnReset.addEventListener('click', () => {
   witnessedResultText = null;
   futureSnapshots.length = 0;
   el.answerInput.value = '';
+  el.devMaxJumps.placeholder = '0=无限';
   el.devMaxJumps.value = '0';
   const res = parseBridgeResponse(bridge.tc_reset(0));
   setFeedback('已重置当前人生到 2012-07-27 14:00（A/B 存档与玩家攻略不受影响）。', 'ok');
@@ -635,6 +636,7 @@ el.btnApplyQuota.addEventListener('click', () => {
   witnessedResultText = null;
   futureSnapshots.length = 0;
   el.answerInput.value = '';
+  el.devMaxJumps.placeholder = '0=无限';
   const res = parseBridgeResponse(bridge.tc_reset(quota));
   if (!res.ok) {
     setFeedback(res.error || '重置失败', 'error');
@@ -677,6 +679,10 @@ el.btnDevCorruptSave.addEventListener('click', () => {
 
 el.btnDevWrongVer.addEventListener('click', () => {
   const exported = parseBridgeResponse(bridge.tc_export_save());
+  if (!exported.ok || typeof exported.save_json !== 'string') {
+    setFeedback(`无法生成测试样本：${exported.error || '导出失败'}`, 'error');
+    return;
+  }
   const bad = exported.save_json.replace('"format_version":2', '"format_version":99');
   const res = parseBridgeResponse(bridge.tc_import_save(bad));
   setFeedback(`错版本拦截验证：${res.error}（当前进度未被覆盖）`, 'error');

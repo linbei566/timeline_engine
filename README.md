@@ -67,7 +67,7 @@ All three example modules live under `examples/` and plug into the exact same un
 
 Full reproducible methodology, multi-round AI red-team bug catch logs (25+ real issues found and locked into permanent regressions), and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-- **Multi-Target Test Suite**: **45/45** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings.
+- **Multi-Target Test Suite**: **47/47** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings, including an all-16-`EnginePolicy`-combination randomized parity fuzzer.
 - **Dual-Profile Adversarial Harness**: **20/20** bridge, storage migration, concurrency, and static-server probes passing on both `--debug` and `--release` JS bundles (`~496 ms` total).
 - **Compact Zero-Dependency Footprint**: `wasm-gc --release` CLI is **25.4 KiB** (`25,373 B`), `wasm --release` is **38.3 KiB**, and the full browser ESM bridge with JSON save codec + migrator is **586.7 KiB**.
 - **Measured Throughput (`node scripts/bench.mjs`, Node v24.16 / i7-14700HX)**:

@@ -220,6 +220,9 @@ fn get_int_field(
 ) -> Result[Int32, @engine.EngineError] {
   match obj.get(key) {
     Some(Number(v, ..)) => {
+      if v < -2147483648.0 || v > 2147483647.0 {
+        return Err(CorruptedSave("field '" + key + "' out of Int32 range"))
+      }
       let i = v.to_int()
       if i.to_double() != v {
         Err(CorruptedSave("field '" + key + "' must be an integer"))
@@ -239,6 +242,13 @@ fn get_optional_int_field(
   match obj.get(key) {
     Some(Null) => Ok(None)
     Some(Number(v, ..)) => {
+      if v < 0.0 || v > 2147483647.0 {
+        return Err(
+          CorruptedSave(
+            "field '" + key + "' must be a non-negative Int32 or null",
+          ),
+        )
+      }
       let i = v.to_int()
       if i.to_double() != v || i < 0 {
         Err(

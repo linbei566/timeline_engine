@@ -598,3 +598,115 @@ test "audit2: ApplyAtStart load rejects forged action completing after rules.max
   let reloaded = @timeline_engine.TimelineEngine::load(rules, live.save()).unwrap()
   assert_eq(reloaded.view().world.log, ["act:exact"])
 }
+
+///|
+test "fuzz: 9999-12-31 23:59 dynamic same-minute event never fires retroactively on view/load" {
+  let origin = @timeline_engine.GameTime::new(9999, 12, 31, 23, 50).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(9999, 12, 31).unwrap()
+  let end_t = @timeline_engine.GameTime::new(9999, 12, 31, 23, 59).unwrap()
+  let base = make_toy_rules(origin, max_d, [])
+  let rules = {
+    ..base,
+    scheduled_events: fn(w) {
+      if w.counter >= 9 {
+        [{ id: "e_end_dyn", at: end_t, payload: Ping("END"), }]
+      } else {
+        []
+      }
+    },
+  }
+  let eng = @timeline_engine.TimelineEngine::start(rules)
+  let rep = eng.act(DoWork("at_end", 9)).unwrap()
+  assert_eq(rep.triggered_events.length(), 0)
+  assert_eq(eng.view().world.log, ["act:at_end"])
+  let loaded = @timeline_engine.TimelineEngine::load(rules, eng.save()).unwrap()
+  assert_eq(loaded.view().world.log, ["act:at_end"])
+}
+
+///|
+test "fuzz: all 16 EnginePolicy combinations maintain exact live vs save/load replay parity" {
+  let orders : Array[@timeline_engine.SameMinuteOrder] = [
+    AutoEventsFirst,
+    ActionsFirst,
+  ]
+  let same_days : Array[@timeline_engine.SameDayJumpPolicy] = [NoOp, Reject]
+  let before_origs : Array[@timeline_engine.BeforeOriginPolicy] = [
+    Unreachable,
+    ClampToOrigin,
+  ]
+  let completions : Array[@timeline_engine.ActionCompletionPolicy] = [
+    ApplyAtCompletion,
+    ApplyAtStart,
+  ]
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 1, 20).unwrap()
+  let t10 = @timeline_engine.GameTime::new(2025, 1, 1, 10, 10).unwrap()
+  let t20 = @timeline_engine.GameTime::new(2025, 1, 1, 10, 20).unwrap()
+  let t_past = @timeline_engine.GameTime::new(2025, 1, 1, 10, 5).unwrap()
+  let t_day2 = @timeline_engine.GameTime::new(2025, 1, 2, 10, 0).unwrap()
+  let mut combo = 0
+  for oi = 0; oi < orders.length(); oi = oi + 1 {
+    for si = 0; si < same_days.length(); si = si + 1 {
+      for bi = 0; bi < before_origs.length(); bi = bi + 1 {
+        for ci = 0; ci < completions.length(); ci = ci + 1 {
+          combo = combo + 1
+          let policy : @timeline_engine.EnginePolicy = {
+            same_minute_order: orders[oi],
+            same_day_jump: same_days[si],
+            before_origin: before_origs[bi],
+            action_completion: completions[ci],
+          }
+          let base = make_toy_rules(origin, max_d, [], policy~)
+          let rules = {
+            ..base,
+            scheduled_events: fn(w) {
+              let evs : Array[@timeline_engine.ScheduledEvent[ToyEvent]] = [
+                { id: "e1", at: t10, payload: Ping("1"), },
+                { id: "e2", at: t20, payload: Ping("2"), },
+                { id: "e3", at: t_day2, payload: Ping("3"), },
+              ]
+              if w.counter >= 10 {
+                evs.push({ id: "e_past_dyn", at: t_past, payload: Ping("P"), })
+              }
+              evs
+            },
+          }
+          let eng = @timeline_engine.TimelineEngine::start(rules)
+          let mut seed = 10007 + combo * 97
+          for step = 0; step < 30; step = step + 1 {
+            seed = ((seed.to_int64() * 1103515245L + 12345L) & 0x7FFFFFFFL).to_int()
+            let op = seed % 5
+            let snap = eng.save()
+            let ok = match op {
+              0 => {
+                let durs : Array[Int32] = [0, 5, 10, 15, 60, 1440]
+                let dur = durs[seed / 5 % durs.length()]
+                eng.act(DoWork("s" + step.to_string(), dur)) is Ok(_)
+              }
+              1 => eng.advance_minutes(seed / 5 % 25) is Ok(_)
+              2 => eng.advance_seconds(seed / 5 % 130) is Ok(_)
+              3 => eng.jump_to_ymd(2025, 1, 1 + seed / 5 % 18) is Ok(_)
+              _ => eng.jump_to_ymd(2024, 12, 31) is Ok(_)
+            }
+            if !ok {
+              assert_eq(eng.save(), snap)
+            }
+            let loaded = @timeline_engine.TimelineEngine::load(
+              rules,
+              eng.save(),
+            ).unwrap()
+            let lv = eng.view()
+            let rv = loaded.view()
+            assert_eq(lv.world, rv.world)
+            assert_eq(lv.fired_event_ids, rv.fired_event_ids)
+            assert_eq(lv.current_time, rv.current_time)
+            assert_eq(lv.active_actions, rv.active_actions)
+            assert_eq(lv.memories, rv.memories)
+            assert_eq(lv.jumps_used, rv.jumps_used)
+            assert_eq(lv.carry_seconds, rv.carry_seconds)
+          }
+        }
+      }
+    }
+  }
+}

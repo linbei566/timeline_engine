@@ -329,7 +329,7 @@ fn[T] clone_array(arr : Array[T]) -> Array[T] {
 }
 
 ///|
-fn max_time(a : GameTime, b : GameTime) -> GameTime {
+fn max_i64(a : Int64, b : Int64) -> Int64 {
   if a >= b {
     a
   } else {
@@ -338,31 +338,39 @@ fn max_time(a : GameTime, b : GameTime) -> GameTime {
 }
 
 ///|
-/// Find the earliest unfired scheduled event in [min_inclusive, max_inclusive] strictly after `origin`.
+/// Find the earliest unfired scheduled event in [min_inclusive, max_inclusive] (epoch minutes) strictly after `origin_min`.
 /// Ties on the same GameTime are broken deterministically by `event.id` lexicographical order.
 fn[E] pick_next_event_in_window(
   events : Array[ScheduledEvent[E]],
-  origin : GameTime,
-  min_inclusive : GameTime,
-  max_inclusive : GameTime,
+  origin_min : Int64,
+  min_inclusive : Int64,
+  max_inclusive : Int64,
   fired_ids : Array[String],
 ) -> ScheduledEvent[E]? {
   if max_inclusive < min_inclusive {
     return None
   }
   let mut best : ScheduledEvent[E]? = None
+  let mut best_min = 0L
   for i = 0; i < events.length(); i = i + 1 {
     let ev = events[i]
-    if ev.at > origin &&
-      ev.at >= min_inclusive &&
-      ev.at <= max_inclusive &&
+    if !ev.at.is_valid() {
+      continue
+    }
+    let ev_min = ev.at.to_epoch_minutes()
+    if ev_min > origin_min &&
+      ev_min >= min_inclusive &&
+      ev_min <= max_inclusive &&
       !contains_string(fired_ids, ev.id) {
       match best {
-        None => best = Some(ev)
+        None => {
+          best = Some(ev)
+          best_min = ev_min
+        }
         Some(cur_best) =>
-          if ev.at < cur_best.at ||
-            (ev.at == cur_best.at && ev.id < cur_best.id) {
+          if ev_min < best_min || (ev_min == best_min && ev.id < cur_best.id) {
             best = Some(ev)
+            best_min = ev_min
           }
       }
     }
@@ -371,14 +379,14 @@ fn[E] pick_next_event_in_window(
 }
 
 ///|
-/// Pure monotonic forward simulation over [min_inclusive, max_inclusive].
-/// Monotonic watermark ensures dynamically created events earlier than already-settled time never fire retroactively.
+/// Pure monotonic forward simulation over [min_inclusive, max_inclusive] (Int64 epoch minutes).
+/// Using Int64 epoch minutes avoids clamping at 9999-12-31 23:59 (`max_epoch_minutes + 1L` stays strictly greater).
 fn[W, A, E, M, O] run_forward_window(
   rules : StoryRules[W, A, E, M, O],
   start_world : W,
   start_fired : Array[String],
-  min_inclusive : GameTime,
-  max_inclusive : GameTime,
+  min_inclusive : Int64,
+  max_inclusive : Int64,
 ) -> (W, Array[String], Array[TriggeredEventLog]) {
   let mut w = start_world
   let fired = clone_strings(start_fired)
@@ -386,16 +394,13 @@ fn[W, A, E, M, O] run_forward_window(
   if max_inclusive < min_inclusive {
     return (w, fired, logs)
   }
+  let origin_min = rules.origin.to_epoch_minutes()
   let mut watermark = min_inclusive
   while true {
     let candidates = (rules.scheduled_events)(w)
     match
       pick_next_event_in_window(
-        candidates,
-        rules.origin,
-        watermark,
-        max_inclusive,
-        fired,
+        candidates, origin_min, watermark, max_inclusive, fired,
       ) {
       None => break
       Some(ev) => {
@@ -403,7 +408,7 @@ fn[W, A, E, M, O] run_forward_window(
         w = outcome.world
         fired.push(ev.id)
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
-        watermark = max_time(watermark, ev.at)
+        watermark = max_i64(watermark, ev.at.to_epoch_minutes())
       }
     }
   }
@@ -420,30 +425,24 @@ fn[W, A, E, M, O] run_forward_events(
   interval_start : GameTime,
   target_time : GameTime,
 ) -> (W, Array[String], Array[TriggeredEventLog]) {
-  if target_time <= interval_start {
+  let start_min = interval_start.to_epoch_minutes()
+  let target_min = target_time.to_epoch_minutes()
+  if target_min <= start_min {
     return (start_world, clone_strings(start_fired), [])
   }
-  match interval_start.try_add_minutes(1L) {
-    None => (start_world, clone_strings(start_fired), [])
-    Some(start_plus_one) =>
-      run_forward_window(
-        rules, start_world, start_fired, start_plus_one, target_time,
-      )
-  }
-}
-
-///|
-fn shift_minute_clamped(t : GameTime, delta : Int64) -> GameTime {
-  match t.try_add_minutes(delta) {
-    Some(next) => next
-    None => t
-  }
+  run_forward_window(
+    rules,
+    start_world,
+    start_fired,
+    start_min + 1L,
+    target_min,
+  )
 }
 
 ///|
 /// Pure deterministic full replay from `rules.origin` up to `target_time`,
-/// sharing the exact same monotonic event watermark semantics as live execution
-/// and honoring each record's `after_minute_events` boundary.
+/// sharing the exact same monotonic Int64 epoch-minute watermark semantics as live execution
+/// and honoring each record's `after_minute_events` boundary even at 9999-12-31 23:59.
 fn[W, A, E, M, O] replay_world_to(
   rules : StoryRules[W, A, E, M, O],
   kept_actions : Array[ActionRecord[A]],
@@ -452,15 +451,17 @@ fn[W, A, E, M, O] replay_world_to(
   let mut w = (rules.initial_world)()
   let fired : Array[String] = []
   let logs : Array[TriggeredEventLog] = []
-  let mut watermark = shift_minute_clamped(rules.origin, 1L)
+  let origin_min = rules.origin.to_epoch_minutes()
+  let target_min = target_time.to_epoch_minutes()
+  let mut watermark = origin_min + 1L
   let mut idx = 0
   let total_actions = kept_actions.length()
   while true {
     let next_ev = pick_next_event_in_window(
       (rules.scheduled_events)(w),
-      rules.origin,
+      origin_min,
       watermark,
-      target_time,
+      target_min,
       fired,
     )
     let has_act = idx < total_actions
@@ -471,27 +472,32 @@ fn[W, A, E, M, O] replay_world_to(
         w = outcome.world
         fired.push(ev.id)
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
-        watermark = max_time(watermark, ev.at)
+        watermark = max_i64(watermark, ev.at.to_epoch_minutes())
       }
       (None, true) => {
         let rec = kept_actions[idx]
-        let act_t = rec.effective_time(rules.policy.action_completion)
+        let act_min = rec
+          .effective_time(rules.policy.action_completion)
+          .to_epoch_minutes()
         let outcome = (rules.apply_action)(w, rec)
         w = outcome.world
         let next_floor = if rec.after_minute_events {
-          shift_minute_clamped(act_t, 1L)
+          act_min + 1L
         } else {
-          act_t
+          act_min
         }
-        watermark = max_time(watermark, next_floor)
+        watermark = max_i64(watermark, next_floor)
         idx = idx + 1
       }
       (Some(ev), true) => {
         let rec = kept_actions[idx]
-        let act_t = rec.effective_time(rules.policy.action_completion)
-        let run_event_first = if ev.at < act_t {
+        let act_min = rec
+          .effective_time(rules.policy.action_completion)
+          .to_epoch_minutes()
+        let ev_min = ev.at.to_epoch_minutes()
+        let run_event_first = if ev_min < act_min {
           true
-        } else if act_t < ev.at {
+        } else if act_min < ev_min {
           false
         } else {
           rec.after_minute_events
@@ -501,16 +507,16 @@ fn[W, A, E, M, O] replay_world_to(
           w = outcome.world
           fired.push(ev.id)
           logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
-          watermark = max_time(watermark, ev.at)
+          watermark = max_i64(watermark, ev_min)
         } else {
           let outcome = (rules.apply_action)(w, rec)
           w = outcome.world
           let next_floor = if rec.after_minute_events {
-            shift_minute_clamped(act_t, 1L)
+            act_min + 1L
           } else {
-            act_t
+            act_min
           }
-          watermark = max_time(watermark, next_floor)
+          watermark = max_i64(watermark, next_floor)
           idx = idx + 1
         }
       }
@@ -530,24 +536,24 @@ fn[W, A, E, M, O] replay_and_validate_to(
   let mut w = (rules.initial_world)()
   let mut fired : Array[String] = []
   let logs : Array[TriggeredEventLog] = []
-  let mut watermark = shift_minute_clamped(rules.origin, 1L)
+  let origin_min = rules.origin.to_epoch_minutes()
+  let target_min = target_time.to_epoch_minutes()
+  let mut watermark = origin_min + 1L
   for i = 0; i < kept_actions.length(); i = i + 1 {
     let rec = kept_actions[i]
+    let started_min = rec.started_at.to_epoch_minutes()
+    let completed_min = rec.completed_at.to_epoch_minutes()
     // Settle all events up to rec.started_at before checking start preconditions.
     let (w_start, f_start, l_start) = run_forward_window(
-      rules,
-      w,
-      fired,
-      watermark,
-      rec.started_at,
+      rules, w, fired, watermark, started_min,
     )
     w = w_start
     fired = f_start
     for j = 0; j < l_start.length(); j = j + 1 {
       logs.push(l_start[j])
     }
-    if rec.started_at >= watermark {
-      watermark = max_time(watermark, shift_minute_clamped(rec.started_at, 1L))
+    if started_min >= watermark {
+      watermark = max_i64(watermark, started_min + 1L)
     }
     let prepared = match
       (rules.prepare_action)(w, rec.started_at, rec.payload) {
@@ -599,28 +605,25 @@ fn[W, A, E, M, O] replay_and_validate_to(
       ApplyAtStart => {
         let act_out = (rules.apply_action)(w, rec)
         w = act_out.world
-        watermark = max_time(
-          watermark,
-          shift_minute_clamped(rec.started_at, 1L),
-        )
+        watermark = max_i64(watermark, started_min + 1L)
       }
       ApplyAtCompletion => {
-        if rec.completed_at > rec.started_at {
-          let pre_end = if rec.after_minute_events {
-            rec.completed_at
+        if completed_min > started_min {
+          let pre_end_min = if rec.after_minute_events {
+            completed_min
           } else {
-            shift_minute_clamped(rec.completed_at, -1L)
+            completed_min - 1L
           }
           let (w_mid, f_mid, l_mid) = run_forward_window(
-            rules, w, fired, watermark, pre_end,
+            rules, w, fired, watermark, pre_end_min,
           )
           w = w_mid
           fired = f_mid
           for j = 0; j < l_mid.length(); j = j + 1 {
             logs.push(l_mid[j])
           }
-          if pre_end >= watermark {
-            watermark = max_time(watermark, shift_minute_clamped(pre_end, 1L))
+          if pre_end_min >= watermark {
+            watermark = max_i64(watermark, pre_end_min + 1L)
           }
           match (rules.prepare_action)(w, rec.completed_at, rec.payload) {
             Err(reason) =>
@@ -638,18 +641,15 @@ fn[W, A, E, M, O] replay_and_validate_to(
         let act_out = (rules.apply_action)(w, rec)
         w = act_out.world
         if rec.after_minute_events {
-          watermark = max_time(
-            watermark,
-            shift_minute_clamped(rec.completed_at, 1L),
-          )
+          watermark = max_i64(watermark, completed_min + 1L)
         } else {
-          watermark = max_time(watermark, rec.completed_at)
+          watermark = max_i64(watermark, completed_min)
         }
       }
     }
   }
   let (w_fin, f_fin, l_fin) = run_forward_window(
-    rules, w, fired, watermark, target_time,
+    rules, w, fired, watermark, target_min,
   )
   for j = 0; j < l_fin.length(); j = j + 1 {
     logs.push(l_fin[j])
@@ -950,15 +950,17 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
           action_summary = act_out.summary
         }
         ActionsFirst => {
-          if completed_at > from_time {
-            let before_end = shift_minute_clamped(completed_at, -1L)
-            if before_end > from_time {
-              let (w1, f1, l1) = run_forward_events(
+          let from_min = from_time.to_epoch_minutes()
+          let comp_min = completed_at.to_epoch_minutes()
+          if comp_min > from_min {
+            let before_end_min = comp_min - 1L
+            if before_end_min > from_min {
+              let (w1, f1, l1) = run_forward_window(
                 self.rules,
                 w,
                 fired,
-                from_time,
-                before_end,
+                from_min + 1L,
+                before_end_min,
               )
               w = w1
               fired = f1
@@ -974,13 +976,13 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
           let act_out = (self.rules.apply_action)(w, record)
           w = act_out.world
           action_summary = act_out.summary
-          if completed_at > from_time {
+          if comp_min > from_min {
             let (w2, f2, l2) = run_forward_window(
               self.rules,
               w,
               fired,
-              completed_at,
-              completed_at,
+              comp_min,
+              comp_min,
             )
             w = w2
             fired = f2
