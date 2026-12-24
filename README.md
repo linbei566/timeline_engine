@@ -22,7 +22,9 @@ It is designed for time-travel narrative games, multi-day life simulations, and 
 - **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `engine.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
 - **O(1) Gregorian Calendar Math**: Strict leap-year and invalid-date validation (`2024-02-29` ok, `2026-02-29` / `2020-02-30` rejected via `CalendarDate::new`, `GameTime::new`, `is_valid`, and checked `try_*` arithmetic; legacy unchecked helpers are deprecated), calendar-date jump preserving `HH:MM`, explicit minute advancement, and sub-minute `carry_seconds` accumulation for real-time embedded minigames. (Note: calendar arithmetic is O(1); timeline replay cost scales with retained actions and scheduled events traversed.)
 - **Event vs. Observation Separation**: Forward advancement and full replay share the same unclamped `Int64` epoch-minute monotonic event watermark with O(1) hash-set fired tracking, preserving same-minute observed order (`after_minute_events`) and preventing dynamically added past events from firing retroactively (even at `9999-12-31 23:59`). Read-only `observe()` lets a player witness outcomes without advancing time or polluting action history.
-- **Strict Causality & Isolation Contract**: Replay invokes `apply_action(world, record)` using canonical payloads frozen inside `ActionRecord`, with **no access to Layer 2 memories**, no duplicate jump deductions, and no side effects. `view()`, `observe()`, `act()`, `advance_minutes()`, and transactional `jump_to_date()` operate on freshly rebuilt world copies so in-place callback mutations or external edits to returned world views cannot corrupt engine state. Rule callbacks (`scheduled_events`, `observe_world`, `can_arrive`, `collect_live_memories`) must be read-only on `W`, emit unique event `id`s per distinct occurrence, and use immutable value types for `A` and `M`. Use `TimelineEngine::try_start(rules)` to validate external bounds/quotas upfront, and `active_action_count()` / `memory_count()` for O(1) metadata reads without replaying the world.
+- **Opt-In Incremental Frontier + Bounded Checkpoints (`v0.2.0`)**: Call `enable_acceleration(AccelerationOptions::new(clone_world_deep, ...))` to activate runtime-only Incremental Frontier advancement (0 historical action re-execution on forward `act`, `advance_minutes`, `jump_to_date`, `view`, `world_snapshot`, `observe`) plus bounded near-dense/far-sparse frozen checkpoints (with optional `estimate_world_size` + `memory_budget` eviction). Strict four-way world ownership (`Checkpoint` ≠ `Frontier` ≠ `scratch` ≠ `view`) guarantees zero mutable-reference leakage, uncommitted failed jumps never prune cached checkpoints, `SaveData` stays lightweight (`format_version = 2`), and `disable_acceleration()` reverts seamlessly to pure uncached full replay.
+- **Lightweight Epoch-Aware Reads (`v0.2.0`)**: Alongside full `view()`, use O(1) `clock_status()`, `world_snapshot()`, `recent_actions(limit)`, and rewind-aware `actions_since(known_epoch, after_seq)` (`Appended` vs `FullResync`) to avoid copying full action/event/memory history on high-frequency UI updates.
+- **Strict Causality & Isolation Contract**: Replay invokes `apply_action(world, record)` using canonical payloads frozen inside `ActionRecord`, with **no access to Layer 2 memories**, no duplicate jump deductions, and no side effects. `view()`, `world_snapshot()`, `observe()`, `act()`, `advance_minutes()`, and transactional `jump_to_date()` operate on isolated world copies so in-place callback mutations or external edits to returned world views cannot corrupt engine state. Rule callbacks (`scheduled_events`, `observe_world`, `can_arrive`, `collect_live_memories`) must be read-only on `W`, emit unique event `id`s per distinct occurrence, and use immutable value types for `A` and `M`. Use `TimelineEngine::try_start(rules)` to validate external bounds/quotas upfront, and `active_action_count()` / `memory_count()` for O(1) metadata reads.
 - **Transactional Jumps & Completion Re-Validation**: `jump_to_date()` dry-runs bounds, quota, world simulation, and story arrival checks (`can_arrive`) before committing; timed actions re-validate preconditions at completion time after intervening events settle so actions overlapping deadlines cannot overwrite settled outcomes.
 - **Pluggable Edge Policies (`EnginePolicy`)**: Same-minute ordering (`AutoEventsFirst` / `ActionsFirst`), same-day jump (`NoOp` / `Reject`), before-origin handling (`Unreachable` / `ClampToOrigin`), and action timing (`ApplyAtCompletion` / `ApplyAtStart`).
 - **Versioned Save Envelopes (`SaveData`, `format_version = 2`)**: Anchors validation to trusted host rules (binding `max_jumps` and `policy`, rejecting forged `after_minute_events` flags, verifying canonical `committed_payload == rec.payload`, validating `format_version`, `story_id`, `rules_version`, `next_seq >= 1`, calendar validity, and re-validating every replayed historical action against its contemporaneous world state). `EngineError::to_message()` provides consistent human-readable diagnostics. Older `format_version = 1` saves are explicitly rejected with `SaveVersionMismatch`. Note: pure client-side save validation enforces **structural and causal self-consistency** (preventing corruption and impossible states), not server-authoritative anti-cheat.
@@ -65,18 +67,19 @@ All three example modules live under `examples/` and plug into the exact same un
 
 ## Verification & Performance Snapshot
 
-Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+ real issues found and locked into permanent regressions), and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+ real issues found and locked into permanent regressions), and detailed `v0.1.0` vs `v0.2.0` benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-- **Multi-Target Test Suite**: **50/50** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings, including an all-16-`EnginePolicy`-combination randomized parity fuzzer and a 1,000-event dense settlement test.
-- **Independent Reference Fuzzing**: Verified across **10,240** fixed-seed random sequences (**532,466** paired operations across all 16 `EnginePolicy` combinations) with **0 failures**.
-- **Dual-Profile Adversarial Harness**: **27/27** bridge, transactional save-bounds rollback, storage migration, multi-tab concurrency (including cloned `sessionStorage` duplicated tabs), wide-branch O(1) index, and static-server probes passing on both `--debug` and `--release` JS bundles.
-- **Compact Zero-Dependency Footprint**: `wasm-gc --release` CLI is **26.2 KiB** (`26,853 B`), `wasm --release` is **38.2 KiB**, and the full browser ESM bridge with JSON save codec + transactional bounds guard + migrator is **598.6 KiB**.
-- **Measured Throughput (`node scripts/bench.mjs` & dense-event suite, Node v24.16 / i7-14700HX)**:
-  - O(1) Gregorian calendar jump + validation: **1,787,265 ops/s** (`0.56 µs/op`)
-  - Full 14-year dual-timeline causality loop (16 ops, 2 rewinds, 2 jumps to 2026): **1.80 ms** p50
-  - 1,000 dense same-minute scheduled events: **107 ms** advance / **102 ms** view (60× faster after O(1) `fired_set` optimization)
-  - O(n) memory deduplication & JSON save import (4,000 unique memories, 175 KiB): **25.9 ms** p50
-  - Full-replay action scaling: `<= 200` actions stays `< 4 ms/act`; `500` actions reaches `14.4 ms/act` (motivating immutable Checkpoint caching in v0.2).
+- **Multi-Target Test Suite**: **54/54** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings, including an all-16-`EnginePolicy` 4-engine parity + **random cache destruction** fuzzer and a 1,000-event dense settlement test.
+- **Independent Oracles & Fuzzing**:
+  - **10,240** fixed-seed random sequences (**532,466** paired operations across all 16 `EnginePolicy` combinations) against an independent reference scheduler with acceleration enabled: **0 failures**.
+  - **300/300** bit-identical cross-version parity against the frozen **`v0.1.0` (`dd16504`)** release bundle (`frontier_hits=601`, `full_replays=0`).
+- **Dual-Profile Adversarial Harness**: **28/28** bridge, acceleration hit/rewind resync, transactional save-bounds rollback, storage migration, multi-tab concurrency (including cloned `sessionStorage` duplicated tabs), wide-branch O(1) index, and static-server probes passing on both `--debug` and `--release` JS bundles.
+- **Measured `v0.1.0` → `v0.2.0` Speedups (Node v24.16 / i7-14700HX, JS Release)**:
+  - **10,000-action compact core timeline**: `1,413.8 ms` → **`8.13 ms`** (**173.8× faster**, `0.0008 ms/act`); 100× `world_snapshot()`: `25.19 ms` → **`0.029 ms`** (**881× faster**); 90%/50%/25% backward rewinds hit checkpoints with **0 full replays**.
+  - **500-action real `time_capsule` bridge** (including growing `chat_log` & full JSON view per step): `7,197.9 ms` (`14.40 ms/act`) → **`625.1 ms`** (`1.25 ms/act`, **11.5× faster**).
+  - **Full 14-year dual-timeline causality loop** (16 ops, 2 rewinds, 2 jumps to 2026): `1.80 ms` → **`0.52 ms`** p50 (**3.5× faster**).
+  - **1,000 dense same-minute scheduled events**: `6,458 ms` → **`107 ms`** advance / **`102 ms`** view (**60× faster**).
+  - **O(1) Gregorian calendar jump + validation**: **3.65M ops/s** (`0.27 µs/op`); **4,000-memory JSON decode**: **8.90 ms** p50.
 
 ---
 
@@ -100,7 +103,7 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
 ├── web/                           # Vanilla HTML/CSS/JS demo + modular Layer 3 guide/migration store (guide_store.js)
 ├── scripts/
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
-│   ├── check-bridge.mjs           # 27 automated adversarial probes (bridge, rollback, migration, concurrency, traversal)
+│   ├── check-bridge.mjs           # 28 automated adversarial probes (bridge, acceleration, rollback, migration, concurrency, traversal)
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/
@@ -129,7 +132,7 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle (debug & release), run 27 adversarial probes, and benchmark
+# 4. Build MoonBit -> JS ESM bundle (debug & release), run 28 adversarial probes, and benchmark
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
 node scripts/bench.mjs
@@ -146,7 +149,7 @@ node scripts/serve-web.mjs
 
 - **Client-side save contract**: Validation guarantees structural, policy, and causal self-consistency for single-player / local games; competitive online anti-cheat requires server-authoritative counters and signatures.
 - **CI runner coverage**: `ubuntu-latest` and `windows-latest` run automatically on every push/PR; `macos-latest` is kept as manual `workflow_dispatch` to avoid free-tier queue cancellations.
-- **Planned for v0.2**: Immutable periodic Checkpoint caching for O(1) incremental forward replay on 1,000+ action timelines, built-in `RecurringRule` periodic event generator, and core-level timeline causality diff helper.
+- **Planned for v0.3+**: Opt-in static/dynamic event source split for ultra-dense static schedules, built-in `RecurringRule` periodic event generator, and core-level timeline causality diff helper.
 
 ---
 

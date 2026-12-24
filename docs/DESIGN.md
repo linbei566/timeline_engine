@@ -124,6 +124,15 @@ sequenceDiagram
 - 本项目利用 `web_bridge/moon.pkg` 的 `targets` 条件编译：JS 后端链接 [guard_js.mbt](../web_bridge/guard_js.mbt) 执行真实 `typeof v === 'number' && Number.isInteger(v)` 守卫，Native / Wasm / Wasm-GC 后端链接零开销静态桩 [guard_nonjs.mbt](../web_bridge/guard_nonjs.mbt)，一套源码全后端零警告通过。
 - 前端 Layer 3 攻略抽离为纯 ESM 模块 [guide_store.js](../web/guide_store.js)：显式栈迭代遍历（取消深度 64 静默截断，支持万级节点保护与完整 `truncated` 状态回传）、不可枚举 `_childIndex` / `_legacyIndex` 哈希表消除宽分支 `O(K²)`、`Object.hasOwn` 阻断原型污染、`v1 -> v2` 规范 `stepKey` 原地升级与超限旧备份保护；在支持 `navigator.locks` 时严格于互斥锁内合并并回收分页日志（0 残留），在无锁环境下于竞态窗口内保留新鲜分页日志并按上限有界清理，做到多标签交错写入零丢分支。
 
+### 3.6 可选活前沿（Incremental Frontier）+ 冻结双层 Checkpoint 与轻量读取（v0.2.0）
+
+针对长流程叙事与跨多周模拟（500～10,000+ 步动作）中全量重放的 `O(n²)` 拐点，`v0.2.0` 引入**运行时可选、零破坏、不改存档格式**的增量加速层：
+
+- **四份世界物理隔离（零污染铁律）**：`FrozenCheckpoint.world`（冻结永不写入）≠ `Frontier.world`（引擎独占）≠ 事务试算 `scratch`（失败直接丢弃）≠ `view()` / `world_snapshot()` / `observe()` 外部副本；通过 `AccelerationOptions::new(clone_world_deep, ...)` 显式由调用方提供深拷贝契约，未启用时自动走纯全量重放。
+- **四元组前缀与时间身份校验**：每张冻结锚点绑定 `(prefix_len, last_action_seq, settled_through_min, watermark_min : Int64)`，严格只在完整操作提交后打点。回溯时必须 `can_arrive` 通过后才提交并清理失效快照（未提交事务绝不提前删缓存），且彻底杜绝 `ApplyAtStart` 长动作中段回溯误用未来快照。
+- **双层淘汰 + 可选内存预算**：支持 `max_checkpoints` 近密远疏自动抽稀，以及可选 `estimate_world_size` + `memory_budget` 按估算体积淘汰。
+- **方向 E 轻量只读 API**：新增 O(1) `clock_status()`、`world_snapshot()`、`recent_actions(limit)`，以及带 `history_epoch` 修订号的 `actions_since(known_epoch, after_seq)`（回溯失效时自动返回 `FullResync` 避免前端残留过期历史）。
+
 ---
 
 ## 4. 明确的设计边界与演进路线（不夸大承诺）
@@ -131,7 +140,7 @@ sequenceDiagram
 | 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
 |---|---|---|
 | **存档安全边界** | 纯客户端存档校验承诺**结构、策略与因果自洽**（杜绝损坏、非法时间、越权策略与不可达状态），不承诺无服务端密钥场景下的防本地修改器作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
-| **泛型载荷与回调契约** | 引擎跨 API 边界克隆顶层数组/报告容器；泛型 `A`（Action）与 `M`（Memory）约定为不可变值类型；`scheduled_events` / `observe_world` / `can_arrive` / `collect_live_memories` 必须对 `W` 只读，且同历史内不同事件应具有唯一 `id` | 若未来引入可变载荷可追加 `Clone` trait 约束 |
-| **长历史重放复杂度** | 每次 `act` / `advance_minutes` / `view` 从 `origin` 重放，200 步以内单步 `< 4 ms`；500 步全量重放约 `14.4 ms/act`（见 [VERIFICATION.md](./VERIFICATION.md) 实测） | v0.2 引入每 N 步不可变 **Checkpoint 增量快照**，前推 O(1) 增量、回溯仅截断尾部 |
-| **事件调度表达力** | 支持静态与动态状态驱动的 `scheduled_events(world)`；`time_capsule` 的 `death_at` 明确约定为穿越到达边界 | v0.2 可增补内置 `RecurringRule` 周期事件生成器与核心级 Timeline Diff 辅助器 |
+| **泛型载荷与深拷贝契约** | 引擎跨 API 边界克隆顶层数组/报告容器；泛型 `A`（Action）与 `M`（Memory）约定为不可变值类型；启用加速时调用方必须确保 `clone_world_deep` 为真深拷贝；`scheduled_events` / `observe_world` / `can_arrive` / `collect_live_memories` 必须对 `W` 只读且事件 `id` 唯一 | 若未来引入可变载荷可追加 `Clone` trait 约束 |
+| **长历史重放复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（仅取决于 `O(|W|)` 深拷贝，10,000 步核心推进 `8.13 ms`、`world_snapshot` 提速 **881×**）；未启用时保留纯全量重放兜底。首次 `load()` 仍需一次完整校验重放（`SaveData` 不存缓存快照） | 业务层如遇超长聊天记录可配合分块/持久化数组降低 `|W|` 拷贝成本 |
+| **事件调度表达力** | 支持静态与动态状态驱动的 `scheduled_events(world)`；`time_capsule` 的 `death_at` 明确约定为穿越到达边界 | v0.3 可增补显式静态事件源索引、内置 `RecurringRule` 周期事件生成器与核心级 Timeline Diff 辅助器 |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |
