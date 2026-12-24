@@ -286,7 +286,9 @@ pub fn GameTime::add_days(self : GameTime, delta_days : Int32) -> GameTime {
 
 ///|
 fn pad2(n : Int32) -> String {
-  if n < 10 {
+  if n < 0 {
+    n.to_string()
+  } else if n < 10 {
     "0" + n.to_string()
   } else {
     n.to_string()

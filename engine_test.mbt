@@ -710,3 +710,104 @@ test "fuzz: all 16 EnginePolicy combinations maintain exact live vs save/load re
     }
   }
 }
+
+///|
+test "final_audit: try_start rejects invalid StoryRules, load rejects uncanonical committed_payload, and O(1) counts match" {
+  let valid_origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
+  let valid_max = @timeline_engine.CalendarDate::new(2025, 12, 31).unwrap()
+  let bad_origin : @timeline_engine.GameTime = {
+    year: 2020,
+    month: 2,
+    day: 30,
+    hour: 10,
+    minute: 0,
+  }
+  // 1. try_start rejects invalid origin, origin > max_date, and negative max_jumps
+  assert_true(
+    @timeline_engine.TimelineEngine::try_start(
+      make_toy_rules(bad_origin, valid_max, []),
+    )
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::try_start(
+      make_toy_rules(
+        valid_origin,
+        @timeline_engine.CalendarDate::new(2024, 12, 31).unwrap(),
+        [],
+      ),
+    )
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::try_start(
+      make_toy_rules(valid_origin, valid_max, [], max_jumps=Some(-1)),
+    )
+    is Err(CorruptedSave(_)),
+  )
+
+  // 2. load rejects uncanonical payload when prepare_action normalizes committed_payload
+  let base = make_toy_rules(valid_origin, valid_max, [])
+  let norm_rules = {
+    ..base,
+    prepare_action: fn(_w, _now, act) {
+      match act {
+        DoWork(label, mins) => {
+          let trimmed = label.trim().to_owned()
+          if trimmed == "" {
+            Err("empty label")
+          } else {
+            Ok({
+              duration_minutes: mins,
+              committed_payload: DoWork(trimmed, mins),
+            })
+          }
+        }
+      }
+    },
+  }
+  let eng = @timeline_engine.TimelineEngine::try_start(norm_rules).unwrap()
+  assert_eq(eng.active_action_count(), 0)
+  assert_eq(eng.memory_count(), 0)
+  assert_true(eng.act(DoWork("  sword  ", 0)) is Ok(_))
+  assert_eq(eng.active_action_count(), 1)
+  assert_eq(eng.memory_count(), 1)
+  assert_eq(eng.view().world.log, ["act:sword"])
+  // Forged SaveData with un-trimmed "  sword  " must be rejected by load()
+  let saved = eng.save()
+  let forged_rec = {
+    ..saved.active_actions[0],
+    payload: DoWork("  sword  ", 0),
+  }
+  let forged = { ..saved, active_actions: [forged_rec], }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(norm_rules, forged)
+    is Err(CorruptedSave(_)),
+  )
+  // Valid canonical save reloads cleanly
+  assert_true(@timeline_engine.TimelineEngine::load(norm_rules, saved) is Ok(_))
+
+  // 3. EngineError::to_message and calendar negative pad2 sanity
+  assert_true(
+    @timeline_engine.EngineError::AfterMaxDate.to_message().length() > 0,
+  )
+  let neg_d : @timeline_engine.CalendarDate = { year: -5, month: -1, day: -2, }
+  assert_eq(neg_d.format(), "-5--1--2")
+}
+
+///|
+test "final_audit: 1000 dense same-minute events settle deterministically via O(1) fired_set lookup" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 12, 31).unwrap()
+  let t1 = origin.try_add_minutes(1L).unwrap()
+  let evs : Array[@timeline_engine.ScheduledEvent[ToyEvent]] = []
+  for i = 0; i < 1000; i = i + 1 {
+    let id = "ev_" + i.to_string()
+    evs.push({ id, at: t1, payload: Ping(id), })
+  }
+  let rules = make_toy_rules(origin, max_d, evs)
+  let eng = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  let rep = eng.advance_minutes(1).unwrap()
+  assert_eq(rep.triggered_events.length(), 1000)
+  assert_eq(eng.view().fired_event_ids.length(), 1000)
+}

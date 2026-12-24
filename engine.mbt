@@ -113,6 +113,24 @@ pub(all) enum EngineError {
 }
 
 ///|
+/// Human-readable English diagnostic message for an `EngineError`.
+pub fn EngineError::to_message(self : EngineError) -> String {
+  match self {
+    InvalidDate(s) => "Invalid date: " + s
+    NegativeDuration => "Duration must not be negative"
+    SameDayRejected => "Jumping to the same calendar day is rejected by policy"
+    BeforeOrigin => "Target time is earlier than story origin"
+    AfterMaxDate => "Target date exceeds rules.max_date"
+    NoJumpsRemaining => "No timeline jumps remaining"
+    ArrivalBlocked(r) => "Arrival blocked: " + r
+    ActionRejected(r) => "Action rejected: " + r
+    SaveVersionMismatch(r) => "Save version mismatch: " + r
+    SaveStoryMismatch(r) => "Save story mismatch: " + r
+    CorruptedSave(r) => "Corrupted save: " + r
+  }
+}
+
+///|
 /// Result of preparing a player action before committing it.
 #derive(Eq, Debug)
 pub(all) struct PreparedAction[A] {
@@ -161,6 +179,15 @@ pub(all) struct ObservationReport[M] {
 ///|
 /// Pure story rule bundle injected into the generic TimelineEngine.
 /// Core engine knows nothing about concrete domain objects.
+///
+/// Callback contracts required for determinism and isolation:
+/// - `scheduled_events`: must be read-only on `W` (no in-place mutation) and emit
+///   unique `id`s per distinct event occurrence (once an `id` has fired on the active
+///   timeline, it will not fire again unless invalidated by a backward jump).
+///   Events with `at <= origin` or invalid timestamps are never triggered.
+/// - `prepare_action`: must be deterministic; `committed_payload` must be canonical
+///   and idempotent (re-preparing `committed_payload` must return an equal payload).
+/// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W`.
 pub(all) struct StoryRules[W, A, E, M, O] {
   story_id : String
   rules_version : String
@@ -281,13 +308,37 @@ pub struct TimelineEngine[W, A, E, M, O] {
 }
 
 ///|
-fn contains_string(arr : Array[String], target : String) -> Bool {
+fn fired_map_from_array(arr : Array[String]) -> Map[String, Bool] {
+  let m : Map[String, Bool] = Map([])
   for i = 0; i < arr.length(); i = i + 1 {
-    if arr[i] == target {
-      return true
-    }
+    m[arr[i]] = true
   }
-  false
+  m
+}
+
+///|
+fn[W, A, E, M, O] validate_story_rules(
+  rules : StoryRules[W, A, E, M, O],
+) -> Result[Unit, EngineError] {
+  if !rules.origin.is_valid() {
+    return Err(CorruptedSave("story rules origin is not a valid calendar time"))
+  }
+  if !rules.max_date.is_valid() {
+    return Err(
+      CorruptedSave("story rules max_date is not a valid calendar date"),
+    )
+  }
+  if rules.origin.date() > rules.max_date {
+    return Err(CorruptedSave("story rules origin date exceeds max_date"))
+  }
+  match rules.max_jumps {
+    Some(limit) =>
+      if limit < 0 {
+        return Err(CorruptedSave("story rules max_jumps must not be negative"))
+      }
+    None => ()
+  }
+  Ok(())
 }
 
 ///|
@@ -340,12 +391,13 @@ fn max_i64(a : Int64, b : Int64) -> Int64 {
 ///|
 /// Find the earliest unfired scheduled event in [min_inclusive, max_inclusive] (epoch minutes) strictly after `origin_min`.
 /// Ties on the same GameTime are broken deterministically by `event.id` lexicographical order.
+/// Uses an O(1) hash lookup (`fired_set`) instead of linear array scanning.
 fn[E] pick_next_event_in_window(
   events : Array[ScheduledEvent[E]],
   origin_min : Int64,
   min_inclusive : Int64,
   max_inclusive : Int64,
-  fired_ids : Array[String],
+  fired_set : Map[String, Bool],
 ) -> ScheduledEvent[E]? {
   if max_inclusive < min_inclusive {
     return None
@@ -354,14 +406,11 @@ fn[E] pick_next_event_in_window(
   let mut best_min = 0L
   for i = 0; i < events.length(); i = i + 1 {
     let ev = events[i]
-    if !ev.at.is_valid() {
+    if fired_set.contains(ev.id) || !ev.at.is_valid() {
       continue
     }
     let ev_min = ev.at.to_epoch_minutes()
-    if ev_min > origin_min &&
-      ev_min >= min_inclusive &&
-      ev_min <= max_inclusive &&
-      !contains_string(fired_ids, ev.id) {
+    if ev_min > origin_min && ev_min >= min_inclusive && ev_min <= max_inclusive {
       match best {
         None => {
           best = Some(ev)
@@ -379,20 +428,22 @@ fn[E] pick_next_event_in_window(
 }
 
 ///|
-/// Pure monotonic forward simulation over [min_inclusive, max_inclusive] (Int64 epoch minutes).
+/// Monotonic forward simulation over [min_inclusive, max_inclusive] (Int64 epoch minutes),
+/// mutating caller-owned shadow `fired`, `fired_set`, and `logs` buffers in place to avoid
+/// per-step array/map cloning.
 /// Using Int64 epoch minutes avoids clamping at 9999-12-31 23:59 (`max_epoch_minutes + 1L` stays strictly greater).
-fn[W, A, E, M, O] run_forward_window(
+fn[W, A, E, M, O] run_forward_window_in_place(
   rules : StoryRules[W, A, E, M, O],
   start_world : W,
-  start_fired : Array[String],
+  fired : Array[String],
+  fired_set : Map[String, Bool],
+  logs : Array[TriggeredEventLog],
   min_inclusive : Int64,
   max_inclusive : Int64,
-) -> (W, Array[String], Array[TriggeredEventLog]) {
+) -> W {
   let mut w = start_world
-  let fired = clone_strings(start_fired)
-  let logs : Array[TriggeredEventLog] = []
   if max_inclusive < min_inclusive {
-    return (w, fired, logs)
+    return w
   }
   let origin_min = rules.origin.to_epoch_minutes()
   let mut watermark = min_inclusive
@@ -400,56 +451,34 @@ fn[W, A, E, M, O] run_forward_window(
     let candidates = (rules.scheduled_events)(w)
     match
       pick_next_event_in_window(
-        candidates, origin_min, watermark, max_inclusive, fired,
+        candidates, origin_min, watermark, max_inclusive, fired_set,
       ) {
       None => break
       Some(ev) => {
         let outcome = (rules.apply_event)(w, ev)
         w = outcome.world
         fired.push(ev.id)
+        fired_set[ev.id] = true
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
         watermark = max_i64(watermark, ev.at.to_epoch_minutes())
       }
     }
   }
-  (w, fired, logs)
-}
-
-///|
-/// Pure forward simulation helper over (interval_start, target_time].
-/// Never mutates memories, jump counts, or engine state.
-fn[W, A, E, M, O] run_forward_events(
-  rules : StoryRules[W, A, E, M, O],
-  start_world : W,
-  start_fired : Array[String],
-  interval_start : GameTime,
-  target_time : GameTime,
-) -> (W, Array[String], Array[TriggeredEventLog]) {
-  let start_min = interval_start.to_epoch_minutes()
-  let target_min = target_time.to_epoch_minutes()
-  if target_min <= start_min {
-    return (start_world, clone_strings(start_fired), [])
-  }
-  run_forward_window(
-    rules,
-    start_world,
-    start_fired,
-    start_min + 1L,
-    target_min,
-  )
+  w
 }
 
 ///|
 /// Pure deterministic full replay from `rules.origin` up to `target_time`,
 /// sharing the exact same monotonic Int64 epoch-minute watermark semantics as live execution
 /// and honoring each record's `after_minute_events` boundary even at 9999-12-31 23:59.
-fn[W, A, E, M, O] replay_world_to(
+fn[W, A, E, M, O] replay_world_to_internal(
   rules : StoryRules[W, A, E, M, O],
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
-) -> (W, Array[String], Array[TriggeredEventLog]) {
+) -> (W, Array[String], Map[String, Bool], Array[TriggeredEventLog]) {
   let mut w = (rules.initial_world)()
   let fired : Array[String] = []
+  let fired_set : Map[String, Bool] = Map([])
   let logs : Array[TriggeredEventLog] = []
   let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
@@ -462,7 +491,7 @@ fn[W, A, E, M, O] replay_world_to(
       origin_min,
       watermark,
       target_min,
-      fired,
+      fired_set,
     )
     let has_act = idx < total_actions
     match (next_ev, has_act) {
@@ -471,6 +500,7 @@ fn[W, A, E, M, O] replay_world_to(
         let outcome = (rules.apply_event)(w, ev)
         w = outcome.world
         fired.push(ev.id)
+        fired_set[ev.id] = true
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
         watermark = max_i64(watermark, ev.at.to_epoch_minutes())
       }
@@ -506,6 +536,7 @@ fn[W, A, E, M, O] replay_world_to(
           let outcome = (rules.apply_event)(w, ev)
           w = outcome.world
           fired.push(ev.id)
+          fired_set[ev.id] = true
           logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
           watermark = max_i64(watermark, ev_min)
         } else {
@@ -522,19 +553,21 @@ fn[W, A, E, M, O] replay_world_to(
       }
     }
   }
-  (w, fired, logs)
+  (w, fired, fired_set, logs)
 }
 
 ///|
-/// Strict replay used during `load()`: re-validates each historical action's preconditions
-/// and duration against the contemporaneous world state (never reading future memories).
-fn[W, A, E, M, O] replay_and_validate_to(
+/// Strict replay used during `load()`: re-validates each historical action's preconditions,
+/// canonical committed payload, and duration against the contemporaneous world state
+/// (never reading future memories).
+fn[W, A : Eq, E, M, O] replay_and_validate_to(
   rules : StoryRules[W, A, E, M, O],
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
 ) -> Result[(W, Array[String], Array[TriggeredEventLog]), EngineError] {
   let mut w = (rules.initial_world)()
-  let mut fired : Array[String] = []
+  let fired : Array[String] = []
+  let fired_set : Map[String, Bool] = Map([])
   let logs : Array[TriggeredEventLog] = []
   let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
@@ -544,14 +577,9 @@ fn[W, A, E, M, O] replay_and_validate_to(
     let started_min = rec.started_at.to_epoch_minutes()
     let completed_min = rec.completed_at.to_epoch_minutes()
     // Settle all events up to rec.started_at before checking start preconditions.
-    let (w_start, f_start, l_start) = run_forward_window(
-      rules, w, fired, watermark, started_min,
+    w = run_forward_window_in_place(
+      rules, w, fired, fired_set, logs, watermark, started_min,
     )
-    w = w_start
-    fired = f_start
-    for j = 0; j < l_start.length(); j = j + 1 {
-      logs.push(l_start[j])
-    }
     if started_min >= watermark {
       watermark = max_i64(watermark, started_min + 1L)
     }
@@ -567,6 +595,15 @@ fn[W, A, E, M, O] replay_and_validate_to(
           ),
         )
       Ok(p) => p
+    }
+    if prepared.committed_payload != rec.payload {
+      return Err(
+        CorruptedSave(
+          "replayed action #" +
+          rec.seq.to_string() +
+          " payload is not canonical",
+        ),
+      )
     }
     if prepared.duration_minutes < 0 {
       return Err(CorruptedSave("replayed action has negative duration"))
@@ -614,14 +651,9 @@ fn[W, A, E, M, O] replay_and_validate_to(
           } else {
             completed_min - 1L
           }
-          let (w_mid, f_mid, l_mid) = run_forward_window(
-            rules, w, fired, watermark, pre_end_min,
+          w = run_forward_window_in_place(
+            rules, w, fired, fired_set, logs, watermark, pre_end_min,
           )
-          w = w_mid
-          fired = f_mid
-          for j = 0; j < l_mid.length(); j = j + 1 {
-            logs.push(l_mid[j])
-          }
           if pre_end_min >= watermark {
             watermark = max_i64(watermark, pre_end_min + 1L)
           }
@@ -635,7 +667,16 @@ fn[W, A, E, M, O] replay_and_validate_to(
                   reason,
                 ),
               )
-            Ok(_) => ()
+            Ok(p_end) =>
+              if p_end.committed_payload != rec.payload {
+                return Err(
+                  CorruptedSave(
+                    "replayed action #" +
+                    rec.seq.to_string() +
+                    " completion payload is not canonical",
+                  ),
+                )
+              }
           }
         }
         let act_out = (rules.apply_action)(w, rec)
@@ -648,17 +689,16 @@ fn[W, A, E, M, O] replay_and_validate_to(
       }
     }
   }
-  let (w_fin, f_fin, l_fin) = run_forward_window(
-    rules, w, fired, watermark, target_min,
+  w = run_forward_window_in_place(
+    rules, w, fired, fired_set, logs, watermark, target_min,
   )
-  for j = 0; j < l_fin.length(); j = j + 1 {
-    logs.push(l_fin[j])
-  }
-  Ok((w_fin, f_fin, logs))
+  Ok((w, fired, logs))
 }
 
 ///|
 /// Start a brand-new timeline session at `rules.origin`.
+/// Assumes valid `StoryRules`; prefer `TimelineEngine::try_start` when bounds or quotas
+/// come from external/untrusted configuration.
 pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
 ) -> TimelineEngine[W, A, E, M, O] {
@@ -677,13 +717,41 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 }
 
 ///|
+/// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
+/// and non-negative `rules.max_jumps` before starting a new timeline session.
+pub fn[W, A, E, M, O] TimelineEngine::try_start(
+  rules : StoryRules[W, A, E, M, O],
+) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
+  match validate_story_rules(rules) {
+    Err(e) => Err(e)
+    Ok(_) => Ok(TimelineEngine::start(rules))
+  }
+}
+
+///|
+/// O(1) count of committed active actions on the current timeline without replaying the world.
+pub fn[W, A, E, M, O] TimelineEngine::active_action_count(
+  self : TimelineEngine[W, A, E, M, O],
+) -> Int32 {
+  self.active_actions.length()
+}
+
+///|
+/// O(1) count of persistent Layer-2 memories without replaying the world.
+pub fn[W, A, E, M, O] TimelineEngine::memory_count(
+  self : TimelineEngine[W, A, E, M, O],
+) -> Int32 {
+  self.memories.length()
+}
+
+///|
 /// Read-only view of the session. Guaranteed not to advance time or mutate state.
-/// Rebuilds a fresh isolated world snapshot so external mutation of returned views
-/// can never corrupt internal engine state.
+/// Rebuilds a fresh isolated world snapshot and derives `fired_event_ids` from the same
+/// replay so external mutation of returned views can never corrupt internal engine state.
 pub fn[W, A, E, M, O] TimelineEngine::view(
   self : TimelineEngine[W, A, E, M, O],
 ) -> EngineView[W, A, M] {
-  let (isolated_world, _, _) = replay_world_to(
+  let (isolated_world, isolated_fired, _, _) = replay_world_to_internal(
     self.rules,
     self.active_actions,
     self.current_time,
@@ -696,7 +764,7 @@ pub fn[W, A, E, M, O] TimelineEngine::view(
     carry_seconds: self.carry_seconds,
     world: isolated_world,
     active_actions: clone_array(self.active_actions),
-    fired_event_ids: clone_strings(self.fired_event_ids),
+    fired_event_ids: isolated_fired,
     memories: clone_array(self.memories),
     jumps_used: self.jumps_used,
     max_jumps: self.rules.max_jumps,
@@ -731,7 +799,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
   self : TimelineEngine[W, A, E, M, O],
   observation : O,
 ) -> Result[ObservationReport[M], EngineError] {
-  let (isolated_world, _, _) = replay_world_to(
+  let (isolated_world, _, _, _) = replay_world_to_internal(
     self.rules,
     self.active_actions,
     self.current_time,
@@ -782,20 +850,23 @@ fn[W, A, E, M, O] advance_minutes_i64(
   if to_time.date() > self.rules.max_date {
     return Err(AfterMaxDate)
   }
-  let (shadow_world, shadow_fired, _) = replay_world_to(
+  let (shadow_world, shadow_fired, shadow_fired_set, _) = replay_world_to_internal(
     self.rules,
     self.active_actions,
     from_time,
   )
-  let (next_world, next_fired, logs) = run_forward_events(
+  let logs : Array[TriggeredEventLog] = []
+  let next_world = run_forward_window_in_place(
     self.rules,
     shadow_world,
     shadow_fired,
-    from_time,
-    to_time,
+    shadow_fired_set,
+    logs,
+    from_time.to_epoch_minutes() + 1L,
+    to_time.to_epoch_minutes(),
   )
   self.world = next_world
-  self.fired_event_ids = next_fired
+  self.fired_event_ids = shadow_fired
   self.current_time = to_time
   let report : StepReport[A, M] = {
     direction: Forward,
@@ -866,7 +937,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     return Err(ActionRejected("action sequence counter reached maximum limit"))
   }
   let from_time = self.current_time
-  let (shadow_world, shadow_fired, _) = replay_world_to(
+  let (shadow_world, shadow_fired, shadow_fired_set, _) = replay_world_to_internal(
     self.rules,
     self.active_actions,
     from_time,
@@ -900,73 +971,66 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     after_minute_events,
   }
   let mut w = shadow_world
-  let mut fired = shadow_fired
+  let fired = shadow_fired
+  let fired_set = shadow_fired_set
   let logs : Array[TriggeredEventLog] = []
   let mut action_summary = ""
+  let from_min = from_time.to_epoch_minutes()
+  let comp_min = completed_at.to_epoch_minutes()
   match self.rules.policy.action_completion {
     ApplyAtStart => {
       let act_out = (self.rules.apply_action)(w, record)
       w = act_out.world
       action_summary = act_out.summary
-      let (w2, f2, l2) = run_forward_events(
-        self.rules,
-        w,
-        fired,
-        from_time,
-        completed_at,
-      )
-      w = w2
-      fired = f2
-      for i = 0; i < l2.length(); i = i + 1 {
-        logs.push(l2[i])
+      if comp_min > from_min {
+        w = run_forward_window_in_place(
+          self.rules,
+          w,
+          fired,
+          fired_set,
+          logs,
+          from_min + 1L,
+          comp_min,
+        )
       }
     }
     ApplyAtCompletion =>
       match self.rules.policy.same_minute_order {
         AutoEventsFirst => {
-          let (w1, f1, l1) = run_forward_events(
-            self.rules,
-            w,
-            fired,
-            from_time,
-            completed_at,
-          )
-          // Re-validate preconditions on the candidate world at completion time
-          // so actions overlapping a cutoff event (e.g. deadline/publication) cannot corrupt settled state.
-          if completed_at > from_time {
-            match
-              (self.rules.prepare_action)(w1, completed_at, record.payload) {
+          if comp_min > from_min {
+            w = run_forward_window_in_place(
+              self.rules,
+              w,
+              fired,
+              fired_set,
+              logs,
+              from_min + 1L,
+              comp_min,
+            )
+            // Re-validate preconditions on the candidate world at completion time
+            // so actions overlapping a cutoff event (e.g. deadline/publication) cannot corrupt settled state.
+            match (self.rules.prepare_action)(w, completed_at, record.payload) {
               Err(reason) => return Err(ActionRejected(reason))
               Ok(_) => ()
             }
-          }
-          w = w1
-          fired = f1
-          for i = 0; i < l1.length(); i = i + 1 {
-            logs.push(l1[i])
           }
           let act_out = (self.rules.apply_action)(w, record)
           w = act_out.world
           action_summary = act_out.summary
         }
         ActionsFirst => {
-          let from_min = from_time.to_epoch_minutes()
-          let comp_min = completed_at.to_epoch_minutes()
           if comp_min > from_min {
             let before_end_min = comp_min - 1L
             if before_end_min > from_min {
-              let (w1, f1, l1) = run_forward_window(
+              w = run_forward_window_in_place(
                 self.rules,
                 w,
                 fired,
+                fired_set,
+                logs,
                 from_min + 1L,
                 before_end_min,
               )
-              w = w1
-              fired = f1
-              for i = 0; i < l1.length(); i = i + 1 {
-                logs.push(l1[i])
-              }
             }
             match (self.rules.prepare_action)(w, completed_at, record.payload) {
               Err(reason) => return Err(ActionRejected(reason))
@@ -977,18 +1041,15 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
           w = act_out.world
           action_summary = act_out.summary
           if comp_min > from_min {
-            let (w2, f2, l2) = run_forward_window(
+            w = run_forward_window_in_place(
               self.rules,
               w,
               fired,
+              fired_set,
+              logs,
               comp_min,
               comp_min,
             )
-            w = w2
-            fired = f2
-            for i = 0; i < l2.length(); i = i + 1 {
-              logs.push(l2[i])
-            }
           }
         }
       }
@@ -1088,7 +1149,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
   // Dry-run candidate world on an isolated replay copy so even in-place mutating
   // callbacks cannot pollute `self.world` when `can_arrive` rejects the jump.
   if target_time > from_time {
-    let (cand_world, cand_fired, all_logs) = replay_world_to(
+    let (cand_world, cand_fired, _, all_logs) = replay_world_to_internal(
       self.rules,
       self.active_actions,
       target_time,
@@ -1097,10 +1158,11 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       Err(reason) => return Err(ArrivalBlocked(reason))
       Ok(_) => ()
     }
+    let prev_fired_set = fired_map_from_array(self.fired_event_ids)
     let logs : Array[TriggeredEventLog] = []
     for i = 0; i < all_logs.length(); i = i + 1 {
       let ev = all_logs[i]
-      if !contains_string(self.fired_event_ids, ev.id) {
+      if !prev_fired_set.contains(ev.id) {
         logs.push(ev)
       }
     }
@@ -1135,7 +1197,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
         pruned.push(rec)
       }
     }
-    let (cand_world, cand_fired, _) = replay_world_to(
+    let (cand_world, cand_fired, cand_fired_set, _) = replay_world_to_internal(
       self.rules,
       kept,
       target_time,
@@ -1147,7 +1209,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     let invalidated : Array[String] = []
     for i = 0; i < self.fired_event_ids.length(); i = i + 1 {
       let old_id = self.fired_event_ids[i]
-      if !contains_string(cand_fired, old_id) {
+      if !cand_fired_set.contains(old_id) {
         invalidated.push(old_id)
       }
     }
@@ -1219,12 +1281,13 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
 /// Validates format_version, story_id, rules_version, quota/policy binding, bounds,
 /// and re-validates every historical action against its contemporaneous world state.
 /// On failure, returns Err without corrupting any existing session.
-pub fn[W, A, E, M, O] TimelineEngine::load(
+pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
   data : SaveData[A, M],
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
-  if !rules.origin.is_valid() || !rules.max_date.is_valid() {
-    return Err(CorruptedSave("story rules contain invalid calendar bounds"))
+  match validate_story_rules(rules) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
   }
   if data.format_version != current_save_format_version {
     return Err(
