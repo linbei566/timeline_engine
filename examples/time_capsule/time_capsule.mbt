@@ -96,6 +96,30 @@ pub fn CapsuleConfig::default() -> CapsuleConfig {
 }
 
 ///|
+fn is_well_formed_utf16(s : String) -> Bool {
+  let len = s.length()
+  let mut i = 0
+  while i < len {
+    let cu = s[i].to_int()
+    if cu >= 0xD800 && cu <= 0xDBFF {
+      if i + 1 >= len {
+        return false
+      }
+      let next_cu = s[i + 1].to_int()
+      if next_cu < 0xDC00 || next_cu > 0xDFFF {
+        return false
+      }
+      i = i + 2
+    } else if cu >= 0xDC00 && cu <= 0xDFFF {
+      return false
+    } else {
+      i = i + 1
+    }
+  }
+  true
+}
+
+///|
 fn clone_chats(src : Array[ChatMessage]) -> Array[ChatMessage] {
   let out : Array[ChatMessage] = []
   for i = 0; i < src.length(); i = i + 1 {
@@ -244,6 +268,8 @@ pub fn capsule_story_rules(
         SleepDays(days) =>
           if days <= 0 {
             Err("睡眠天数必须大于 0")
+          } else if days > 36500 {
+            Err("单次睡眠天数超出上限（最多 36500 天）")
           } else {
             Ok({
               duration_minutes: days * 1440,
@@ -258,25 +284,29 @@ pub fn capsule_story_rules(
           } else {
             Ok({ duration_minutes: 10, committed_payload: AskDeskMateFavorite, })
           }
-        WriteAnswer(raw) => {
-          let trimmed = raw.trim().to_owned()
-          if !world.activity_open {
-            Err("时间胶囊活动尚未开放（次日 14:00 开放）")
-          } else if trimmed == "" {
-            Err("答案不能为空")
+        WriteAnswer(raw) =>
+          if !is_well_formed_utf16(raw) {
+            Err("答案包含非法 Unicode 代理字符")
           } else {
-            match world.capsule_status {
-              Draft =>
-                Ok({
-                  duration_minutes: 10,
-                  committed_payload: WriteAnswer(trimmed),
-                })
-              Sealed => Err("时间胶囊已封存，不能直接修改答案")
-              Public => Err("时间胶囊已公开，不能修改")
-              Locked => Err("时间胶囊尚未解锁")
+            let trimmed = raw.trim().to_owned()
+            if !world.activity_open {
+              Err("时间胶囊活动尚未开放（次日 14:00 开放）")
+            } else if trimmed == "" {
+              Err("答案不能为空")
+            } else {
+              match world.capsule_status {
+                Draft =>
+                  Ok({
+                    duration_minutes: 10,
+                    committed_payload: WriteAnswer(trimmed),
+                  })
+                Sealed =>
+                  Err("时间胶囊已封存，不能直接修改答案")
+                Public => Err("时间胶囊已公开，不能修改")
+                Locked => Err("时间胶囊尚未解锁")
+              }
             }
           }
-        }
         SealCapsule =>
           if !world.activity_open {
             Err("时间胶囊活动尚未开放")
@@ -430,6 +460,8 @@ pub fn capsule_story_rules(
           }
       }
     },
+    /// Note: `death_at` restricts主动日期穿越 (manual calendar jumps) past mortality,
+    /// matching narrative settlement semantics where natural life progression is handled separately.
     can_arrive: fn(world, target_time) {
       match world.death_at {
         Some(dead_t) =>

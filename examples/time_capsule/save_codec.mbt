@@ -248,7 +248,22 @@ fn decode_action_json(v : Json) -> Result[CapsuleAction, @engine.EngineError] {
         Ok("write_answer") =>
           match get_str_field(obj, "answer") {
             Err(e) => Err(e)
-            Ok(a) => Ok(WriteAnswer(a))
+            Ok(a) =>
+              if !is_well_formed_utf16(a) {
+                Err(
+                  CorruptedSave(
+                    "write_answer contains unpaired UTF-16 surrogate",
+                  ),
+                )
+              } else if a.trim().to_owned() != a || a == "" {
+                Err(
+                  CorruptedSave(
+                    "write_answer must be non-empty and already trimmed",
+                  ),
+                )
+              } else {
+                Ok(WriteAnswer(a))
+              }
           }
         Ok("seal_capsule") => Ok(SealCapsule)
         Ok("make_bet") => Ok(MakeColaBet)
@@ -416,7 +431,14 @@ pub fn decode_save_json(
   let memories : Array[CapsuleMemory] = []
   for i = 0; i < mems_raw.length(); i = i + 1 {
     match decode_memory_json(mems_raw[i]) {
-      Ok(m) => memories.push(m)
+      Ok(m) => {
+        for j = 0; j < memories.length(); j = j + 1 {
+          if memories[j] == m {
+            return Err(CorruptedSave("duplicate memory entry in save"))
+          }
+        }
+        memories.push(m)
+      }
       Err(e) => return Err(e)
     }
   }
@@ -458,10 +480,24 @@ pub fn load_capsule_from_json(
 }
 
 ///|
-/// Restore a validated session while preserving the save file's own bound `max_jumps` quota and `policy`,
-/// so loading a limited-jump save into an unlimited host cannot silently lift its jump limit.
+fn stricter_jump_limit(host : Int32?, saved : Int32?) -> Int32? {
+  match (host, saved) {
+    (Some(h), Some(s)) => Some(if h < s { h } else { s })
+    (Some(h), None) => Some(h)
+    (None, Some(s)) => Some(s)
+    (None, None) => None
+  }
+}
+
+///|
+/// Restore a validated session anchored to a trusted `host_config`:
+/// - Never lets an untrusted save alter `policy`, `death_at`, `enable_evening_messages`, or `max_date`.
+/// - Enforces the stricter jump limit between `host_config.max_jumps` and `save_data.max_jumps`
+///   so neither loading a limited save into an unlimited host nor loading an unlimited save into
+///   a stricter host can weaken jump constraints.
 pub fn load_capsule_preserving_save_config(
   raw : String,
+  host_config~ : CapsuleConfig = CapsuleConfig::default(),
 ) -> Result[
   (
     @engine.TimelineEngine[
@@ -478,15 +514,37 @@ pub fn load_capsule_preserving_save_config(
   match decode_save_json(raw) {
     Err(e) => Err(e)
     Ok(save_data) => {
-      let cfg : CapsuleConfig = {
-        ..CapsuleConfig::default(),
-        max_jumps: save_data.max_jumps,
-        policy: save_data.policy,
+      if save_data.policy != host_config.policy {
+        return Err(
+          SaveVersionMismatch(
+            "saved engine policy does not match trusted host rules",
+          ),
+        )
       }
+      let effective_limit = stricter_jump_limit(
+        host_config.max_jumps,
+        save_data.max_jumps,
+      )
+      match effective_limit {
+        Some(limit) =>
+          if save_data.jumps_used > limit {
+            return Err(
+              SaveVersionMismatch(
+                "saved jumps_used exceeds stricter host jump limit",
+              ),
+            )
+          }
+        None => ()
+      }
+      let cfg : CapsuleConfig = { ..host_config, max_jumps: effective_limit, }
+      let tightened_save = { ..save_data, max_jumps: effective_limit, }
       match
-        @engine.TimelineEngine::load(capsule_story_rules(config=cfg), save_data) {
+        @engine.TimelineEngine::load(
+          capsule_story_rules(config=cfg),
+          tightened_save,
+        ) {
         Err(e) => Err(e)
-        Ok(restored) => Ok((restored, save_data.max_jumps))
+        Ok(restored) => Ok((restored, effective_limit))
       }
     }
   }

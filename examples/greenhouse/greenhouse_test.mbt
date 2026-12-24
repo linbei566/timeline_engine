@@ -46,3 +46,10 @@ test "greenhouse: jumping exactly onto settlement minute triggers day3_settlemen
   assert_eq(eng2.view().world.plant, Wilted)
   let _ = eng
 }
+
+///|
+test "audit: huge WaitHours rejected instead of wrapping to zero or 44 minutes" {
+  let eng = @greenhouse.start_greenhouse_session()
+  assert_true(eng.act(WaitHours(1073741824)) is Err(ActionRejected(_)))
+  assert_true(eng.act(WaitHours(71582789)) is Err(ActionRejected(_)))
+}

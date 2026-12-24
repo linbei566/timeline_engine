@@ -28,7 +28,7 @@ pub(all) enum ShopEvent {
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ShopMemory {
-  AuditedBalance(String, Int32)
+  AuditedBalance(String, Int64)
 }
 
 #derive(Eq, @debug.Debug)
@@ -38,7 +38,7 @@ pub(all) enum ShopObservation {
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ShopWorld {
-  cash : Int32
+  cash : Int64
   stock : Int32
   unit_price : Int32
   bankrupt : Bool

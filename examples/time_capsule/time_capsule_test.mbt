@@ -453,3 +453,90 @@ test "one-jump save preserves its jump limit when loaded via save-config preserv
   assert_eq(limit, Some(1))
   assert_true(restored.jump_to_ymd(2012, 7, 29) is Err(NoJumpsRemaining))
 }
+
+///|
+test "audit: SleepDays overflow rejected, forged after_minute_events & policy switch rejected, host death_at preserved" {
+  // 1. SleepDays wraparound rejected
+  let eng = @time_capsule.start_capsule_session()
+  assert_true(eng.act(SleepDays(134217728)) is Err(ActionRejected(_)))
+
+  // 2. Policy switch in save JSON rejected by host-anchored loader
+  let e2 = @time_capsule.start_capsule_session()
+  ignore(e2.act(SleepDays(1)).unwrap())
+  ignore(e2.act(WriteAnswer("苹果")).unwrap())
+  ignore(e2.act(SealCapsule).unwrap())
+  let raw2 = @time_capsule.encode_save_json(e2.save())
+  let switched = raw2.replace(
+    old="\"action_completion\":\"apply_at_completion\"",
+    new="\"action_completion\":\"apply_at_start\"",
+  )
+  assert_true(
+    @time_capsule.load_capsule_preserving_save_config(switched)
+    is Err(SaveVersionMismatch(_)),
+  )
+
+  // 3. Forged after_minute_events=false at 13:50 deadline rejected
+  let e3 = setup_near_publish(true, 50)
+  let base = e3.save()
+  let forged_rec : @engine.ActionRecord[@time_capsule.CapsuleAction] = {
+    seq: base.next_seq,
+    started_at: @engine.GameTime::new(2026, 7, 28, 13, 50).unwrap(),
+    completed_at: @engine.GameTime::new(2026, 7, 28, 14, 0).unwrap(),
+    payload: MakeColaBet,
+    after_minute_events: false,
+  }
+  let acts = base.active_actions.copy()
+  acts.push(forged_rec)
+  let forged_raw = @time_capsule.encode_save_json({
+    ..base,
+    current_time: @engine.GameTime::new(2026, 7, 28, 14, 0).unwrap(),
+    next_seq: base.next_seq + 1,
+    active_actions: acts,
+  })
+  assert_true(
+    @time_capsule.load_capsule_from_json(forged_raw) is Err(CorruptedSave(_)),
+  )
+
+  // 4. Custom host death_at & enable_evening_messages preserved across load
+  let custom_cfg : @time_capsule.CapsuleConfig = {
+    ..@time_capsule.CapsuleConfig::default(),
+    death_at: Some(@engine.GameTime::new(2043, 5, 1, 0, 0).unwrap()),
+    enable_evening_messages: false,
+  }
+  let e4 = @time_capsule.start_capsule_session(config=custom_cfg)
+  let raw4 = @time_capsule.encode_save_json(e4.save())
+  let (restored4, _) = @time_capsule.load_capsule_preserving_save_config(
+    raw4,
+    host_config=custom_cfg,
+  ).unwrap()
+  assert_true(restored4.view().world.death_at is Some(_))
+  assert_true(restored4.jump_to_ymd(2045, 1, 1) is Err(ArrivalBlocked(_)))
+
+  // 5. Loading unlimited save into stricter host (max_jumps=1) retains host limit=1
+  let unlim = @time_capsule.start_capsule_session()
+  let unlim_raw = @time_capsule.encode_save_json(unlim.save())
+  let strict_host : @time_capsule.CapsuleConfig = {
+    ..@time_capsule.CapsuleConfig::default(),
+    max_jumps: Some(1),
+  }
+  let (restored5, eff_limit) = @time_capsule.load_capsule_preserving_save_config(
+    unlim_raw,
+    host_config=strict_host,
+  ).unwrap()
+  assert_eq(eff_limit, Some(1))
+  assert_true(restored5.jump_to_ymd(2012, 7, 28) is Ok(_))
+  assert_true(restored5.jump_to_ymd(2012, 7, 29) is Err(NoJumpsRemaining))
+
+  // 6. Untrimmed write_answer and duplicate memories rejected in save JSON
+  let bad_ans = raw2.replace(old="\"苹果\"", new="\" 苹果 \"")
+  assert_true(
+    @time_capsule.load_capsule_from_json(bad_ans) is Err(CorruptedSave(_)),
+  )
+  let dup_mem = raw2.replace(
+    old="\"memories\":[]",
+    new="\"memories\":[{\"kind\":\"knows_favorite\",\"food\":\"苹果\"},{\"kind\":\"knows_favorite\",\"food\":\"苹果\"}]",
+  )
+  assert_true(
+    @time_capsule.load_capsule_from_json(dup_mem) is Err(CorruptedSave(_)),
+  )
+}

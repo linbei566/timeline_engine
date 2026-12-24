@@ -140,6 +140,8 @@ pub fn greenhouse_story_rules() -> @engine.StoryRules[
         WaitHours(h) =>
           if h <= 0 {
             Err("等待小时数必须大于 0")
+          } else if h > 87600 {
+            Err("单次等待小时数超出上限（最多 87600 小时）")
           } else {
             Ok({ duration_minutes: h * 60, committed_payload: WaitHours(h), })
           }

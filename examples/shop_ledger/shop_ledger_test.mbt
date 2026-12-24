@@ -27,7 +27,7 @@ test "shop_ledger: over-pricing or under-stocking causes day-10 cash crunch; rew
   let good_cash = eng.view().world.cash
   assert_false(eng.view().world.bankrupt)
   assert_true(good_cash > bad_cash)
-  assert_true(good_cash > 0)
+  assert_true(good_cash > 0L)
   assert_true(eng.observe(AuditLedger) is Ok(_))
   // Audit memory keeps both the failed run and the fixed run for comparison
   assert_eq(eng.view().memories.length(), 2)
@@ -60,10 +60,20 @@ test "review: exact balances of both submitted ledger scenarios" {
   ignore(e.jump_to_ymd(2026, 6, 4).unwrap())
   ignore(e.act(SetPrice(25)).unwrap())
   ignore(e.jump_to_ymd(2026, 6, 11).unwrap())
-  assert_eq(e.view().world.cash, -50)
+  assert_eq(e.view().world.cash, -50L)
   ignore(e.jump_to_ymd(2026, 6, 3).unwrap())
   ignore(e.act(SetPrice(20)).unwrap())
   ignore(e.act(Restock(30, 8)).unwrap())
   ignore(e.jump_to_ymd(2026, 6, 11).unwrap())
-  assert_eq(e.view().world.cash, 320)
+  assert_eq(e.view().world.cash, 320L)
+}
+
+///|
+test "audit: excessive price rejected and 64-bit revenue never wraps negative" {
+  let e = @shop_ledger.start_shop_session()
+  assert_true(e.act(SetPrice(1000000000)) is Err(ActionRejected(_)))
+  assert_true(e.act(SetPrice(1000000)) is Ok(_))
+  assert_true(e.advance_minutes(530) is Ok(_))
+  assert_eq(e.view().world.cash, 3000200L)
+  assert_false(e.view().world.bankrupt)
 }

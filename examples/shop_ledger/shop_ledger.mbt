@@ -7,7 +7,7 @@
 ///|
 #derive(Eq, Debug)
 pub(all) struct ShopWorld {
-  cash : Int32
+  cash : Int64
   stock : Int32
   unit_price : Int32
   bankrupt : Bool
@@ -31,7 +31,7 @@ pub(all) enum ShopEvent {
 ///|
 #derive(Eq, Debug)
 pub(all) enum ShopMemory {
-  AuditedBalance(String, Int32)
+  AuditedBalance(String, Int64)
 }
 
 ///|
@@ -67,7 +67,7 @@ pub fn shop_story_rules() -> @engine.StoryRules[
     max_jumps: None,
     policy: @engine.EnginePolicy::default(),
     initial_world: fn() {
-      { cash: 200, stock: 10, unit_price: 15, bankrupt: false, ledger: [], }
+      { cash: 200L, stock: 10, unit_price: 15, bankrupt: false, ledger: [], }
     },
     scheduled_events: fn(_w) {
       let events : Array[@engine.ScheduledEvent[ShopEvent]] = []
@@ -106,9 +106,10 @@ pub fn shop_story_rules() -> @engine.StoryRules[
           }
           let safe_demand = if demand < 0 { 0 } else { demand }
           let sold = if safe_demand < w.stock { safe_demand } else { w.stock }
-          let rev = sold * w.unit_price
+          let rev = sold.to_int64() * w.unit_price.to_int64()
           let next_cash = w.cash + rev
           let next_stock = w.stock - sold
+          let bankrupt = w.bankrupt || next_cash < 0L
           ledger.push(
             ev.at.format() +
             " sold=" +
@@ -119,7 +120,13 @@ pub fn shop_story_rules() -> @engine.StoryRules[
             next_cash.to_string(),
           )
           {
-            world: { ..w, cash: next_cash, stock: next_stock, ledger, },
+            world: {
+              ..w,
+              cash: next_cash,
+              stock: next_stock,
+              bankrupt,
+              ledger,
+            },
             summary: "日结售出 " +
             sold.to_string() +
             " 件，收入 " +
@@ -127,8 +134,8 @@ pub fn shop_story_rules() -> @engine.StoryRules[
           }
         }
         RentDue(rent) => {
-          let next_cash = w.cash - rent
-          let bankrupt = w.bankrupt || next_cash < 0
+          let next_cash = w.cash - rent.to_int64()
+          let bankrupt = w.bankrupt || next_cash < 0L
           ledger.push(
             ev.at.format() +
             " rent=-" +
@@ -154,7 +161,7 @@ pub fn shop_story_rules() -> @engine.StoryRules[
           } else {
             let total = units.to_int64() * unit_cost.to_int64()
             let next_stock = w.stock.to_int64() + units.to_int64()
-            if total > w.cash.to_int64() {
+            if total > w.cash {
               Err("现金不足，无法进货")
             } else if next_stock > 2147483647L {
               Err("库存超出上限，无法进货")
@@ -168,6 +175,8 @@ pub fn shop_story_rules() -> @engine.StoryRules[
         SetPrice(p) =>
           if p <= 0 {
             Err("售价必须大于 0")
+          } else if p > 1000000 {
+            Err("售价超出合理上限（最高 1000000）")
           } else {
             Ok({ duration_minutes: 10, committed_payload: SetPrice(p), })
           }
@@ -177,7 +186,7 @@ pub fn shop_story_rules() -> @engine.StoryRules[
       let ledger = clone_ledger(w.ledger)
       match rec.payload {
         Restock(units, unit_cost) => {
-          let total = (units.to_int64() * unit_cost.to_int64()).to_int()
+          let total = units.to_int64() * unit_cost.to_int64()
           let next_cash = w.cash - total
           let next_stock = w.stock + units
           ledger.push(
