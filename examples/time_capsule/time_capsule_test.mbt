@@ -323,3 +323,90 @@ test "jumping exactly onto publish minute 2026-07-28 14:00 triggers publish" {
   assert_eq(eng.view().world.capsule_status, Public)
   assert_true(rep.triggered_events.length() >= 2)
 }
+
+///|
+fn setup_near_publish(
+  is_sealed : Bool,
+  minute : Int32,
+) -> @engine.TimelineEngine[
+  @time_capsule.CapsuleWorld,
+  @time_capsule.CapsuleAction,
+  @time_capsule.CapsuleEvent,
+  @time_capsule.CapsuleMemory,
+  @time_capsule.CapsuleObservation,
+] {
+  let eng = @time_capsule.start_capsule_session()
+  ignore(eng.act(SleepDays(1)).unwrap())
+  ignore(eng.act(WriteAnswer("苹果")).unwrap())
+  if is_sealed {
+    ignore(eng.act(SealCapsule).unwrap())
+  }
+  ignore(eng.jump_to_ymd(2026, 7, 27).unwrap())
+  // Current time is 2026-07-27 14:10 (unsealed) or 14:20 (sealed).
+  // Advance to 2026-07-28 13:<minute>.
+  let cur_min = if is_sealed { 20 } else { 10 }
+  let delta = 23 * 60 + minute - cur_min
+  ignore(eng.advance_minutes(delta).unwrap())
+  eng
+}
+
+///|
+test "cutoff boundaries 13:49 / 13:50 / 13:51 for sealing and betting with save/load parity" {
+  let rules = @time_capsule.capsule_story_rules()
+
+  // 13:49 seal finishes at 13:59 (before 14:00 publish) -> succeeds, then 14:00 publishes cleanly
+  let s49 = setup_near_publish(false, 49)
+  assert_eq(s49.view().current_time.format(), "2026-07-28 13:49")
+  assert_true(s49.act(SealCapsule) is Ok(_))
+  assert_eq(s49.view().current_time.format(), "2026-07-28 13:59")
+  assert_eq(s49.view().world.capsule_status, Sealed)
+  assert_true(s49.advance_minutes(1) is Ok(_))
+  assert_eq(s49.view().world.capsule_status, Public)
+  assert_true(s49.observe(OpenCapsule) is Ok(_))
+  let s49_loaded = @engine.TimelineEngine::load(rules, s49.save()).unwrap()
+  assert_eq(s49_loaded.view().world, s49.view().world)
+
+  // 13:50 seal overlaps 14:00 publish -> rejected atomically, capsule NOT locked over public
+  let s50 = setup_near_publish(false, 50)
+  assert_eq(s50.view().current_time.format(), "2026-07-28 13:50")
+  let snap50 = s50.save()
+  assert_true(s50.act(SealCapsule) is Err(ActionRejected(_)))
+  assert_eq(s50.save(), snap50)
+  assert_eq(s50.view().world.capsule_status, Draft)
+  // Advancing 10 minutes naturally still publishes and remains openable
+  assert_true(s50.advance_minutes(10) is Ok(_))
+  assert_eq(s50.view().world.capsule_status, Public)
+  assert_true(s50.observe(OpenCapsule) is Ok(_))
+
+  // 13:51 seal crosses 14:00 publish -> rejected atomically
+  let s51 = setup_near_publish(false, 51)
+  let snap51 = s51.save()
+  assert_true(s51.act(SealCapsule) is Err(ActionRejected(_)))
+  assert_eq(s51.save(), snap51)
+
+  // 13:49 bet finishes at 13:59 -> succeeds, then 14:00 publishes and settles debt!
+  let b49 = setup_near_publish(true, 49)
+  assert_eq(b49.view().current_time.format(), "2026-07-28 13:49")
+  assert_true(b49.act(MakeColaBet) is Ok(_))
+  assert_eq(b49.view().current_time.format(), "2026-07-28 13:59")
+  assert_true(b49.view().world.bet_placed)
+  assert_true(b49.advance_minutes(1) is Ok(_))
+  assert_eq(b49.view().world.capsule_status, Public)
+  assert_eq(b49.view().world.debt, DeskMateOwesPlayer)
+  let b49_loaded = @engine.TimelineEngine::load(rules, b49.save()).unwrap()
+  assert_eq(b49_loaded.view().world, b49.view().world)
+
+  // 13:50 bet overlaps 14:00 publish -> rejected atomically (no unsettled bet_placed=true + debt=none)
+  let b50 = setup_near_publish(true, 50)
+  let bsnap50 = b50.save()
+  assert_true(b50.act(MakeColaBet) is Err(ActionRejected(_)))
+  assert_eq(b50.save(), bsnap50)
+  assert_false(b50.view().world.bet_placed)
+
+  // 13:51 bet crosses 14:00 publish -> rejected atomically
+  let b51 = setup_near_publish(true, 51)
+  let bsnap51 = b51.save()
+  assert_true(b51.act(MakeColaBet) is Err(ActionRejected(_)))
+  assert_eq(b51.save(), bsnap51)
+  assert_false(b51.view().world.bet_placed)
+}

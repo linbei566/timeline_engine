@@ -289,13 +289,16 @@ pub fn capsule_story_rules(
                     Ok({ duration_minutes: 10, committed_payload: SealCapsule, })
                 }
               Sealed => Err("时间胶囊已经封存")
-              Public => Err("时间胶囊已经公开")
+              Public =>
+                Err("时间胶囊已到公开时间，来不及完成封存")
               Locked => Err("时间胶囊尚未解锁")
             }
           }
         MakeColaBet =>
           if !world.activity_open {
             Err("时间胶囊活动尚未开放")
+          } else if world.capsule_status == Public {
+            Err("时间胶囊已到公开时间，无法再立下赌约")
           } else if world.capsule_status != Sealed {
             Err("必须先封存时间胶囊，才能和同桌打赌")
           } else if world.bet_placed {

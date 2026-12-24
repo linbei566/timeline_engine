@@ -705,6 +705,15 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
             from_time,
             completed_at,
           )
+          // Re-validate preconditions on the candidate world at completion time
+          // so actions overlapping a cutoff event (e.g. deadline/publication) cannot corrupt settled state.
+          if completed_at > from_time {
+            match
+              (self.rules.prepare_action)(w1, completed_at, record.payload) {
+              Err(reason) => return Err(ActionRejected(reason))
+              Ok(_) => ()
+            }
+          }
           w = w1
           fired = f1
           for i = 0; i < l1.length(); i = i + 1 {
@@ -730,6 +739,10 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
               for i = 0; i < l1.length(); i = i + 1 {
                 logs.push(l1[i])
               }
+            }
+            match (self.rules.prepare_action)(w, completed_at, record.payload) {
+              Err(reason) => return Err(ActionRejected(reason))
+              Ok(_) => ()
             }
           }
           let act_out = (self.rules.apply_action)(w, record)
