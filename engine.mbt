@@ -1,0 +1,983 @@
+///|
+/// Configurable ordering when automatic scheduled events and player actions
+/// complete on the exact same game minute.
+#derive(Eq, Debug)
+pub(all) enum SameMinuteOrder {
+  AutoEventsFirst
+  ActionsFirst
+}
+
+///|
+/// Configurable behavior when jumping to the same calendar day as current_time.
+#derive(Eq, Debug)
+pub(all) enum SameDayJumpPolicy {
+  NoOp
+  Reject
+}
+
+///|
+/// Configurable behavior when target date with preserved clock lands before origin.
+#derive(Eq, Debug)
+pub(all) enum BeforeOriginPolicy {
+  Unreachable
+  ClampToOrigin
+}
+
+///|
+/// Configurable timing when a duration-bearing action takes effect.
+#derive(Eq, Debug)
+pub(all) enum ActionCompletionPolicy {
+  ApplyAtCompletion
+  ApplyAtStart
+}
+
+///|
+/// Strategy configuration keeping game-specific temporal edge decisions pluggable.
+#derive(Eq, Debug)
+pub(all) struct EnginePolicy {
+  same_minute_order : SameMinuteOrder
+  same_day_jump : SameDayJumpPolicy
+  before_origin : BeforeOriginPolicy
+  action_completion : ActionCompletionPolicy
+}
+
+///|
+pub fn EnginePolicy::default() -> EnginePolicy {
+  {
+    same_minute_order: AutoEventsFirst,
+    same_day_jump: NoOp,
+    before_origin: Unreachable,
+    action_completion: ApplyAtCompletion,
+  }
+}
+
+///|
+/// A committed player action stored on the active timeline.
+/// Any inputs or evidence confirmed at execution time live inside `payload`,
+/// so deterministic replays never read future memories.
+#derive(Eq, Debug)
+pub(all) struct ActionRecord[A] {
+  seq : Int32
+  started_at : GameTime
+  completed_at : GameTime
+  payload : A
+}
+
+///|
+pub fn[A] ActionRecord::effective_time(
+  self : ActionRecord[A],
+  policy : ActionCompletionPolicy,
+) -> GameTime {
+  match policy {
+    ApplyAtCompletion => self.completed_at
+    ApplyAtStart => self.started_at
+  }
+}
+
+///|
+/// A deterministic scheduled event emitted by story rules.
+#derive(Eq, Debug)
+pub(all) struct ScheduledEvent[E] {
+  id : String
+  at : GameTime
+  payload : E
+}
+
+///|
+/// Direction of a jump operation.
+#derive(Eq, Debug)
+pub(all) enum JumpDirection {
+  NoChange
+  Forward
+  Backward
+}
+
+///|
+/// Failure reasons for actions, time advancement, or timeline jumps.
+#derive(Eq, Debug)
+pub(all) enum EngineError {
+  InvalidDate(String)
+  NegativeDuration
+  SameDayRejected
+  BeforeOrigin
+  AfterMaxDate
+  NoJumpsRemaining
+  ArrivalBlocked(String)
+  ActionRejected(String)
+  SaveVersionMismatch(String)
+  SaveStoryMismatch(String)
+  CorruptedSave(String)
+}
+
+///|
+/// Result of preparing a player action before committing it.
+#derive(Eq, Debug)
+pub(all) struct PreparedAction[A] {
+  duration_minutes : Int32
+  committed_payload : A
+}
+
+///|
+/// Result returned when applying a scheduled event to a world state.
+#derive(Eq, Debug)
+pub(all) struct EventOutcome[W] {
+  world : W
+  summary : String
+}
+
+///|
+/// Result returned when applying a committed player action to a world state.
+/// Note: replay uses this exact pure function and does NOT access memory layer.
+#derive(Eq, Debug)
+pub(all) struct ActionOutcome[W] {
+  world : W
+  summary : String
+}
+
+///|
+/// Result of observing something already present in the current world
+/// (e.g. reading a message or opening a publicly unlocked time capsule).
+/// Observations never mutate the world, never advance time, and never enter action history.
+#derive(Eq, Debug)
+pub(all) struct ObservationOutcome[M] {
+  summary : String
+  fact_id : String
+  memories : Array[M]
+}
+
+///|
+/// Report returned by `observe()` for UI feedback and host player-guide recording.
+#derive(Eq, Debug)
+pub(all) struct ObservationReport[M] {
+  at : GameTime
+  fact_id : String
+  summary : String
+  added_memories : Array[M]
+}
+
+///|
+/// Pure story rule bundle injected into the generic TimelineEngine.
+/// Core engine knows nothing about concrete domain objects.
+pub(all) struct StoryRules[W, A, E, M, O] {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  max_date : CalendarDate
+  max_jumps : Int32?
+  policy : EnginePolicy
+  initial_world : () -> W
+  scheduled_events : (W) -> Array[ScheduledEvent[E]]
+  apply_event : (W, ScheduledEvent[E]) -> EventOutcome[W]
+  prepare_action : (W, GameTime, A) -> Result[PreparedAction[A], String]
+  apply_action : (W, ActionRecord[A]) -> ActionOutcome[W]
+  /// Called ONLY during live `act()` (never during backward replay) to collect
+  /// new persistent memories acquired by the protagonist/companions.
+  collect_live_memories : (W, ActionRecord[A]) -> Array[M]
+  /// Called ONLY during live `observe()` for read-only inspection (does not mutate world or clock).
+  observe_world : (W, GameTime, O) -> Result[ObservationOutcome[M], String]
+  /// Checked during transactional jump dry-run before committing.
+  can_arrive : (W, GameTime) -> Result[Unit, String]
+}
+
+///|
+/// Diagnostic record of a single event triggered during a step.
+#derive(Eq, Debug)
+pub(all) struct TriggeredEventLog {
+  id : String
+  at : GameTime
+  summary : String
+}
+
+///|
+/// Diagnostic record returned by advance/act/jump for UI & developer views.
+#derive(Eq, Debug)
+pub(all) struct StepReport[A, M] {
+  direction : JumpDirection
+  from_time : GameTime
+  to_time : GameTime
+  triggered_events : Array[TriggeredEventLog]
+  invalidated_event_ids : Array[String]
+  pruned_actions : Array[ActionRecord[A]]
+  added_memories : Array[M]
+  action_summary : String?
+  jump_consumed : Bool
+}
+
+///|
+/// Read-only snapshot exposed by `view()` without mutating or advancing time.
+#derive(Eq, Debug)
+pub(all) struct EngineView[W, A, M] {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  current_time : GameTime
+  carry_seconds : Int32
+  world : W
+  active_actions : Array[ActionRecord[A]]
+  fired_event_ids : Array[String]
+  memories : Array[M]
+  jumps_used : Int32
+  max_jumps : Int32?
+}
+
+///|
+/// Serializable envelope for Layer 1 (world history) + Layer 2 (run memories & jumps).
+/// Layer 3 (cross-save player guide) is intentionally excluded and managed by the host.
+#derive(Eq, Debug)
+pub(all) struct SaveData[A, M] {
+  format_version : Int32
+  story_id : String
+  rules_version : String
+  current_time : GameTime
+  carry_seconds : Int32
+  next_seq : Int32
+  active_actions : Array[ActionRecord[A]]
+  memories : Array[M]
+  jumps_used : Int32
+}
+
+///|
+pub let current_save_format_version : Int32 = 1
+
+///|
+/// Generic deterministic timeline causality engine.
+pub struct TimelineEngine[W, A, E, M, O] {
+  rules : StoryRules[W, A, E, M, O]
+  mut current_time : GameTime
+  mut carry_seconds : Int32
+  mut world : W
+  mut next_seq : Int32
+  mut active_actions : Array[ActionRecord[A]]
+  mut fired_event_ids : Array[String]
+  memories : Array[M]
+  mut jumps_used : Int32
+  mut last_report : StepReport[A, M]?
+}
+
+///|
+fn contains_string(arr : Array[String], target : String) -> Bool {
+  for i = 0; i < arr.length(); i = i + 1 {
+    if arr[i] == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn[T : Eq] append_unique(dst : Array[T], items : Array[T]) -> Array[T] {
+  let added : Array[T] = []
+  for i = 0; i < items.length(); i = i + 1 {
+    let item = items[i]
+    let mut exists = false
+    for j = 0; j < dst.length(); j = j + 1 {
+      if dst[j] == item {
+        exists = true
+        break
+      }
+    }
+    if !exists {
+      dst.push(item)
+      added.push(item)
+    }
+  }
+  added
+}
+
+///|
+fn clone_strings(arr : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i = 0; i < arr.length(); i = i + 1 {
+    out.push(arr[i])
+  }
+  out
+}
+
+///|
+fn[T] clone_array(arr : Array[T]) -> Array[T] {
+  let out : Array[T] = []
+  for i = 0; i < arr.length(); i = i + 1 {
+    out.push(arr[i])
+  }
+  out
+}
+
+///|
+/// Find the earliest unfired scheduled event in (lower_exclusive, upper_inclusive].
+/// Ties on the same GameTime are broken deterministically by `event.id` lexicographical order.
+fn[E] pick_next_event(
+  events : Array[ScheduledEvent[E]],
+  lower_exclusive : GameTime,
+  upper_inclusive : GameTime,
+  fired_ids : Array[String],
+) -> ScheduledEvent[E]? {
+  let mut best : ScheduledEvent[E]? = None
+  for i = 0; i < events.length(); i = i + 1 {
+    let ev = events[i]
+    if ev.at > lower_exclusive &&
+      ev.at <= upper_inclusive &&
+      !contains_string(fired_ids, ev.id) {
+      match best {
+        None => best = Some(ev)
+        Some(cur_best) =>
+          if ev.at < cur_best.at ||
+            (ev.at == cur_best.at && ev.id < cur_best.id) {
+            best = Some(ev)
+          }
+      }
+    }
+  }
+  best
+}
+
+///|
+/// Pure forward simulation helper over (interval_start, target_time].
+/// Never mutates memories, jump counts, or engine state.
+fn[W, A, E, M, O] run_forward_events(
+  rules : StoryRules[W, A, E, M, O],
+  start_world : W,
+  start_fired : Array[String],
+  interval_start : GameTime,
+  target_time : GameTime,
+) -> (W, Array[String], Array[TriggeredEventLog]) {
+  let mut w = start_world
+  let fired = clone_strings(start_fired)
+  let logs : Array[TriggeredEventLog] = []
+  if target_time <= interval_start {
+    return (w, fired, logs)
+  }
+  while true {
+    let candidates = (rules.scheduled_events)(w)
+    match pick_next_event(candidates, interval_start, target_time, fired) {
+      None => break
+      Some(ev) => {
+        let outcome = (rules.apply_event)(w, ev)
+        w = outcome.world
+        fired.push(ev.id)
+        logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
+      }
+    }
+  }
+  (w, fired, logs)
+}
+
+///|
+/// Pure deterministic full replay from `rules.origin` up to `target_time`,
+/// merging scheduled events and retained player actions without any side effects
+/// (no memory changes, no jump deductions, no host guide mutations).
+fn[W, A, E, M, O] replay_world_to(
+  rules : StoryRules[W, A, E, M, O],
+  kept_actions : Array[ActionRecord[A]],
+  target_time : GameTime,
+) -> (W, Array[String], Array[TriggeredEventLog]) {
+  let mut w = (rules.initial_world)()
+  let fired : Array[String] = []
+  let logs : Array[TriggeredEventLog] = []
+  let mut idx = 0
+  let total_actions = kept_actions.length()
+  while true {
+    let next_ev = pick_next_event(
+      (rules.scheduled_events)(w),
+      rules.origin,
+      target_time,
+      fired,
+    )
+    let has_act = idx < total_actions
+    match (next_ev, has_act) {
+      (None, false) => break
+      (Some(ev), false) => {
+        let outcome = (rules.apply_event)(w, ev)
+        w = outcome.world
+        fired.push(ev.id)
+        logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
+      }
+      (None, true) => {
+        let rec = kept_actions[idx]
+        let outcome = (rules.apply_action)(w, rec)
+        w = outcome.world
+        idx = idx + 1
+      }
+      (Some(ev), true) => {
+        let rec = kept_actions[idx]
+        let act_t = rec.effective_time(rules.policy.action_completion)
+        let run_event_first = if ev.at < act_t {
+          true
+        } else if act_t < ev.at {
+          false
+        } else {
+          match rules.policy.same_minute_order {
+            AutoEventsFirst => true
+            ActionsFirst => false
+          }
+        }
+        if run_event_first {
+          let outcome = (rules.apply_event)(w, ev)
+          w = outcome.world
+          fired.push(ev.id)
+          logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
+        } else {
+          let outcome = (rules.apply_action)(w, rec)
+          w = outcome.world
+          idx = idx + 1
+        }
+      }
+    }
+  }
+  (w, fired, logs)
+}
+
+///|
+/// Start a brand-new timeline session at `rules.origin`.
+pub fn[W, A, E, M, O] TimelineEngine::start(
+  rules : StoryRules[W, A, E, M, O],
+) -> TimelineEngine[W, A, E, M, O] {
+  {
+    rules,
+    current_time: rules.origin,
+    carry_seconds: 0,
+    world: (rules.initial_world)(),
+    next_seq: 1,
+    active_actions: [],
+    fired_event_ids: [],
+    memories: [],
+    jumps_used: 0,
+    last_report: None,
+  }
+}
+
+///|
+/// Read-only view of the session. Guaranteed not to advance time or mutate state.
+pub fn[W, A, E, M, O] TimelineEngine::view(
+  self : TimelineEngine[W, A, E, M, O],
+) -> EngineView[W, A, M] {
+  {
+    story_id: self.rules.story_id,
+    rules_version: self.rules.rules_version,
+    origin: self.rules.origin,
+    current_time: self.current_time,
+    carry_seconds: self.carry_seconds,
+    world: self.world,
+    active_actions: clone_array(self.active_actions),
+    fired_event_ids: clone_strings(self.fired_event_ids),
+    memories: clone_array(self.memories),
+    jumps_used: self.jumps_used,
+    max_jumps: self.rules.max_jumps,
+  }
+}
+
+///|
+pub fn[W, A, E, M, O] TimelineEngine::last_step_report(
+  self : TimelineEngine[W, A, E, M, O],
+) -> StepReport[A, M]? {
+  self.last_report
+}
+
+///|
+/// Perform a read-only observation of the current world (e.g. reading messages or inspecting a result).
+/// Never mutates world state, never advances clock, never records an action in history.
+pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
+  self : TimelineEngine[W, A, E, M, O],
+  observation : O,
+) -> Result[ObservationReport[M], EngineError] {
+  match (self.rules.observe_world)(self.world, self.current_time, observation) {
+    Err(reason) => Err(ActionRejected(reason))
+    Ok(outcome) => {
+      let added_memories = append_unique(self.memories, outcome.memories)
+      Ok({
+        at: self.current_time,
+        fact_id: outcome.fact_id,
+        summary: outcome.summary,
+        added_memories,
+      })
+    }
+  }
+}
+
+///|
+/// Advance in-game time by an explicit number of whole minutes (e.g. waiting or minigame time).
+/// Executes any scheduled events in (current_time, target_time] in deterministic order.
+pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(
+  self : TimelineEngine[W, A, E, M, O],
+  minutes : Int32,
+) -> Result[StepReport[A, M], EngineError] {
+  if minutes < 0 {
+    return Err(NegativeDuration)
+  }
+  let from_time = self.current_time
+  if minutes == 0 {
+    let report : StepReport[A, M] = {
+      direction: NoChange,
+      from_time,
+      to_time: from_time,
+      triggered_events: [],
+      invalidated_event_ids: [],
+      pruned_actions: [],
+      added_memories: [],
+      action_summary: None,
+      jump_consumed: false,
+    }
+    self.last_report = Some(report)
+    return Ok(report)
+  }
+  let to_time = from_time.add_minutes(minutes.to_int64())
+  if to_time.date() > self.rules.max_date {
+    return Err(AfterMaxDate)
+  }
+  let (next_world, next_fired, logs) = run_forward_events(
+    self.rules,
+    self.world,
+    self.fired_event_ids,
+    from_time,
+    to_time,
+  )
+  self.world = next_world
+  self.fired_event_ids = next_fired
+  self.current_time = to_time
+  let report : StepReport[A, M] = {
+    direction: Forward,
+    from_time,
+    to_time,
+    triggered_events: logs,
+    invalidated_event_ids: [],
+    pruned_actions: [],
+    added_memories: [],
+    action_summary: None,
+    jump_consumed: false,
+  }
+  self.last_report = Some(report)
+  Ok(report)
+}
+
+///|
+/// Advance time by elapsed real-time seconds (e.g. during embedded minigames),
+/// accumulating sub-minute remainders across calls without double-charging on exit.
+pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
+  self : TimelineEngine[W, A, E, M, O],
+  seconds : Int32,
+) -> Result[StepReport[A, M], EngineError] {
+  if seconds < 0 {
+    return Err(NegativeDuration)
+  }
+  let total_secs = self.carry_seconds + seconds
+  let whole_minutes = total_secs / 60
+  let rem_secs = total_secs % 60
+  if whole_minutes > 0 {
+    let target = self.current_time.add_minutes(whole_minutes.to_int64())
+    if target.date() > self.rules.max_date {
+      return Err(AfterMaxDate)
+    }
+  }
+  match self.advance_minutes(whole_minutes) {
+    Err(e) => Err(e)
+    Ok(report) => {
+      self.carry_seconds = rem_secs
+      Ok(report)
+    }
+  }
+}
+
+///|
+/// Execute a player action on the live timeline.
+/// Validates preconditions first; on failure leaves time, world, history, and memories untouched.
+pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
+  self : TimelineEngine[W, A, E, M, O],
+  action : A,
+) -> Result[StepReport[A, M], EngineError] {
+  let from_time = self.current_time
+  let prepared = match
+    (self.rules.prepare_action)(self.world, from_time, action) {
+    Err(reason) => return Err(ActionRejected(reason))
+    Ok(p) => p
+  }
+  if prepared.duration_minutes < 0 {
+    return Err(NegativeDuration)
+  }
+  let completed_at = from_time.add_minutes(prepared.duration_minutes.to_int64())
+  if completed_at.date() > self.rules.max_date {
+    return Err(AfterMaxDate)
+  }
+  let record : ActionRecord[A] = {
+    seq: self.next_seq,
+    started_at: from_time,
+    completed_at,
+    payload: prepared.committed_payload,
+  }
+  let mut w = self.world
+  let mut fired = clone_strings(self.fired_event_ids)
+  let logs : Array[TriggeredEventLog] = []
+  let mut action_summary = ""
+  match self.rules.policy.action_completion {
+    ApplyAtStart => {
+      let act_out = (self.rules.apply_action)(w, record)
+      w = act_out.world
+      action_summary = act_out.summary
+      let (w2, f2, l2) = run_forward_events(
+        self.rules,
+        w,
+        fired,
+        from_time,
+        completed_at,
+      )
+      w = w2
+      fired = f2
+      for i = 0; i < l2.length(); i = i + 1 {
+        logs.push(l2[i])
+      }
+    }
+    ApplyAtCompletion =>
+      match self.rules.policy.same_minute_order {
+        AutoEventsFirst => {
+          let (w1, f1, l1) = run_forward_events(
+            self.rules,
+            w,
+            fired,
+            from_time,
+            completed_at,
+          )
+          w = w1
+          fired = f1
+          for i = 0; i < l1.length(); i = i + 1 {
+            logs.push(l1[i])
+          }
+          let act_out = (self.rules.apply_action)(w, record)
+          w = act_out.world
+          action_summary = act_out.summary
+        }
+        ActionsFirst => {
+          if completed_at > from_time {
+            let before_end = completed_at.add_minutes(-1L)
+            if before_end > from_time {
+              let (w1, f1, l1) = run_forward_events(
+                self.rules,
+                w,
+                fired,
+                from_time,
+                before_end,
+              )
+              w = w1
+              fired = f1
+              for i = 0; i < l1.length(); i = i + 1 {
+                logs.push(l1[i])
+              }
+            }
+          }
+          let act_out = (self.rules.apply_action)(w, record)
+          w = act_out.world
+          action_summary = act_out.summary
+          let (w2, f2, l2) = run_forward_events(
+            self.rules,
+            w,
+            fired,
+            from_time,
+            completed_at,
+          )
+          w = w2
+          fired = f2
+          for i = 0; i < l2.length(); i = i + 1 {
+            logs.push(l2[i])
+          }
+        }
+      }
+  }
+  // Collect new persistent memories ONLY during live execution (never during replay).
+  let candidate_memories = (self.rules.collect_live_memories)(w, record)
+  let added_memories = append_unique(self.memories, candidate_memories)
+  // Commit atomically.
+  self.world = w
+  self.fired_event_ids = fired
+  self.current_time = completed_at
+  self.next_seq = self.next_seq + 1
+  self.active_actions.push(record)
+  let direction = if completed_at > from_time { Forward } else { NoChange }
+  let report : StepReport[A, M] = {
+    direction,
+    from_time,
+    to_time: completed_at,
+    triggered_events: logs,
+    invalidated_event_ids: [],
+    pruned_actions: [],
+    added_memories,
+    action_summary: Some(action_summary),
+    jump_consumed: false,
+  }
+  self.last_report = Some(report)
+  Ok(report)
+}
+
+///|
+/// Transactional calendar-date jump: preserves current hour:minute,
+/// dry-runs world arrival & story constraints, and commits atomically on success.
+/// On failure, world, history, memories, jump count, and clock remain completely unchanged.
+pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
+  self : TimelineEngine[W, A, E, M, O],
+  target_date : CalendarDate,
+) -> Result[StepReport[A, M], EngineError] {
+  let from_time = self.current_time
+  if target_date == from_time.date() {
+    match self.rules.policy.same_day_jump {
+      NoOp => {
+        let report : StepReport[A, M] = {
+          direction: NoChange,
+          from_time,
+          to_time: from_time,
+          triggered_events: [],
+          invalidated_event_ids: [],
+          pruned_actions: [],
+          added_memories: [],
+          action_summary: None,
+          jump_consumed: false,
+        }
+        self.last_report = Some(report)
+        return Ok(report)
+      }
+      Reject => return Err(SameDayRejected)
+    }
+  }
+  if target_date > self.rules.max_date {
+    return Err(AfterMaxDate)
+  }
+  let mut target_time = from_time.with_date(target_date)
+  if target_time < self.rules.origin {
+    match self.rules.policy.before_origin {
+      Unreachable => return Err(BeforeOrigin)
+      ClampToOrigin => target_time = self.rules.origin
+    }
+  }
+  if target_time == from_time {
+    let report : StepReport[A, M] = {
+      direction: NoChange,
+      from_time,
+      to_time: from_time,
+      triggered_events: [],
+      invalidated_event_ids: [],
+      pruned_actions: [],
+      added_memories: [],
+      action_summary: None,
+      jump_consumed: false,
+    }
+    self.last_report = Some(report)
+    return Ok(report)
+  }
+  match self.rules.max_jumps {
+    Some(limit) => if self.jumps_used >= limit { return Err(NoJumpsRemaining) }
+    None => ()
+  }
+  // Dry-run candidate world without mutating `self`.
+  if target_time > from_time {
+    let (cand_world, cand_fired, logs) = run_forward_events(
+      self.rules,
+      self.world,
+      self.fired_event_ids,
+      from_time,
+      target_time,
+    )
+    match (self.rules.can_arrive)(cand_world, target_time) {
+      Err(reason) => return Err(ArrivalBlocked(reason))
+      Ok(_) => ()
+    }
+    // Commit atomically.
+    self.world = cand_world
+    self.fired_event_ids = cand_fired
+    self.current_time = target_time
+    self.carry_seconds = 0
+    self.jumps_used = self.jumps_used + 1
+    let report : StepReport[A, M] = {
+      direction: Forward,
+      from_time,
+      to_time: target_time,
+      triggered_events: logs,
+      invalidated_event_ids: [],
+      pruned_actions: [],
+      added_memories: [],
+      action_summary: None,
+      jump_consumed: true,
+    }
+    self.last_report = Some(report)
+    Ok(report)
+  } else {
+    // Backward jump: partition active_actions into retained vs pruned.
+    let kept : Array[ActionRecord[A]] = []
+    let pruned : Array[ActionRecord[A]] = []
+    for i = 0; i < self.active_actions.length(); i = i + 1 {
+      let rec = self.active_actions[i]
+      if rec.effective_time(self.rules.policy.action_completion) <= target_time {
+        kept.push(rec)
+      } else {
+        pruned.push(rec)
+      }
+    }
+    let (cand_world, cand_fired, _) = replay_world_to(
+      self.rules,
+      kept,
+      target_time,
+    )
+    match (self.rules.can_arrive)(cand_world, target_time) {
+      Err(reason) => return Err(ArrivalBlocked(reason))
+      Ok(_) => ()
+    }
+    let invalidated : Array[String] = []
+    for i = 0; i < self.fired_event_ids.length(); i = i + 1 {
+      let old_id = self.fired_event_ids[i]
+      if !contains_string(cand_fired, old_id) {
+        invalidated.push(old_id)
+      }
+    }
+    // Commit atomically. Notice: memories are preserved intact, and jumps_used increments once.
+    self.world = cand_world
+    self.fired_event_ids = cand_fired
+    self.active_actions = kept
+    self.current_time = target_time
+    self.carry_seconds = 0
+    self.jumps_used = self.jumps_used + 1
+    let report : StepReport[A, M] = {
+      direction: Backward,
+      from_time,
+      to_time: target_time,
+      triggered_events: [],
+      invalidated_event_ids: invalidated,
+      pruned_actions: pruned,
+      added_memories: [],
+      action_summary: None,
+      jump_consumed: true,
+    }
+    self.last_report = Some(report)
+    Ok(report)
+  }
+}
+
+///|
+/// Convenience wrapper that parses raw (year, month, day) before performing transactional jump.
+pub fn[W, A, E, M, O] TimelineEngine::jump_to_ymd(
+  self : TimelineEngine[W, A, E, M, O],
+  year : Int32,
+  month : Int32,
+  day : Int32,
+) -> Result[StepReport[A, M], EngineError] {
+  match CalendarDate::new(year, month, day) {
+    None =>
+      Err(
+        InvalidDate(
+          year.to_string() + "-" + month.to_string() + "-" + day.to_string(),
+        ),
+      )
+    Some(date) => self.jump_to_date(date)
+  }
+}
+
+///|
+/// Export a self-contained save snapshot (Layer 1 + Layer 2 only).
+/// Modifying the engine afterwards does NOT mutate the exported SaveData.
+pub fn[W, A, E, M, O] TimelineEngine::save(
+  self : TimelineEngine[W, A, E, M, O],
+) -> SaveData[A, M] {
+  {
+    format_version: current_save_format_version,
+    story_id: self.rules.story_id,
+    rules_version: self.rules.rules_version,
+    current_time: self.current_time,
+    carry_seconds: self.carry_seconds,
+    next_seq: self.next_seq,
+    active_actions: clone_array(self.active_actions),
+    memories: clone_array(self.memories),
+    jumps_used: self.jumps_used,
+  }
+}
+
+///|
+/// Restore a session cleanly from a SaveData envelope.
+/// Validates format_version, story_id, rules_version, bounds, and replays deterministically.
+/// On failure, returns Err without corrupting any existing session.
+pub fn[W, A, E, M, O] TimelineEngine::load(
+  rules : StoryRules[W, A, E, M, O],
+  data : SaveData[A, M],
+) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
+  if data.format_version != current_save_format_version {
+    return Err(
+      SaveVersionMismatch(
+        "expected format_version=" +
+        current_save_format_version.to_string() +
+        ", got " +
+        data.format_version.to_string(),
+      ),
+    )
+  }
+  if data.story_id != rules.story_id {
+    return Err(
+      SaveStoryMismatch(
+        "expected story_id=" + rules.story_id + ", got " + data.story_id,
+      ),
+    )
+  }
+  if data.rules_version != rules.rules_version {
+    return Err(
+      SaveVersionMismatch(
+        "expected rules_version=" +
+        rules.rules_version +
+        ", got " +
+        data.rules_version,
+      ),
+    )
+  }
+  if data.current_time < rules.origin ||
+    data.current_time.date() > rules.max_date {
+    return Err(CorruptedSave("saved current_time out of bounds"))
+  }
+  if data.carry_seconds < 0 || data.carry_seconds >= 60 {
+    return Err(CorruptedSave("saved carry_seconds out of range 0..59"))
+  }
+  if data.jumps_used < 0 {
+    return Err(CorruptedSave("saved jumps_used is negative"))
+  }
+  match rules.max_jumps {
+    Some(limit) =>
+      if data.jumps_used > limit {
+        return Err(CorruptedSave("saved jumps_used exceeds max_jumps"))
+      }
+    None => ()
+  }
+  // Verify actions are chronologically valid and within [origin, current_time].
+  let kept = clone_array(data.active_actions)
+  let mut last_seq = 0
+  let mut last_eff : GameTime? = None
+  for i = 0; i < kept.length(); i = i + 1 {
+    let rec = kept[i]
+    if rec.seq <= last_seq || rec.seq >= data.next_seq {
+      return Err(CorruptedSave("invalid action sequence ordering"))
+    }
+    if rec.started_at < rules.origin || rec.completed_at < rec.started_at {
+      return Err(CorruptedSave("invalid action timestamps"))
+    }
+    let eff = rec.effective_time(rules.policy.action_completion)
+    if eff > data.current_time {
+      return Err(
+        CorruptedSave("action effective_time exceeds saved current_time"),
+      )
+    }
+    match last_eff {
+      Some(prev) =>
+        if eff < prev {
+          return Err(CorruptedSave("actions out of chronological order"))
+        }
+      None => ()
+    }
+    last_seq = rec.seq
+    last_eff = Some(eff)
+  }
+  let (rebuilt_world, rebuilt_fired, _) = replay_world_to(
+    rules,
+    kept,
+    data.current_time,
+  )
+  Ok({
+    rules,
+    current_time: data.current_time,
+    carry_seconds: data.carry_seconds,
+    world: rebuilt_world,
+    next_seq: data.next_seq,
+    active_actions: kept,
+    fired_event_ids: rebuilt_fired,
+    memories: clone_array(data.memories),
+    jumps_used: data.jumps_used,
+    last_report: None,
+  })
+}

@@ -1,0 +1,283 @@
+///|
+/// Core library black-box unit tests (completely domain-agnostic).
+
+///|
+#derive(Eq, Debug)
+struct ToyWorld {
+  log : Array[String]
+  counter : Int32
+  blocked_after : @timeline_engine.GameTime?
+}
+
+///|
+#derive(Eq, Debug)
+enum ToyAction {
+  DoWork(String, Int32)
+}
+
+///|
+#derive(Eq, Debug)
+enum ToyEvent {
+  Ping(String)
+}
+
+///|
+#derive(Eq, Debug)
+enum ToyMemory {
+  Remembered(String)
+}
+
+///|
+#derive(Eq, Debug)
+enum ToyObs {
+  Peek
+}
+
+///|
+fn clone_log(src : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i = 0; i < src.length(); i = i + 1 {
+    out.push(src[i])
+  }
+  out
+}
+
+///|
+fn make_toy_rules(
+  origin : @timeline_engine.GameTime,
+  max_date : @timeline_engine.CalendarDate,
+  events : Array[@timeline_engine.ScheduledEvent[ToyEvent]],
+  max_jumps~ : Int32? = None,
+  blocked_after~ : @timeline_engine.GameTime? = None,
+  policy~ : @timeline_engine.EnginePolicy = @timeline_engine.EnginePolicy::default(),
+) -> @timeline_engine.StoryRules[
+  ToyWorld,
+  ToyAction,
+  ToyEvent,
+  ToyMemory,
+  ToyObs,
+] {
+  {
+    story_id: "core.toy",
+    rules_version: "1.0.0",
+    origin,
+    max_date,
+    max_jumps,
+    policy,
+    initial_world: fn() { { log: [], counter: 0, blocked_after, } },
+    scheduled_events: fn(_w) { events },
+    apply_event: fn(w, ev) {
+      let l = clone_log(w.log)
+      match ev.payload {
+        Ping(tag) => l.push("ev:" + ev.id + ":" + tag)
+      }
+      { world: { ..w, log: l, counter: w.counter + 1, }, summary: ev.id, }
+    },
+    prepare_action: fn(_w, _now, act) {
+      match act {
+        DoWork(label, mins) =>
+          Ok({ duration_minutes: mins, committed_payload: DoWork(label, mins), })
+      }
+    },
+    apply_action: fn(w, rec) {
+      let l = clone_log(w.log)
+      match rec.payload {
+        DoWork(label, _) => l.push("act:" + label)
+      }
+      { world: { ..w, log: l, counter: w.counter + 10, }, summary: "done", }
+    },
+    collect_live_memories: fn(_w, rec) {
+      match rec.payload {
+        DoWork(label, _) => [Remembered(label)]
+      }
+    },
+    observe_world: fn(w, _now, _obs) {
+      Ok({
+        summary: "count=" + w.counter.to_string(),
+        fact_id: "peek:" + w.counter.to_string(),
+        memories: [],
+      })
+    },
+    can_arrive: fn(w, target) {
+      match w.blocked_after {
+        Some(limit) =>
+          if target >= limit {
+            Err("arrival_blocked")
+          } else {
+            Ok(())
+          }
+        None => Ok(())
+      }
+    },
+  }
+}
+
+///|
+test "calendar validation, leap years, cross-year and epoch roundtrip" {
+  assert_true(@timeline_engine.CalendarDate::new(2024, 2, 29) is Some(_))
+  assert_true(@timeline_engine.CalendarDate::new(2026, 2, 29) is None)
+  assert_true(@timeline_engine.CalendarDate::new(2000, 2, 29) is Some(_))
+  assert_true(@timeline_engine.CalendarDate::new(2100, 2, 29) is None)
+  assert_true(@timeline_engine.CalendarDate::new(2026, 4, 31) is None)
+  assert_true(@timeline_engine.CalendarDate::new(2026, 13, 1) is None)
+  let leap = @timeline_engine.CalendarDate::new(2024, 2, 29).unwrap()
+  assert_eq(
+    @timeline_engine.CalendarDate::from_epoch_days(leap.to_epoch_days()),
+    leap,
+  )
+  let year_end = @timeline_engine.GameTime::new(2026, 12, 31, 23, 50).unwrap()
+  let next_year = year_end.add_minutes(25L)
+  assert_eq(next_year.format(), "2027-01-01 00:15")
+  assert_eq(
+    @timeline_engine.GameTime::from_epoch_minutes(next_year.to_epoch_minutes()),
+    next_year,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::parse("2024-02-29").unwrap().format(),
+    "2024-02-29",
+  )
+  assert_true(@timeline_engine.CalendarDate::parse("2026-02-29") is None)
+}
+
+///|
+test "same-minute event ordering and configurable policy" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let t10 = @timeline_engine.GameTime::new(2020, 1, 1, 10, 10).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let events : Array[@timeline_engine.ScheduledEvent[ToyEvent]] = [
+    { id: "b_second", at: t10, payload: Ping("B"), },
+    { id: "a_first", at: t10, payload: Ping("A"), },
+  ]
+  // Default: AutoEventsFirst (sorted by stable id), then action
+  let eng1 = @timeline_engine.TimelineEngine::start(
+    make_toy_rules(origin, max_d, events),
+  )
+  assert_true(eng1.act(DoWork("work", 10)) is Ok(_))
+  assert_eq(eng1.view().world.log, ["ev:a_first:A", "ev:b_second:B", "act:work"])
+  // Alternate policy: ActionsFirst on the same minute
+  let alt_policy : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    same_minute_order: ActionsFirst,
+  }
+  let eng2 = @timeline_engine.TimelineEngine::start(
+    make_toy_rules(origin, max_d, events, policy=alt_policy),
+  )
+  assert_true(eng2.act(DoWork("work", 10)) is Ok(_))
+  assert_eq(eng2.view().world.log, ["act:work", "ev:a_first:A", "ev:b_second:B"])
+}
+
+///|
+test "sub-minute carry seconds and read-only view/observe do not advance clock" {
+  let origin = @timeline_engine.GameTime::new(2020, 5, 1, 16, 50).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let ev1 = @timeline_engine.GameTime::new(2020, 5, 1, 17, 0).unwrap()
+  let ev2 = @timeline_engine.GameTime::new(2020, 5, 1, 17, 8).unwrap()
+  let events : Array[@timeline_engine.ScheduledEvent[ToyEvent]] = [
+    { id: "msg_1", at: ev1, payload: Ping("m1"), },
+    { id: "msg_2", at: ev2, payload: Ping("m2"), },
+  ]
+  // Single 22-minute call
+  let e_whole = @timeline_engine.TimelineEngine::start(
+    make_toy_rules(origin, max_d, events),
+  )
+  assert_true(e_whole.advance_minutes(22) is Ok(_))
+  assert_eq(e_whole.view().current_time.format(), "2020-05-01 17:12")
+  assert_eq(e_whole.view().world.log, ["ev:msg_1:m1", "ev:msg_2:m2"])
+  // Segmented seconds adding up to 22m 35s (600s + 450s + 305s = 1355s = 22m35s)
+  let e_seg = @timeline_engine.TimelineEngine::start(
+    make_toy_rules(origin, max_d, events),
+  )
+  assert_true(e_seg.advance_seconds(600) is Ok(_)) // 17:00
+  assert_eq(e_seg.view().world.log, ["ev:msg_1:m1"])
+  assert_true(e_seg.advance_seconds(450) is Ok(_)) // +7m30s -> 17:07, carry 30s
+  assert_eq(e_seg.view().current_time.format(), "2020-05-01 17:07")
+  assert_eq(e_seg.view().carry_seconds, 30)
+  assert_eq(e_seg.view().world.log, ["ev:msg_1:m1"])
+  assert_true(e_seg.advance_seconds(305) is Ok(_)) // +5m5s + 30s = +5m35s -> 17:12, carry 35s
+  assert_eq(e_seg.view().current_time.format(), "2020-05-01 17:12")
+  assert_eq(e_seg.view().carry_seconds, 35)
+  assert_eq(e_seg.view().world.log, ["ev:msg_1:m1", "ev:msg_2:m2"])
+  // Reading / observing does not advance time or carry_seconds
+  let _ = e_seg.view()
+  assert_true(e_seg.observe(Peek) is Ok(_))
+  assert_eq(e_seg.view().current_time.format(), "2020-05-01 17:12")
+  assert_eq(e_seg.view().carry_seconds, 35)
+}
+
+///|
+test "transactional jump failure preserves state and save snapshot verbatim" {
+  let origin = @timeline_engine.GameTime::new(2020, 6, 10, 14, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 12, 31).unwrap()
+  let dead_at = @timeline_engine.GameTime::new(2023, 1, 1, 0, 0).unwrap()
+  let rules = make_toy_rules(
+    origin,
+    max_d,
+    [],
+    max_jumps=Some(1),
+    blocked_after=Some(dead_at),
+  )
+  let eng = @timeline_engine.TimelineEngine::start(rules)
+  assert_true(eng.advance_minutes(30) is Ok(_)) // 2020-06-10 14:30
+  let snap_before = eng.save()
+  // Invalid date
+  assert_true(eng.jump_to_ymd(2021, 2, 29) is Err(InvalidDate(_)))
+  assert_eq(eng.save(), snap_before)
+  // Before origin
+  assert_true(eng.jump_to_ymd(2020, 6, 9) is Err(BeforeOrigin))
+  assert_eq(eng.save(), snap_before)
+  // After max date
+  assert_true(eng.jump_to_ymd(2026, 1, 1) is Err(AfterMaxDate))
+  assert_eq(eng.save(), snap_before)
+  // Arrival blocked (e.g. deceased)
+  assert_true(eng.jump_to_ymd(2024, 5, 1) is Err(ArrivalBlocked(_)))
+  assert_eq(eng.save(), snap_before)
+  // Same day NoOp does not consume jump
+  assert_true(eng.jump_to_ymd(2020, 6, 10) is Ok(rep) && !rep.jump_consumed)
+  assert_eq(eng.save(), snap_before)
+  // Consume the single allowed jump
+  assert_true(eng.jump_to_ymd(2021, 6, 10) is Ok(rep) && rep.jump_consumed)
+  assert_eq(eng.view().jumps_used, 1)
+  let snap_after_one = eng.save()
+  // Exhausted jumps
+  assert_true(eng.jump_to_ymd(2020, 6, 11) is Err(NoJumpsRemaining))
+  assert_eq(eng.save(), snap_after_one)
+}
+
+///|
+test "save/load isolation, version validation, and corrupted save rejection" {
+  let origin = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  let rules = make_toy_rules(origin, max_d, [])
+  let eng = @timeline_engine.TimelineEngine::start(rules)
+  assert_true(eng.act(DoWork("alpha", 15)) is Ok(_))
+  let save_a = eng.save()
+  // Continue mutating original session; save_a must stay unaffected
+  assert_true(eng.act(DoWork("beta", 15)) is Ok(_))
+  assert_eq(save_a.active_actions.length(), 1)
+  // Load save_a into a fresh session and mutate it; save_a must remain untouched
+  let loaded = @timeline_engine.TimelineEngine::load(rules, save_a).unwrap()
+  assert_eq(loaded.view().world.log, ["act:alpha"])
+  assert_true(loaded.act(DoWork("gamma", 10)) is Ok(_))
+  assert_eq(save_a.active_actions.length(), 1)
+  // Reject mismatched format_version, story_id, rules_version, and corrupted timestamps
+  let bad_fmt = { ..save_a, format_version: 999, }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, bad_fmt)
+    is Err(SaveVersionMismatch(_)),
+  )
+  let bad_story = { ..save_a, story_id: "other.story", }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, bad_story)
+    is Err(SaveStoryMismatch(_)),
+  )
+  let bad_rules = { ..save_a, rules_version: "9.9.9", }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, bad_rules)
+    is Err(SaveVersionMismatch(_)),
+  )
+  let bad_carry = { ..save_a, carry_seconds: 75, }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, bad_carry)
+    is Err(CorruptedSave(_)),
+  )
+}
