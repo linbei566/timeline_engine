@@ -1,0 +1,37 @@
+// Generated file, DON'T EDIT IT
+package "username/timeline_engine/web_bridge"
+
+// Values
+pub fn smoke_jump_date(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> String
+
+pub fn tc_advance_minutes(Int32) -> String
+
+pub fn tc_advance_seconds(Int32) -> String
+
+pub fn tc_ask_favorite() -> String
+
+pub fn tc_jump_date(String) -> String
+
+pub fn tc_make_bet() -> String
+
+pub fn tc_open_capsule() -> String
+
+pub fn tc_read_chat() -> String
+
+pub fn tc_reset(Int32) -> String
+
+pub fn tc_seal_capsule() -> String
+
+pub fn tc_sleep_days(Int32) -> String
+
+pub fn tc_view() -> String
+
+pub fn tc_write_answer(String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

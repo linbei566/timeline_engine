@@ -1,0 +1,469 @@
+///|
+/// JS ESM bridge exposing the MoonBit TimelineEngine + Time Capsule story to the browser.
+/// Zero causality logic is duplicated in JavaScript; all transitions execute inside MoonBit.
+
+///|
+let session_ref : Ref[
+  @engine.TimelineEngine[
+    @tc.CapsuleWorld,
+    @tc.CapsuleAction,
+    @tc.CapsuleEvent,
+    @tc.CapsuleMemory,
+    @tc.CapsuleObservation,
+  ],
+] = Ref(@tc.start_capsule_session())
+
+///|
+fn json_escape(s : String) -> String {
+  let buf = StringBuilder()
+  buf.write_char('"')
+  for i = 0; i < s.length(); i = i + 1 {
+    let ch = s[i]
+    match ch {
+      '"' => buf.write_string("\\\"")
+      '\\' => buf.write_string("\\\\")
+      '\n' => buf.write_string("\\n")
+      '\r' => buf.write_string("\\r")
+      '\t' => buf.write_string("\\t")
+      _ => buf.write_char(ch.unsafe_to_char())
+    }
+  }
+  buf.write_char('"')
+  buf.to_string()
+}
+
+///|
+fn json_array(items : Array[String]) -> String {
+  let buf = StringBuilder()
+  buf.write_char('[')
+  for i = 0; i < items.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_char(',')
+    }
+    buf.write_string(items[i])
+  }
+  buf.write_char(']')
+  buf.to_string()
+}
+
+///|
+fn status_code(s : @tc.CapsuleStatus) -> String {
+  match s {
+    Locked => "locked"
+    Draft => "draft"
+    Sealed => "sealed"
+    Public => "public"
+  }
+}
+
+///|
+fn debt_code(d : @tc.ColaDebt) -> String {
+  match d {
+    NoDebt => "none"
+    DeskMateOwesPlayer => "desk_mate_owes"
+    PlayerOwesDeskMate => "player_owes"
+  }
+}
+
+///|
+fn debt_label(d : @tc.ColaDebt) -> String {
+  match d {
+    NoDebt => "无债务"
+    DeskMateOwesPlayer => "同桌欠你一瓶可乐"
+    PlayerOwesDeskMate => "你欠同桌一瓶可乐"
+  }
+}
+
+///|
+fn action_label(a : @tc.CapsuleAction) -> String {
+  match a {
+    SleepDays(n) => "睡 " + n.to_string() + " 天"
+    AskDeskMateFavorite => "问同桌最爱吃什么"
+    WriteAnswer(ans) => "写下答案「" + ans + "」"
+    SealCapsule => "封存时间胶囊"
+    MakeColaBet => "和同桌打赌一瓶可乐"
+  }
+}
+
+///|
+fn memory_json(m : @tc.CapsuleMemory) -> String {
+  match m {
+    KnowsFavorite(food) =>
+      "{\"kind\":\"knows_favorite\",\"label\":" +
+      json_escape("记得同桌最爱吃「" + food + "」") +
+      ",\"value\":" +
+      json_escape(food) +
+      "}"
+    SawPublicOutcome(ans, debt) =>
+      "{\"kind\":\"saw_outcome\",\"label\":" +
+      json_escape(
+        "亲眼见过 2026 公开结果：答案「" +
+        ans +
+        "」→ " +
+        debt_label(debt),
+      ) +
+      ",\"answer\":" +
+      json_escape(ans) +
+      ",\"debt\":" +
+      json_escape(debt_code(debt)) +
+      "}"
+  }
+}
+
+///|
+fn action_record_json(rec : @engine.ActionRecord[@tc.CapsuleAction]) -> String {
+  "{\"seq\":" +
+  rec.seq.to_string() +
+  ",\"started_at\":" +
+  json_escape(rec.started_at.format()) +
+  ",\"completed_at\":" +
+  json_escape(rec.completed_at.format()) +
+  ",\"label\":" +
+  json_escape(action_label(rec.payload)) +
+  "}"
+}
+
+///|
+fn direction_code(d : @engine.JumpDirection) -> String {
+  match d {
+    NoChange => "none"
+    Forward => "forward"
+    Backward => "backward"
+  }
+}
+
+///|
+fn step_report_json(
+  rep : @engine.StepReport[@tc.CapsuleAction, @tc.CapsuleMemory],
+) -> String {
+  let trig : Array[String] = []
+  for i = 0; i < rep.triggered_events.length(); i = i + 1 {
+    let e = rep.triggered_events[i]
+    trig.push(
+      "{\"id\":" +
+      json_escape(e.id) +
+      ",\"at\":" +
+      json_escape(e.at.format()) +
+      ",\"summary\":" +
+      json_escape(e.summary) +
+      "}",
+    )
+  }
+  let inv : Array[String] = []
+  for i = 0; i < rep.invalidated_event_ids.length(); i = i + 1 {
+    inv.push(json_escape(rep.invalidated_event_ids[i]))
+  }
+  let pruned : Array[String] = []
+  for i = 0; i < rep.pruned_actions.length(); i = i + 1 {
+    pruned.push(action_record_json(rep.pruned_actions[i]))
+  }
+  let mems : Array[String] = []
+  for i = 0; i < rep.added_memories.length(); i = i + 1 {
+    mems.push(memory_json(rep.added_memories[i]))
+  }
+  let act_sum = match rep.action_summary {
+    None => "null"
+    Some(s) => json_escape(s)
+  }
+  "{\"direction\":" +
+  json_escape(direction_code(rep.direction)) +
+  ",\"from_time\":" +
+  json_escape(rep.from_time.format()) +
+  ",\"to_time\":" +
+  json_escape(rep.to_time.format()) +
+  ",\"triggered_events\":" +
+  json_array(trig) +
+  ",\"invalidated_event_ids\":" +
+  json_array(inv) +
+  ",\"pruned_actions\":" +
+  json_array(pruned) +
+  ",\"added_memories\":" +
+  json_array(mems) +
+  ",\"action_summary\":" +
+  act_sum +
+  ",\"jump_consumed\":" +
+  (if rep.jump_consumed { "true" } else { "false" }) +
+  "}"
+}
+
+///|
+fn error_message(err : @engine.EngineError) -> String {
+  match err {
+    InvalidDate(s) => "非法日期：" + s
+    NegativeDuration => "时间消耗不能为负数"
+    SameDayRejected => "无法跳转到同一天"
+    BeforeOrigin => "无法将系统日期设置为起点之前的时刻"
+    AfterMaxDate =>
+      "无法将系统日期设置为超出可抵达上限的日期"
+    NoJumpsRemaining => "剩余穿越次数已耗尽，无法继续修改日期"
+    ArrivalBlocked(r) => "无法抵达目标日期：" + r
+    ActionRejected(r) => r
+    SaveVersionMismatch(r) => "存档版本不兼容：" + r
+    SaveStoryMismatch(r) => "存档故事标识不匹配：" + r
+    CorruptedSave(r) => "存档数据损坏：" + r
+  }
+}
+
+///|
+fn encode_view_json(
+  eng : @engine.TimelineEngine[
+    @tc.CapsuleWorld,
+    @tc.CapsuleAction,
+    @tc.CapsuleEvent,
+    @tc.CapsuleMemory,
+    @tc.CapsuleObservation,
+  ],
+) -> String {
+  let v = eng.view()
+  let chats : Array[String] = []
+  for i = 0; i < v.world.chat_log.length(); i = i + 1 {
+    let m = v.world.chat_log[i]
+    chats.push(
+      "{\"at\":" +
+      json_escape(m.at.format()) +
+      ",\"sender\":" +
+      json_escape(m.sender) +
+      ",\"text\":" +
+      json_escape(m.text) +
+      "}",
+    )
+  }
+  let acts : Array[String] = []
+  for i = 0; i < v.active_actions.length(); i = i + 1 {
+    acts.push(action_record_json(v.active_actions[i]))
+  }
+  let fired : Array[String] = []
+  for i = 0; i < v.fired_event_ids.length(); i = i + 1 {
+    fired.push(json_escape(v.fired_event_ids[i]))
+  }
+  let mems : Array[String] = []
+  for i = 0; i < v.memories.length(); i = i + 1 {
+    mems.push(memory_json(v.memories[i]))
+  }
+  let answer_json = match v.world.answer {
+    None => "null"
+    Some(a) => json_escape(a)
+  }
+  let max_jumps_json = match v.max_jumps {
+    None => "null"
+    Some(n) => n.to_string()
+  }
+  let last_rep_json = match eng.last_step_report() {
+    None => "null"
+    Some(r) => step_report_json(r)
+  }
+  "{\"story_id\":" +
+  json_escape(v.story_id) +
+  ",\"rules_version\":" +
+  json_escape(v.rules_version) +
+  ",\"origin\":" +
+  json_escape(v.origin.format()) +
+  ",\"current_time\":" +
+  json_escape(v.current_time.format()) +
+  ",\"current_date\":" +
+  json_escape(v.current_time.date().format()) +
+  ",\"carry_seconds\":" +
+  v.carry_seconds.to_string() +
+  ",\"jumps_used\":" +
+  v.jumps_used.to_string() +
+  ",\"max_jumps\":" +
+  max_jumps_json +
+  ",\"world\":{\"activity_open\":" +
+  (if v.world.activity_open { "true" } else { "false" }) +
+  ",\"capsule_status\":" +
+  json_escape(status_code(v.world.capsule_status)) +
+  ",\"answer\":" +
+  answer_json +
+  ",\"bet_placed\":" +
+  (if v.world.bet_placed { "true" } else { "false" }) +
+  ",\"debt\":" +
+  json_escape(debt_code(v.world.debt)) +
+  ",\"debt_label\":" +
+  json_escape(debt_label(v.world.debt)) +
+  ",\"chat_log\":" +
+  json_array(chats) +
+  "},\"active_actions\":" +
+  json_array(acts) +
+  ",\"fired_event_ids\":" +
+  json_array(fired) +
+  ",\"memories\":" +
+  json_array(mems) +
+  ",\"last_report\":" +
+  last_rep_json +
+  "}"
+}
+
+///|
+fn wrap_step_result(
+  res : Result[
+    @engine.StepReport[@tc.CapsuleAction, @tc.CapsuleMemory],
+    @engine.EngineError,
+  ],
+) -> String {
+  match res {
+    Ok(rep) =>
+      "{\"ok\":true,\"report\":" +
+      step_report_json(rep) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+    Err(e) =>
+      "{\"ok\":false,\"error\":" +
+      json_escape(error_message(e)) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+  }
+}
+
+///|
+/// Minimal smoke test export kept for sanity verification.
+#export_name("smoke_jump_date")
+pub fn smoke_jump_date(
+  cur_y : Int32,
+  cur_m : Int32,
+  cur_d : Int32,
+  cur_h : Int32,
+  cur_min : Int32,
+  target_y : Int32,
+  target_m : Int32,
+  target_d : Int32,
+) -> String {
+  match @engine.GameTime::new(cur_y, cur_m, cur_d, cur_h, cur_min) {
+    None => "ERR:invalid_current_time"
+    Some(now) =>
+      match @engine.CalendarDate::new(target_y, target_m, target_d) {
+        None => "ERR:invalid_target_date"
+        Some(target) => "OK:" + now.with_date(target).format()
+      }
+  }
+}
+
+///|
+/// Reset session. Pass `max_jumps <= 0` for unlimited jumps, or positive int to test quota exhaustion.
+#export_name("tc_reset")
+pub fn tc_reset(max_jumps : Int32) -> String {
+  let limit : Int32? = if max_jumps > 0 { Some(max_jumps) } else { None }
+  let cfg : @tc.CapsuleConfig = {
+    ..@tc.CapsuleConfig::default(),
+    max_jumps: limit,
+  }
+  session_ref.val = @tc.start_capsule_session(config=cfg)
+  "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
+}
+
+///|
+/// Read-only view snapshot. Never advances time.
+#export_name("tc_view")
+pub fn tc_view() -> String {
+  "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
+}
+
+///|
+#export_name("tc_sleep_days")
+pub fn tc_sleep_days(days : Int32) -> String {
+  wrap_step_result(session_ref.val.act(SleepDays(days)))
+}
+
+///|
+#export_name("tc_advance_minutes")
+pub fn tc_advance_minutes(minutes : Int32) -> String {
+  wrap_step_result(session_ref.val.advance_minutes(minutes))
+}
+
+///|
+#export_name("tc_advance_seconds")
+pub fn tc_advance_seconds(seconds : Int32) -> String {
+  wrap_step_result(session_ref.val.advance_seconds(seconds))
+}
+
+///|
+#export_name("tc_ask_favorite")
+pub fn tc_ask_favorite() -> String {
+  wrap_step_result(session_ref.val.act(AskDeskMateFavorite))
+}
+
+///|
+#export_name("tc_write_answer")
+pub fn tc_write_answer(answer : String) -> String {
+  wrap_step_result(session_ref.val.act(WriteAnswer(answer)))
+}
+
+///|
+#export_name("tc_seal_capsule")
+pub fn tc_seal_capsule() -> String {
+  wrap_step_result(session_ref.val.act(SealCapsule))
+}
+
+///|
+#export_name("tc_make_bet")
+pub fn tc_make_bet() -> String {
+  wrap_step_result(session_ref.val.act(MakeColaBet))
+}
+
+///|
+#export_name("tc_jump_date")
+pub fn tc_jump_date(ymd : String) -> String {
+  match @engine.CalendarDate::parse(ymd) {
+    None =>
+      "{\"ok\":false,\"error\":" +
+      json_escape("非法日期格式（需要 YYYY-MM-DD）：" + ymd) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+    Some(target) => wrap_step_result(session_ref.val.jump_to_date(target))
+  }
+}
+
+///|
+#export_name("tc_open_capsule")
+pub fn tc_open_capsule() -> String {
+  match session_ref.val.observe(OpenCapsule) {
+    Ok(obs) => {
+      let mems : Array[String] = []
+      for i = 0; i < obs.added_memories.length(); i = i + 1 {
+        mems.push(memory_json(obs.added_memories[i]))
+      }
+      "{\"ok\":true,\"observation\":{\"at\":" +
+      json_escape(obs.at.format()) +
+      ",\"fact_id\":" +
+      json_escape(obs.fact_id) +
+      ",\"summary\":" +
+      json_escape(obs.summary) +
+      ",\"added_memories\":" +
+      json_array(mems) +
+      "},\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+    }
+    Err(e) =>
+      "{\"ok\":false,\"error\":" +
+      json_escape(error_message(e)) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+  }
+}
+
+///|
+#export_name("tc_read_chat")
+pub fn tc_read_chat() -> String {
+  match session_ref.val.observe(ReadChatLog) {
+    Ok(obs) =>
+      "{\"ok\":true,\"observation\":{\"at\":" +
+      json_escape(obs.at.format()) +
+      ",\"fact_id\":" +
+      json_escape(obs.fact_id) +
+      ",\"summary\":" +
+      json_escape(obs.summary) +
+      "},\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+    Err(e) =>
+      "{\"ok\":false,\"error\":" +
+      json_escape(error_message(e)) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+  }
+}

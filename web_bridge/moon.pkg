@@ -1,0 +1,10 @@
+import {
+  "username/timeline_engine" @engine,
+  "username/timeline_engine/examples/time_capsule" @tc,
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: { "js": { "format": "esm" } },
+)

@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoonBit 时间线引擎 · 时间胶囊验证台（第一轮）</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部时间栏 -->
+    <header class="topbar">
+      <div class="clock-block">
+        <span class="clock-label">当前游戏时间</span>
+        <div id="game-clock" class="clock-value">加载中...</div>
+      </div>
+
+      <div class="date-controls">
+        <label class="date-field" for="date-input">
+          <span>修改系统日期</span>
+          <input id="date-input" type="date" value="2012-07-27" min="2012-07-27" max="2079-12-31" />
+        </label>
+        <button id="btn-jump" class="btn btn-primary" type="button">确定</button>
+        <div class="quick-dates" aria-label="快捷日期">
+          <button class="btn btn-chip" type="button" data-quick-date="2012-07-27">2012-07-27</button>
+          <button class="btn btn-chip" type="button" data-quick-date="2012-07-28">2012-07-28</button>
+          <button class="btn btn-chip" type="button" data-quick-date="2026-07-28">2026-07-28</button>
+        </div>
+      </div>
+
+      <div class="time-actions">
+        <button id="btn-sleep-day" class="btn" type="button">睡一天</button>
+        <button id="btn-pass-10m" class="btn" type="button">度过 10 分钟</button>
+      </div>
+    </header>
+
+    <!-- 反馈横幅（系统提示 / 校验错误） -->
+    <div id="feedback-bar" class="feedback-bar" role="status" aria-live="polite">
+      引擎初始化中...
+    </div>
+
+    <!-- 主体双栏：同桌聊天 + 时间胶囊 -->
+    <main class="workspace">
+      <section class="panel" aria-labelledby="chat-heading">
+        <div class="panel-header">
+          <h2 id="chat-heading">同桌聊天</h2>
+          <span id="chat-count" class="badge">0 条消息</span>
+        </div>
+        <div id="chat-log" class="chat-log"></div>
+        <div class="panel-actions">
+          <button id="btn-ask" class="btn" type="button">问最爱吃什么（10分钟）</button>
+          <button id="btn-bet" class="btn" type="button">打赌一瓶可乐（10分钟）</button>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="capsule-heading">
+        <div class="panel-header">
+          <h2 id="capsule-heading">时间胶囊</h2>
+          <span id="capsule-status-badge" class="badge badge-locked">未开放</span>
+        </div>
+
+        <div class="capsule-body">
+          <div class="capsule-meta">
+            <div class="meta-row">
+              <span class="meta-key">活动状态</span>
+              <span id="meta-activity" class="meta-val">次日 14:00 开放</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-key">当前内容</span>
+              <span id="meta-answer" class="meta-val">（空白）</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-key">可乐赌约</span>
+              <span id="meta-bet" class="meta-val">未立约</span>
+            </div>
+          </div>
+
+          <div class="answer-editor">
+            <label for="answer-input">写下你猜的答案</label>
+            <div class="answer-input-row">
+              <input id="answer-input" type="text" placeholder="例如：苹果、梨..." maxlength="24" />
+              <button id="btn-write" class="btn" type="button">写下答案（10分钟）</button>
+            </div>
+          </div>
+
+          <div class="panel-actions">
+            <button id="btn-seal" class="btn" type="button">封存（10分钟）</button>
+            <button id="btn-open" class="btn btn-accent" type="button">打开胶囊</button>
+          </div>
+
+          <div id="public-result-card" class="result-card hidden">
+            <div class="result-title">2026 年胶囊开启结果</div>
+            <div id="public-result-text" class="result-text"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 主角记忆层（第二层寿命：回溯不清空） -->
+    <section class="memory-strip" aria-labelledby="memory-heading">
+      <div class="memory-header">
+        <h3 id="memory-heading">主角记忆</h3>
+        <span class="memory-sub">随本次人生保留，不会随日期回溯消失</span>
+      </div>
+      <ul id="memory-list" class="memory-list"></ul>
+    </section>
+
+    <!-- 底部栏 -->
+    <footer class="bottombar">
+      <div class="bottom-left">
+        <button id="btn-reset" class="btn btn-ghost" type="button">重新开始</button>
+        <span class="round-note">第一轮核心因果验证版 · 全量逻辑由 MoonBit 编译 JS 驱动</span>
+      </div>
+      <div class="bottom-right">
+        <button id="btn-toggle-dev" class="btn btn-dev" type="button" aria-expanded="false">
+          展开开发者视图
+        </button>
+      </div>
+    </footer>
+
+    <!-- 开发者视图（默认折叠，不污染正式玩家界面） -->
+    <section id="dev-panel" class="dev-panel hidden" aria-label="开发者视图">
+      <div class="dev-header">
+        <div>
+          <h3>开发者视图（MoonBit 引擎内部状态）</h3>
+          <span id="dev-engine-meta" class="dev-meta"></span>
+        </div>
+        <div class="dev-controls">
+          <label class="quota-box">
+            测试穿越额度（0=无限）
+            <input id="dev-max-jumps" type="number" min="0" max="99" value="0" />
+          </label>
+          <button id="btn-apply-quota" class="btn btn-dev-small" type="button">按此额度重启</button>
+        </div>
+      </div>
+
+      <div class="dev-grid">
+        <div class="dev-card">
+          <h4>时钟与穿越计次</h4>
+          <dl id="dev-clock-stats" class="kv-list"></dl>
+        </div>
+
+        <div class="dev-card">
+          <h4>最近一次操作变更（触发 / 失效 / 截断）</h4>
+          <div id="dev-last-step" class="dev-mono"></div>
+        </div>
+
+        <div class="dev-card">
+          <h4>当前有效行动记录（重算依据）</h4>
+          <ol id="dev-actions-list" class="dev-list"></ol>
+        </div>
+
+        <div class="dev-card">
+          <h4>已触发事件 ID 与记忆层</h4>
+          <div id="dev-events-memories" class="dev-mono"></div>
+        </div>
+      </div>
+
+      <div class="dev-card dev-diff-card">
+        <h4>两次未来因果对照（每次打开 2026 公开胶囊自动快照）</h4>
+        <div id="dev-future-diff" class="dev-diff-body">
+          尚未在 2026 年打开过时间胶囊。打开两次不同时间线的未来结果后，这里会自动标出改变结果的关键前提。
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
