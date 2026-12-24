@@ -1,8 +1,17 @@
-// End-to-end verification script for the compiled MoonBit JS ESM bridge and static server safety.
+// End-to-end verification script for the compiled MoonBit JS ESM bridge,
+// static server safety, and host Layer 3 guide/migration store.
 // Run after `node scripts/build-web.mjs` (both --debug and --release profiles).
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { resolveSafeWebFile } from './serve-web.mjs';
+import {
+  STORAGE_KEYS,
+  LEGACY_KEYS,
+  createGuideController,
+  loadMergedGuide,
+  migrateLegacyStorage,
+  clearDemoStorage,
+} from '../web/guide_store.js';
 
 const b = await import(
   'data:text/javascript;base64,' +
@@ -24,8 +33,33 @@ function probe(name, fn) {
     console.log('PASS', name);
   } catch (e) {
     failures++;
-    console.log('FAIL', name, e.message.slice(0, 220));
+    console.log('FAIL', name, e.message.slice(0, 260));
   }
+}
+
+function makeMockStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    get length() {
+      return map.size;
+    },
+    key(i) {
+      return Array.from(map.keys())[i] ?? null;
+    },
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(String(k), String(v));
+    },
+    removeItem(k) {
+      map.delete(k);
+    },
+    clear() {
+      map.clear();
+    },
+    _map: map,
+  };
 }
 
 function beforeCutoff(isSealed) {
@@ -128,10 +162,35 @@ probe('9. unpaired UTF-16 surrogate is rejected and never breaks tc_export_save'
   assert.doesNotThrow(() => JSON.parse(exp.save_json));
 });
 
-probe('10. out-of-range or non-finite quota to tc_reset is rejected cleanly', () => {
-  for (const bad of [-1, 2147483648, Number.POSITIVE_INFINITY, Number.NaN]) {
+probe('10. fractional, non-number, out-of-range, and non-finite JS args are rejected across all bridge entrypoints', () => {
+  const badQuotas = [
+    -1,
+    2147483648,
+    4294967296,
+    1.5,
+    1e-10,
+    null,
+    undefined,
+    '3',
+    true,
+    Number.POSITIVE_INFINITY,
+    Number.NaN,
+  ];
+  for (const bad of badQuotas) {
     const r = JSON.parse(b.tc_reset(bad));
-    assert.equal(r.ok, false);
+    assert.equal(r.ok, false, `tc_reset should reject ${String(bad)}`);
+  }
+  ok(b.tc_reset(0));
+  for (const bad of [1.5, null, undefined, '1', true, Number.POSITIVE_INFINITY, Number.NaN]) {
+    assert.equal(JSON.parse(b.tc_sleep_days(bad)).ok, false);
+    assert.equal(JSON.parse(b.tc_advance_minutes(bad)).ok, false);
+    assert.equal(JSON.parse(b.tc_advance_seconds(bad)).ok, false);
+  }
+  for (const badStr of [null, undefined, 123, {}]) {
+    assert.equal(JSON.parse(b.tc_write_answer(badStr)).ok, false);
+    assert.equal(JSON.parse(b.tc_jump_date(badStr)).ok, false);
+    assert.equal(JSON.parse(b.tc_import_save(badStr)).ok, false);
+    assert.equal(JSON.parse(b.tc_migrate_slot_save(badStr)).ok, false);
   }
 });
 
@@ -141,6 +200,156 @@ probe('11. static server blocks sibling directory traversal while serving web as
   assert.equal(resolveSafeWebFile('/%2e%2e/moon.mod'), null);
   assert.ok(resolveSafeWebFile('/'));
   assert.ok(resolveSafeWebFile('/app.js'));
+  assert.ok(resolveSafeWebFile('/guide_store.js'));
+});
+
+probe('12. zero-quota sentinel cannot bypass host=1 via two-step import', () => {
+  ok(b.tc_reset(0));
+  const unlimitedRaw = JSON.parse(b.tc_export_save()).save_json;
+  ok(b.tc_reset(1));
+  const zeroSave = JSON.parse(unlimitedRaw);
+  zeroSave.max_jumps = 0;
+  const r1 = JSON.parse(b.tc_import_save(JSON.stringify(zeroSave)));
+  assert.equal(r1.ok, true);
+  assert.equal(r1.state.max_jumps, 0);
+  // Second import of unlimited save must NEVER loosen 0-quota (nor exceed host=1)
+  const r2 = JSON.parse(b.tc_import_save(unlimitedRaw));
+  assert.equal(r2.ok, true);
+  assert.equal(r2.state.max_jumps, 0);
+  assert.equal(JSON.parse(b.tc_jump_date('2012-07-28')).ok, false);
+});
+
+probe('13. lone UTF-16 surrogate injected inside memories is rejected without poisoning export', () => {
+  ok(b.tc_reset(0));
+  const s = snapshot();
+  s.memories = [{ kind: 'knows_favorite', food: '\uDC00' }];
+  // Inject literal U+DC00 code unit bypassing JSON \u escape
+  const raw = JSON.stringify(s).replace('\\udc00', String.fromCharCode(0xdc00));
+  const imp = JSON.parse(b.tc_import_save(raw));
+  assert.equal(imp.ok, false);
+  const exp = JSON.parse(b.tc_export_save());
+  assert.equal(exp.ok, true);
+  assert.doesNotThrow(() => JSON.parse(exp.save_json));
+});
+
+probe('14. v1 -> v2 storage migration upgrades valid 0.1.0 slots & guide and spares incompatible backups', () => {
+  ok(b.tc_reset(0));
+  ok(b.tc_sleep_days(1));
+  ok(b.tc_write_answer('苹果'));
+  const v02Raw = JSON.parse(b.tc_export_save()).save_json;
+  const v01Valid = v02Raw.replace('"rules_version":"0.2.0"', '"rules_version":"0.1.0"');
+  // Direct import of 0.1.0 is strictly rejected with rules_version mismatch
+  assert.equal(JSON.parse(b.tc_import_save(v01Valid)).ok, false);
+
+  const v01Incompatible = v01Valid
+    .replace('"days":1', '"days":36501')
+    .replace('2012-07-28 14:00', '2112-07-04 14:00');
+  const legacyGuide = {
+    nodes: {
+      root: { id: 'root', kind: 'root', label: '2012-07-27 起点', children: ['c1'] },
+      c1: { id: 'c1', kind: 'action', label: '问同桌最爱吃什么', children: [] },
+    },
+  };
+  const storage = makeMockStorage({
+    [LEGACY_KEYS.saveA]: JSON.stringify({ savedTime: '2012-07-28 14:10', saveJson: v01Valid }),
+    [LEGACY_KEYS.saveB]: JSON.stringify({ savedTime: '2112-07-04 14:10', saveJson: v01Incompatible }),
+    [LEGACY_KEYS.guide]: JSON.stringify(legacyGuide),
+  });
+
+  const rep = migrateLegacyStorage({
+    storage,
+    migrateSlotSave: (raw) => JSON.parse(b.tc_migrate_slot_save(raw)),
+  });
+  assert.deepEqual(rep.migrated, ['A 档', '玩家攻略']);
+  assert.equal(rep.warnings.length, 1);
+  assert.deepEqual(rep.unmigratedKeys, [LEGACY_KEYS.saveB]);
+  // Migrated A slot loads cleanly in v0.2.0 engine; legacy A backup kept; legacy guide removed after success
+  const slotA = JSON.parse(storage.getItem(STORAGE_KEYS.saveA));
+  assert.equal(JSON.parse(b.tc_import_save(slotA.saveJson)).ok, true);
+  assert.notEqual(storage.getItem(LEGACY_KEYS.saveA), null);
+  assert.equal(storage.getItem(LEGACY_KEYS.guide), null);
+  const migratedGuide = loadMergedGuide(storage);
+  assert.equal(migratedGuide.nodes.root.children.length, 1);
+
+  // Clear demo storage spares the unmigrated legacy B backup
+  const cleared = clearDemoStorage({ storage, unmigratedKeys: rep.unmigratedKeys });
+  assert.equal(cleared.sparedLegacyCount, 1);
+  assert.notEqual(storage.getItem(LEGACY_KEYS.saveB), null);
+  assert.equal(storage.getItem(STORAGE_KEYS.saveA), null);
+});
+
+probe('15. guide stores 66+ deep experienced paths without silent depth-64 truncation', () => {
+  const storage = makeMockStorage();
+  const ctrl = createGuideController({ storage, locks: null, tabId: 'deep_tab' });
+  const actions = [];
+  for (let i = 1; i <= 66; i++) {
+    actions.push({ key: 'ask_favorite', label: '问同桌最爱吃什么' });
+  }
+  const res = ctrl.recordPath(actions);
+  assert.equal(res.ok, true);
+  assert.equal(res.truncated, false);
+  const reloaded = loadMergedGuide(storage);
+  // root + 66 chained nodes = 67 nodes total, depth 66
+  assert.equal(Object.keys(reloaded.nodes).length, 67);
+  let cur = 'root';
+  let depth = 0;
+  while (reloaded.nodes[cur].children.length > 0) {
+    cur = reloaded.nodes[cur].children[0];
+    depth++;
+  }
+  assert.equal(depth, 66);
+});
+
+probe('16. two concurrent/interleaved tabs preserve both guide branches and handle external clear', () => {
+  const storage = makeMockStorage();
+  const tabA = createGuideController({ storage, locks: null, tabId: 'tab_a' });
+  const tabB = createGuideController({ storage, locks: null, tabId: 'tab_b' });
+
+  // Both tabs start from empty snapshot and independently record disjoint branches
+  assert.equal(
+    tabA.recordPath([{ key: 'write_answer:"苹果"', label: '写下答案「苹果」' }]).ok,
+    true,
+  );
+  assert.equal(
+    tabB.recordPath([{ key: 'write_answer:"梨"', label: '写下答案「梨」' }]).ok,
+    true,
+  );
+
+  // Even if primary key were overwritten by a race, merged load preserves BOTH branches
+  const merged = loadMergedGuide(storage);
+  const rootChildrenLabels = merged.nodes.root.children.map((id) => merged.nodes[id].label).sort();
+  assert.deepEqual(rootChildrenLabels, ['写下答案「梨」', '写下答案「苹果」']);
+
+  // External localStorage.clear() (storage event key === null) resets cleanly without resurrecting
+  storage.clear();
+  const afterClear = tabA.reloadFromStorage(true);
+  assert.equal(afterClear.nodes.root.children.length, 0);
+});
+
+probe('17. O(n) memory dedup imports 2000 unique memories fast and caps over-limit saves', () => {
+  ok(b.tc_reset(0));
+  const base = snapshot();
+  const mems2000 = [];
+  for (let i = 0; i < 2000; i++) {
+    mems2000.push({ kind: 'knows_favorite', food: `food_${i}` });
+  }
+  const t0 = Date.now();
+  const rOk = JSON.parse(
+    b.tc_import_save(JSON.stringify({ ...base, memories: mems2000 })),
+  );
+  const elapsedMs = Date.now() - t0;
+  assert.equal(rOk.ok, true, rOk.error);
+  assert.equal(rOk.state.memories.length, 2000);
+  assert.ok(elapsedMs < 1000, `expected O(n) import < 1000ms, took ${elapsedMs}ms`);
+
+  const memsTooMany = [];
+  for (let i = 0; i < 4097; i++) {
+    memsTooMany.push({ kind: 'knows_favorite', food: `x_${i}` });
+  }
+  const rCap = JSON.parse(
+    b.tc_import_save(JSON.stringify({ ...base, memories: memsTooMany })),
+  );
+  assert.equal(rCap.ok, false);
 });
 
 process.exitCode = failures ? 1 : 0;

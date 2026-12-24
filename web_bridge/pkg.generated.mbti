@@ -18,6 +18,8 @@ pub fn tc_jump_date(String) -> String
 
 pub fn tc_make_bet() -> String
 
+pub fn tc_migrate_slot_save(String) -> String
+
 pub fn tc_open_capsule() -> String
 
 pub fn tc_read_chat() -> String

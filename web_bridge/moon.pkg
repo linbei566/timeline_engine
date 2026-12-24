@@ -7,4 +7,5 @@ pkgtype(kind: "foreign_library")
 
 options(
   link: { "js": { "format": "esm" } },
+  targets: { "guard_js.mbt": [ "js" ], "guard_nonjs.mbt": [ "not", "js" ] },
 )

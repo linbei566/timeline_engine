@@ -1,13 +1,15 @@
 import * as bridge from './gen/web_bridge.js';
-
-const STORAGE_KEYS = {
-  saveA: 'mbt_timeline_slot_A_v2',
-  saveB: 'mbt_timeline_slot_B_v2',
-  guide: 'mbt_timeline_player_guide_v2',
-};
+import {
+  STORAGE_KEYS,
+  GUIDE_TAB_LOG_PREFIX,
+  safeStorageSet,
+  safeStorageGet,
+  createGuideController,
+  migrateLegacyStorage,
+  clearDemoStorage,
+} from './guide_store.js';
 
 const MAX_I32 = 2147483647;
-const MAX_GUIDE_DEPTH = 64;
 
 const el = {
   clock: document.getElementById('game-clock'),
@@ -64,162 +66,26 @@ const el = {
 let witnessedResultText = null;
 const futureSnapshots = [];
 
-// ---- Safe storage adapter (never silently drops QuotaExceededError) ----
-function safeStorageSet(key, value) {
-  try {
-    localStorage.setItem(key, value);
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err && err.message ? err.message : '浏览器本地存储写入失败' };
-  }
-}
-
-function safeStorageGet(key) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function safeStorageRemove(key) {
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // ignore
-  }
-}
+// ---- Startup lossless v1 -> v2 migration (runs BEFORE loading guide or slots) ----
+const migrationReport = migrateLegacyStorage({
+  migrateSlotSave: (rawJson) => JSON.parse(bridge.tc_migrate_slot_save(rawJson)),
+});
+const unmigratedLegacyKeys = migrationReport.unmigratedKeys;
 
 // ---- Layer 3: Independent Cross-Save Player Guide (Host-only, collision-free, multi-tab safe) ----
-function createEmptyGuide() {
-  return {
-    version: 2,
-    rootId: 'root',
-    nextId: 1,
-    nodes: {
-      root: {
-        id: 'root',
-        parentId: null,
-        kind: 'root',
-        stepKey: 'root',
-        label: '2012-07-27 起点',
-        children: [],
-      },
-    },
-  };
-}
-
-function sanitizeGuide(parsed) {
-  if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    typeof parsed.nodes !== 'object' ||
-    !parsed.nodes ||
-    !parsed.nodes.root ||
-    typeof parsed.nodes.root !== 'object'
-  ) {
-    return createEmptyGuide();
-  }
-  const clean = createEmptyGuide();
-  const visited = new Set();
-
-  function copySubtree(srcId, targetParentId, depth) {
-    if (depth > MAX_GUIDE_DEPTH || visited.has(srcId)) return;
-    const srcNode = parsed.nodes[srcId];
-    if (!srcNode || typeof srcNode !== 'object') return;
-    visited.add(srcId);
-
-    const children = Array.isArray(srcNode.children) ? srcNode.children : [];
-    for (const childId of children) {
-      if (typeof childId !== 'string' || visited.has(childId)) continue;
-      const child = parsed.nodes[childId];
-      if (!child || typeof child !== 'object') continue;
-      if (typeof child.label !== 'string' || typeof child.kind !== 'string') continue;
-      const stepKey = typeof child.stepKey === 'string' ? child.stepKey : child.label;
-      const newChildId = ensureChildInGuide(clean, targetParentId, child.kind, stepKey, child.label);
-      copySubtree(childId, newChildId, depth + 1);
-    }
-  }
-
-  copySubtree('root', 'root', 0);
-  return clean;
-}
-
-function ensureChildInGuide(guide, parentId, kind, stepKey, label) {
-  const parent = guide.nodes[parentId];
-  if (!parent || !Array.isArray(parent.children)) return parentId;
-
-  for (const existingId of parent.children) {
-    const existing = guide.nodes[existingId];
-    if (existing && existing.kind === kind && existing.stepKey === stepKey) {
-      // Refresh display label if copy improved without duplicating the branch node
-      existing.label = label;
-      return existingId;
-    }
-  }
-
-  const id = `n${guide.nextId++}`;
-  guide.nodes[id] = {
-    id,
-    parentId,
-    kind,
-    stepKey,
-    label,
-    children: [],
-  };
-  parent.children.push(id);
-  return id;
-}
-
-function mergeGuideInto(target, source) {
-  const visited = new Set();
-  function walk(srcId, dstId, depth) {
-    if (depth > MAX_GUIDE_DEPTH || visited.has(srcId)) return;
-    visited.add(srcId);
-    const srcNode = source.nodes[srcId];
-    if (!srcNode || !Array.isArray(srcNode.children)) return;
-    for (const childId of srcNode.children) {
-      const child = source.nodes[childId];
-      if (!child) continue;
-      const dstChildId = ensureChildInGuide(
-        target,
-        dstId,
-        child.kind,
-        child.stepKey,
-        child.label,
-      );
-      walk(childId, dstChildId, depth + 1);
-    }
-  }
-  walk('root', 'root', 0);
-}
-
-function loadGuide() {
-  const raw = safeStorageGet(STORAGE_KEYS.guide);
-  if (!raw) return createEmptyGuide();
-  try {
-    return sanitizeGuide(JSON.parse(raw));
-  } catch {
-    return createEmptyGuide();
-  }
-}
-
-let playerGuide = loadGuide();
-
-function persistGuideMerged() {
-  // Merge latest storage snapshot first so multi-tab updates never clobber each other
-  const latestOnDisk = loadGuide();
-  mergeGuideInto(latestOnDisk, playerGuide);
-  playerGuide = latestOnDisk;
-  const res = safeStorageSet(STORAGE_KEYS.guide, JSON.stringify(playerGuide));
-  if (!res.ok) {
-    setFeedback(`玩家攻略保存失败（${res.error}），刷新后可能丢失最新记录。`, 'error');
-  }
-}
+const guideController = createGuideController();
 
 window.addEventListener('storage', (ev) => {
-  if (ev.key === STORAGE_KEYS.guide) {
-    playerGuide = loadGuide();
+  if (ev.key === null) {
+    // External localStorage.clear(): clear in-memory guide and refresh slot badges
+    guideController.reloadFromStorage(true);
+    updateSlotBadges();
+    renderGuide();
+    return;
+  }
+  if (ev.key === STORAGE_KEYS.guide || ev.key.startsWith(GUIDE_TAB_LOG_PREFIX)) {
+    const cleared = ev.key === STORAGE_KEYS.guide && ev.newValue === null;
+    guideController.reloadFromStorage(cleared);
     renderGuide();
   } else if (ev.key === STORAGE_KEYS.saveA || ev.key === STORAGE_KEYS.saveB) {
     updateSlotBadges();
@@ -233,65 +99,81 @@ window.addEventListener('storage', (ev) => {
  */
 function recordExperiencedPath(state, witnessedOutcome = null) {
   try {
-    const meaningfulActions = state.active_actions.filter((a) => !a.is_sleep);
-    let cursor = playerGuide.rootId;
-    for (const act of meaningfulActions) {
-      const key = act.action_key || act.label;
-      cursor = ensureChildInGuide(playerGuide, cursor, 'action', key, act.label);
+    const meaningfulActions = state.active_actions
+      .filter((a) => !a.is_sleep)
+      .map((a) => ({
+        key: a.action_key || a.label,
+        label: a.label,
+      }));
+    const res = guideController.recordPath(meaningfulActions, witnessedOutcome);
+    if (!res.ok) {
+      setFeedback(`玩家攻略保存失败（${res.error}），刷新后可能丢失最新记录。`, 'error');
+    } else if (res.truncated) {
+      setFeedback('玩家攻略节点数量达到上限（10000），已停止新增更深节点。', 'error');
     }
-    if (witnessedOutcome) {
-      ensureChildInGuide(
-        playerGuide,
-        cursor,
-        'outcome',
-        witnessedOutcome.fact_id,
-        witnessedOutcome.summary,
-      );
-    }
-    persistGuideMerged();
     renderGuide();
   } catch (err) {
     setFeedback(`记录玩家攻略时出现异常：${err?.message || err}`, 'error');
   }
 }
 
-function renderGuideSubtree(nodeId, isRoot = false, depth = 0, visited = new Set()) {
-  if (depth > MAX_GUIDE_DEPTH || visited.has(nodeId)) return null;
-  const node = playerGuide.nodes[nodeId];
-  if (!node) return null;
-  visited.add(nodeId);
+/**
+ * Iterative, cycle-safe DOM rendering for the Layer 3 guide tree (no depth-64 truncation).
+ */
+function renderGuideTreeIterative(guide) {
+  const rootNode = guide.nodes && guide.nodes[guide.rootId];
+  if (!rootNode) return null;
 
-  const ul = document.createElement('ul');
-  ul.className = isRoot ? 'guide-ul is-root' : 'guide-ul';
+  const rootUl = document.createElement('ul');
+  rootUl.className = 'guide-ul is-root';
 
-  const li = document.createElement('li');
-  li.className = 'guide-node';
+  const visited = new Set([guide.rootId]);
+  const stack = [{ nodeId: guide.rootId, containerUl: rootUl }];
 
-  const pill = document.createElement('span');
-  pill.className =
-    node.kind === 'outcome' ? 'guide-node-pill is-outcome' : 'guide-node-pill';
-  pill.textContent = node.label;
+  while (stack.length > 0) {
+    const { nodeId, containerUl } = stack.pop();
+    const node = guide.nodes[nodeId];
+    if (!node) continue;
 
-  if (node.kind === 'outcome') {
-    const tag = document.createElement('span');
-    tag.className = 'guide-node-tag';
-    tag.textContent = '亲历结果';
-    pill.appendChild(tag);
+    const li = document.createElement('li');
+    li.className = 'guide-node';
+
+    const pill = document.createElement('span');
+    pill.className =
+      node.kind === 'outcome' ? 'guide-node-pill is-outcome' : 'guide-node-pill';
+    pill.textContent = node.label;
+
+    if (node.kind === 'outcome') {
+      const tag = document.createElement('span');
+      tag.className = 'guide-node-tag';
+      tag.textContent = '亲历结果';
+      pill.appendChild(tag);
+    }
+    li.appendChild(pill);
+    containerUl.appendChild(li);
+
+    const children = Array.isArray(node.children) ? node.children : [];
+    const childFrames = [];
+    for (const childId of children) {
+      if (typeof childId !== 'string' || visited.has(childId)) continue;
+      if (!guide.nodes[childId]) continue;
+      visited.add(childId);
+      const childUl = document.createElement('ul');
+      childUl.className = 'guide-ul';
+      li.appendChild(childUl);
+      childFrames.push({ nodeId: childId, containerUl: childUl });
+    }
+    for (let i = childFrames.length - 1; i >= 0; i--) {
+      stack.push(childFrames[i]);
+    }
   }
-  li.appendChild(pill);
 
-  const children = Array.isArray(node.children) ? node.children : [];
-  for (const childId of children) {
-    const childTree = renderGuideSubtree(childId, false, depth + 1, visited);
-    if (childTree) li.appendChild(childTree);
-  }
-
-  ul.appendChild(li);
-  return ul;
+  return rootUl;
 }
 
 function renderGuide() {
   try {
+    const playerGuide = guideController.getGuide();
     el.guideTree.innerHTML = '';
     const rootNode = playerGuide.nodes && playerGuide.nodes[playerGuide.rootId];
     const children = rootNode && Array.isArray(rootNode.children) ? rootNode.children : [];
@@ -300,7 +182,7 @@ function renderGuide() {
         '目前还没有记录到已亲历的分支。行动或在 2026 年亲眼打开胶囊后，走过的路径会自然生长在这里。';
       return;
     }
-    const tree = renderGuideSubtree(playerGuide.rootId, true);
+    const tree = renderGuideTreeIterative(playerGuide);
     if (tree) el.guideTree.appendChild(tree);
   } catch {
     el.guideTree.textContent = '攻略数据格式异常，已安全跳过渲染。';
@@ -371,8 +253,14 @@ function loadFromSlot(slotName, slotKey) {
     return;
   }
   witnessedResultText = null;
-  // Sync developer quota box with actual effective max_jumps after loading
-  el.devMaxJumps.value = res.state.max_jumps == null ? '0' : String(res.state.max_jumps);
+  // Sync developer quota box accurately: distinguish 0-quota from unlimited (input 0 means unlimited on reset)
+  if (res.state.max_jumps === 0) {
+    el.devMaxJumps.value = '';
+    el.devMaxJumps.placeholder = '当前锁 0 次';
+  } else {
+    el.devMaxJumps.placeholder = '0=无限';
+    el.devMaxJumps.value = res.state.max_jumps == null ? '0' : String(res.state.max_jumps);
+  }
   setFeedback(`已读取 ${slotName} 档（恢复至 ${res.state.current_time}；玩家攻略保持不变）。`, 'ok');
   render(res.state);
 }
@@ -496,10 +384,16 @@ function renderDevPanel(state) {
     `story=${state.story_id} | rules=${state.rules_version} | origin=${state.origin}`;
 
   el.devClockStats.innerHTML = '';
+  const jumpQuotaText =
+    state.max_jumps == null
+      ? `${state.jumps_used}（不限）`
+      : state.max_jumps === 0
+        ? `${state.jumps_used} / 0（已锁零次）`
+        : `${state.jumps_used} / ${state.max_jumps}`;
   const stats = [
     ['当前时刻', state.current_time],
     ['亚分钟秒余量', `${state.carry_seconds}s`],
-    ['已用穿越次数', state.max_jumps == null ? `${state.jumps_used}（不限）` : `${state.jumps_used} / ${state.max_jumps}`],
+    ['已用穿越次数', jumpQuotaText],
     ['胶囊世界状态', `${state.world.capsule_status} / answer=${state.world.answer ?? 'null'} / bet=${state.world.bet_placed} / debt=${state.world.debt}`],
   ];
   for (const [k, v] of stats) {
@@ -790,20 +684,32 @@ el.btnDevWrongVer.addEventListener('click', () => {
 });
 
 el.btnDevClearStorage.addEventListener('click', () => {
-  safeStorageRemove(STORAGE_KEYS.saveA);
-  safeStorageRemove(STORAGE_KEYS.saveB);
-  safeStorageRemove(STORAGE_KEYS.guide);
-  // Also clean legacy v1 slot/guide keys if present
-  safeStorageRemove('mbt_timeline_slot_A_v1');
-  safeStorageRemove('mbt_timeline_slot_B_v1');
-  safeStorageRemove('mbt_timeline_player_guide_v1');
-  playerGuide = createEmptyGuide();
+  const { sparedLegacyCount } = clearDemoStorage({
+    unmigratedKeys: unmigratedLegacyKeys,
+  });
+  guideController.resetLocal();
   updateSlotBadges();
   renderGuide();
-  setFeedback('已清空浏览器本地的 A/B 存档与玩家攻略记录。', 'ok');
+  if (sparedLegacyCount > 0) {
+    setFeedback(
+      `已清空新版存档与攻略（保留了 ${sparedLegacyCount} 份未迁移的旧版备份数据）。`,
+      'ok',
+    );
+  } else {
+    setFeedback('已清空浏览器本地的 A/B 存档与玩家攻略记录。', 'ok');
+  }
 });
 
 // Boot initial view from MoonBit engine
 const initRes = parseBridgeResponse(bridge.tc_view());
 render(initRes.state);
-setFeedback('实验已就绪：起点 2012-07-27 14:00，活动将于次日 14:00 开放。', 'neutral');
+if (migrationReport.warnings.length > 0) {
+  setFeedback(migrationReport.warnings.join(' '), 'error');
+} else if (migrationReport.migrated.length > 0) {
+  setFeedback(
+    `已自动从旧版无损迁移：${migrationReport.migrated.join('、')}。起点 2012-07-27 14:00。`,
+    'ok',
+  );
+} else {
+  setFeedback('实验已就绪：起点 2012-07-27 14:00，活动将于次日 14:00 开放。', 'neutral');
+}

@@ -15,7 +15,7 @@ let session_ref : Ref[
 
 ///|
 fn json_escape(s : String) -> String {
-  Json::string(s).stringify()
+  Json::string(@tc.sanitize_utf16(s)).stringify()
 }
 
 ///|
@@ -101,7 +101,7 @@ fn action_key(a : @tc.CapsuleAction) -> String {
   match a {
     SleepDays(n) => "sleep_days:" + n.to_string()
     AskDeskMateFavorite => "ask_favorite"
-    WriteAnswer(ans) => "write_answer:" + Json::string(ans).stringify()
+    WriteAnswer(ans) => "write_answer:" + json_escape(ans)
     SealCapsule => "seal_capsule"
     MakeColaBet => "make_bet"
   }
@@ -338,6 +338,16 @@ pub fn smoke_jump_date(
   target_m : Int32,
   target_d : Int32,
 ) -> String {
+  if !js_is_strict_i32(cur_y) ||
+    !js_is_strict_i32(cur_m) ||
+    !js_is_strict_i32(cur_d) ||
+    !js_is_strict_i32(cur_h) ||
+    !js_is_strict_i32(cur_min) ||
+    !js_is_strict_i32(target_y) ||
+    !js_is_strict_i32(target_m) ||
+    !js_is_strict_i32(target_d) {
+    return "ERR:invalid_integer_argument"
+  }
   match @engine.GameTime::new(cur_y, cur_m, cur_d, cur_h, cur_min) {
     None => "ERR:invalid_current_time"
     Some(now) =>
@@ -354,24 +364,49 @@ pub fn smoke_jump_date(
 
 ///|
 fn is_valid_non_negative_i32(v : Int32) -> Bool {
-  let d = v.to_double()
-  d >= 0.0 && d <= 2147483647.0 && d == v.to_int().to_double()
+  js_is_strict_i32(v) && v >= 0
 }
 
 ///|
+fn invalid_arg_json(msg : String) -> String {
+  "{\"ok\":false,\"error\":" +
+  json_escape(msg) +
+  ",\"state\":" +
+  encode_view_json(session_ref.val) +
+  "}"
+}
+
+///|
+fn stricter_opt(a : Int32?, b : Int32?) -> Int32? {
+  match (a, b) {
+    (Some(x), Some(y)) => Some(if x < y { x } else { y })
+    (Some(x), None) => Some(x)
+    (None, Some(y)) => Some(y)
+    (None, None) => None
+  }
+}
+
+///|
+/// Host-configured jump cap set only by `tc_reset` (`None` = unlimited, `Some(n)` = max n jumps).
+let host_max_jumps_ref : Ref[Int32?] = Ref(None)
+
+///|
+/// Active effective jump cap across imports (`Some(0)` is strictly distinct from `None`).
+let active_max_jumps_ref : Ref[Int32?] = Ref(None)
+
+///|
 /// Reset session. Pass `max_jumps == 0` for unlimited jumps, or `1..2147483647` to set quota.
-/// Rejects negative, out-of-range, or non-finite values from JS callers.
+/// Rejects negative, fractional, non-number, out-of-range, or non-finite values from JS callers.
 #export_name("tc_reset")
 pub fn tc_reset(max_jumps : Int32) -> String {
   if !is_valid_non_negative_i32(max_jumps) {
-    return "{\"ok\":false,\"error\":" +
-      json_escape("穿越额度必须为 0～2147483647 之间的整数") +
-      ",\"state\":" +
-      encode_view_json(session_ref.val) +
-      "}"
+    return invalid_arg_json(
+      "穿越额度必须为 0～2147483647 之间的整数",
+    )
   }
-  max_jumps_ref.val = max_jumps
   let limit : Int32? = if max_jumps > 0 { Some(max_jumps) } else { None }
+  host_max_jumps_ref.val = limit
+  active_max_jumps_ref.val = limit
   let cfg : @tc.CapsuleConfig = {
     ..@tc.CapsuleConfig::default(),
     max_jumps: limit,
@@ -390,18 +425,27 @@ pub fn tc_view() -> String {
 ///|
 #export_name("tc_sleep_days")
 pub fn tc_sleep_days(days : Int32) -> String {
+  if !js_is_strict_i32(days) {
+    return invalid_arg_json("睡眠天数必须为 32 位整数")
+  }
   wrap_step_result(session_ref.val.act(SleepDays(days)))
 }
 
 ///|
 #export_name("tc_advance_minutes")
 pub fn tc_advance_minutes(minutes : Int32) -> String {
+  if !js_is_strict_i32(minutes) {
+    return invalid_arg_json("推进分钟数必须为 32 位整数")
+  }
   wrap_step_result(session_ref.val.advance_minutes(minutes))
 }
 
 ///|
 #export_name("tc_advance_seconds")
 pub fn tc_advance_seconds(seconds : Int32) -> String {
+  if !js_is_strict_i32(seconds) {
+    return invalid_arg_json("推进秒数必须为 32 位整数")
+  }
   wrap_step_result(session_ref.val.advance_seconds(seconds))
 }
 
@@ -414,6 +458,9 @@ pub fn tc_ask_favorite() -> String {
 ///|
 #export_name("tc_write_answer")
 pub fn tc_write_answer(answer : String) -> String {
+  if !js_is_strict_string(answer) {
+    return invalid_arg_json("答案必须为字符串")
+  }
   wrap_step_result(session_ref.val.act(WriteAnswer(answer)))
 }
 
@@ -432,13 +479,12 @@ pub fn tc_make_bet() -> String {
 ///|
 #export_name("tc_jump_date")
 pub fn tc_jump_date(ymd : String) -> String {
+  if !js_is_strict_string(ymd) {
+    return invalid_arg_json("目标日期必须为 YYYY-MM-DD 字符串")
+  }
   match @engine.CalendarDate::parse(ymd) {
     None =>
-      "{\"ok\":false,\"error\":" +
-      json_escape("非法日期格式（需要 YYYY-MM-DD）：" + ymd) +
-      ",\"state\":" +
-      encode_view_json(session_ref.val) +
-      "}"
+      invalid_arg_json("非法日期格式（需要 YYYY-MM-DD）：" + ymd)
     Some(target) => wrap_step_result(session_ref.val.jump_to_date(target))
   }
 }
@@ -497,10 +543,6 @@ pub fn tc_read_chat() -> String {
 }
 
 ///|
-/// Keep track of active max_jumps quota so import validates against current session config.
-let max_jumps_ref : Ref[Int32] = Ref(0)
-
-///|
 /// Export current Layer 1 + Layer 2 session state as validated JSON string.
 /// Layer 3 (cross-save player guide) is excluded by design.
 #export_name("tc_export_save")
@@ -515,16 +557,18 @@ pub fn tc_export_save() -> String {
 
 ///|
 /// Import a JSON save string via MoonBit core `TimelineEngine::load`, anchored to the active
-/// host session's trusted configuration and enforcing the stricter jump quota between host and save.
-/// On failure (corrupted JSON, wrong story_id, incompatible format/rules/policy/quota),
-/// returns an explicit error and NEVER overwrites the active session.
+/// host session's trusted configuration and enforcing the stricter jump quota across host & imports.
+/// `Some(0)` (zero-jump quota) is strictly preserved and never collapses to unlimited (`None`).
+/// On failure, returns an explicit error and NEVER overwrites the active session.
 #export_name("tc_import_save")
 pub fn tc_import_save(save_json : String) -> String {
-  let host_limit : Int32? = if max_jumps_ref.val > 0 {
-    Some(max_jumps_ref.val)
-  } else {
-    None
+  if !js_is_strict_string(save_json) {
+    return invalid_arg_json("存档内容必须为 JSON 字符串")
   }
+  let host_limit = stricter_opt(
+    host_max_jumps_ref.val,
+    active_max_jumps_ref.val,
+  )
   let host_cfg : @tc.CapsuleConfig = {
     ..@tc.CapsuleConfig::default(),
     max_jumps: host_limit,
@@ -532,11 +576,10 @@ pub fn tc_import_save(save_json : String) -> String {
   match
     @tc.load_capsule_preserving_save_config(save_json, host_config=host_cfg) {
     Ok((restored, bound_limit)) => {
+      // Pre-encode before committing so a save can never poison subsequent exports
+      let _ = @tc.encode_save_json(restored.save())
       session_ref.val = restored
-      max_jumps_ref.val = match bound_limit {
-        Some(n) => n
-        None => 0
-      }
+      active_max_jumps_ref.val = bound_limit
       "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
     }
     Err(e) =>
@@ -545,5 +588,25 @@ pub fn tc_import_save(save_json : String) -> String {
       ",\"state\":" +
       encode_view_json(session_ref.val) +
       "}"
+  }
+}
+
+///|
+/// Read-only migration helper for upgrading legacy `rules_version = "0.1.0"` browser save slots
+/// to `"0.2.0"` (or re-validating `"0.2.0"` slots) without mutating the active session or quotas.
+#export_name("tc_migrate_slot_save")
+pub fn tc_migrate_slot_save(save_json : String) -> String {
+  if !js_is_strict_string(save_json) {
+    return "{\"ok\":false,\"error\":" +
+      json_escape("存档内容必须为 JSON 字符串") +
+      "}"
+  }
+  match
+    @tc.migrate_capsule_save_0_1_to_0_2(
+      save_json,
+      host_config=@tc.CapsuleConfig::default(),
+    ) {
+    Ok(upgraded) => "{\"ok\":true,\"save_json\":" + json_escape(upgraded) + "}"
+    Err(e) => "{\"ok\":false,\"error\":" + json_escape(error_message(e)) + "}"
   }
 }
