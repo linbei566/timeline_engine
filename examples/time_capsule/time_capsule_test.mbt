@@ -215,3 +215,30 @@ test "deceased protagonist blocks jump without mutating state or jump count" {
   assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
   assert_eq(eng.view().jumps_used, 1)
 }
+
+///|
+test "asking without rewinding rejects same-timeline bet; rewinding restores bet eligibility" {
+  let eng = @time_capsule.start_capsule_session()
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  // Ask desk mate in this timeline, do NOT rewind
+  assert_true(eng.act(AskDeskMateFavorite) is Ok(_))
+  assert_true(eng.view().world.told_favorite_in_this_timeline)
+  assert_true(eng.act(WriteAnswer("苹果")) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  // Desk mate remembers telling you and refuses the bet
+  assert_true(eng.act(MakeColaBet) is Err(ActionRejected(_)))
+  assert_false(eng.view().world.bet_placed)
+  // Jumping straight to 2026 yields NO debt because no bet was accepted
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng.view().world.debt, NoDebt)
+  // Now rewind before asking: world flag resets, protagonist memory still knows "苹果"
+  assert_true(eng.jump_to_ymd(2012, 7, 27) is Ok(_))
+  assert_false(eng.view().world.told_favorite_in_this_timeline)
+  assert_eq(eng.view().memories, [KnowsFavorite("苹果")])
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_true(eng.act(WriteAnswer("苹果")) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  assert_true(eng.act(MakeColaBet) is Ok(_))
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng.view().world.debt, DeskMateOwesPlayer)
+}

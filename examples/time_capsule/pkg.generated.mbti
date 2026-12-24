@@ -68,6 +68,7 @@ pub(all) struct CapsuleWorld {
   bet_placed : Bool
   debt : ColaDebt
   desk_mate_favorite : String
+  told_favorite_in_this_timeline : Bool
   chat_log : Array[ChatMessage]
   death_at : @timeline_engine.GameTime?
 }
