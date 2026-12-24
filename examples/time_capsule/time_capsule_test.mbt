@@ -1,0 +1,217 @@
+///|
+/// Full acceptance tests for the Time Capsule story module.
+
+///|
+test "full section-2 walkthrough: apple route -> pear route -> load B -> load A" {
+  let rules = @time_capsule.capsule_story_rules()
+  let eng = @engine.TimelineEngine::start(rules)
+  assert_eq(eng.view().current_time.format(), "2012-07-27 14:00")
+  assert_eq(eng.view().jumps_used, 0)
+
+  // Save Slot A before doing anything
+  let save_a = eng.save()
+
+  // Sleep 1 day -> 2012-07-28 14:00, activity opens, jumps still 0
+  let sleep1 = eng.act(SleepDays(1)).unwrap()
+  assert_eq(eng.view().current_time.format(), "2012-07-28 14:00")
+  assert_true(eng.view().world.activity_open)
+  assert_eq(eng.view().jumps_used, 0)
+  assert_eq(sleep1.triggered_events.length(), 1)
+  assert_eq(sleep1.triggered_events[0].id, "01_activity_open")
+
+  // Ask desk mate favorite (10 mins) -> 14:10, both chat log and protagonist memory get "苹果"
+  let ask_rep = eng.act(AskDeskMateFavorite).unwrap()
+  assert_eq(eng.view().current_time.format(), "2012-07-28 14:10")
+  assert_eq(ask_rep.added_memories, [KnowsFavorite("苹果")])
+  assert_true(eng.view().world.chat_log.length() >= 3)
+  assert_eq(eng.view().memories, [KnowsFavorite("苹果")])
+
+  // Jump back to 2012-07-27 -> lands on 14:10; chat log vanished; memory kept; jumps = 1
+  let back1 = eng.jump_to_ymd(2012, 7, 27).unwrap()
+  assert_eq(back1.direction, Backward)
+  assert_eq(eng.view().current_time.format(), "2012-07-27 14:10")
+  assert_eq(eng.view().world.chat_log.length(), 0)
+  assert_false(eng.view().world.activity_open)
+  assert_eq(eng.view().memories, [KnowsFavorite("苹果")])
+  assert_eq(eng.view().jumps_used, 1)
+
+  // Sleep 1 day (28th 14:10) -> write "苹果" (14:20) -> seal (14:30) -> bet (14:40)
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 14:10")
+  assert_true(eng.act(WriteAnswer("苹果")) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 14:20")
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 14:30")
+  assert_true(eng.act(MakeColaBet) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 14:40")
+  assert_true(eng.view().world.bet_placed)
+
+  // Jump to 2026-07-28 -> lands on 14:40, desk mate owes player a cola, jumps = 2
+  let fwd1 = eng.jump_to_ymd(2026, 7, 28).unwrap()
+  assert_eq(fwd1.direction, Forward)
+  assert_eq(eng.view().current_time.format(), "2026-07-28 14:40")
+  assert_eq(eng.view().jumps_used, 2)
+  assert_eq(eng.view().world.capsule_status, Public)
+  assert_eq(eng.view().world.debt, DeskMateOwesPlayer)
+  // Protagonist hasn't opened capsule yet -> SawPublicOutcome not in memory yet!
+  assert_eq(eng.view().memories, [KnowsFavorite("苹果")])
+
+  // Open capsule explicitly (observe) -> protagonist witnesses result
+  let obs1 = eng.observe(OpenCapsule).unwrap()
+  assert_eq(obs1.fact_id, "capsule_open:desk_mate_owes:苹果")
+  assert_eq(eng.view().current_time.format(), "2026-07-28 14:40")
+  assert_eq(eng.view().memories, [
+    KnowsFavorite("苹果"),
+    SawPublicOutcome("苹果", DeskMateOwesPlayer),
+  ])
+
+  // Save Slot B
+  let save_b = eng.save()
+
+  // Jump back to 2012-07-27 (14:40, jumps=3) -> sleep 1d -> write "梨" -> seal -> bet (15:10) -> jump 2026-07-28 (15:10, jumps=4)
+  assert_true(eng.jump_to_ymd(2012, 7, 27) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-27 14:40")
+  assert_eq(eng.view().jumps_used, 3)
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_true(eng.act(WriteAnswer("梨")) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  assert_true(eng.act(MakeColaBet) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 15:10")
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2026-07-28 15:10")
+  assert_eq(eng.view().jumps_used, 4)
+
+  // Verify world completely flipped and no stale apple/chat/debt leaked in
+  assert_eq(eng.view().world.answer, Some("梨"))
+  assert_eq(eng.view().world.debt, PlayerOwesDeskMate)
+  // Verify no "苹果" appears anywhere in world chat log (since we didn't ask in this timeline)
+  for i = 0; i < eng.view().world.chat_log.length(); i = i + 1 {
+    assert_false(eng.view().world.chat_log[i].text.contains("苹果"))
+  }
+  // Open capsule -> protagonist remembers BOTH old apple win and new pear loss
+  let obs2 = eng.observe(OpenCapsule).unwrap()
+  assert_eq(obs2.fact_id, "capsule_open:player_owes:梨")
+  assert_eq(eng.view().memories, [
+    KnowsFavorite("苹果"),
+    SawPublicOutcome("苹果", DeskMateOwesPlayer),
+    SawPublicOutcome("梨", PlayerOwesDeskMate),
+  ])
+
+  // Load Slot B -> restores apple and 2 jumps
+  let restored_b = @engine.TimelineEngine::load(rules, save_b).unwrap()
+  assert_eq(restored_b.view().current_time.format(), "2026-07-28 14:40")
+  assert_eq(restored_b.view().world.answer, Some("苹果"))
+  assert_eq(restored_b.view().world.debt, DeskMateOwesPlayer)
+  assert_eq(restored_b.view().jumps_used, 2)
+
+  // Load Slot A -> back before asking, 0 jumps, protagonist knows nothing
+  let restored_a = @engine.TimelineEngine::load(rules, save_a).unwrap()
+  assert_eq(restored_a.view().current_time.format(), "2012-07-27 14:00")
+  assert_eq(restored_a.view().jumps_used, 0)
+  assert_eq(restored_a.view().memories.length(), 0)
+  assert_eq(restored_a.view().world.answer, None)
+}
+
+///|
+test "causality isolation: knowing answer in memory without acting yields NO debt in 2026" {
+  let eng = @time_capsule.start_capsule_session()
+  // Learn "苹果" on 2012-07-28
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_true(eng.act(AskDeskMateFavorite) is Ok(_))
+  assert_eq(eng.view().memories, [KnowsFavorite("苹果")])
+  // Jump back to 2012-07-27 -> do NOTHING -> jump straight to 2026-07-28
+  assert_true(eng.jump_to_ymd(2012, 7, 27) is Ok(_))
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  // Protagonist still remembers "苹果", but world has no answer, no bet, and NO debt
+  assert_eq(eng.view().memories, [KnowsFavorite("苹果")])
+  assert_eq(eng.view().world.answer, None)
+  assert_false(eng.view().world.bet_placed)
+  assert_eq(eng.view().world.debt, NoDebt)
+  let obs = eng.observe(OpenCapsule).unwrap()
+  assert_eq(obs.fact_id, "capsule_open:no_debt:（未填写答案）")
+}
+
+///|
+test "blind guess wins without asking, no bet means no debt, repeated open is idempotent" {
+  // Case 1: never bet -> go to 2026 -> no debt
+  let eng1 = @time_capsule.start_capsule_session()
+  assert_true(eng1.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng1.view().world.debt, NoDebt)
+  // Case 2: guess "苹果" directly without asking -> seal -> bet -> jump 2026 -> win
+  let eng2 = @time_capsule.start_capsule_session()
+  assert_true(eng2.act(SleepDays(1)) is Ok(_))
+  // Cannot bet before sealing
+  assert_true(eng2.act(MakeColaBet) is Err(ActionRejected(_)))
+  assert_true(eng2.act(WriteAnswer("苹果")) is Ok(_))
+  assert_true(eng2.act(SealCapsule) is Ok(_))
+  // Cannot overwrite after sealing
+  assert_true(eng2.act(WriteAnswer("梨")) is Err(ActionRejected(_)))
+  assert_true(eng2.act(MakeColaBet) is Ok(_))
+  assert_true(eng2.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng2.view().world.debt, DeskMateOwesPlayer)
+  // Repeated open does not stack debt or duplicate memories
+  let o1 = eng2.observe(OpenCapsule).unwrap()
+  let o2 = eng2.observe(OpenCapsule).unwrap()
+  assert_eq(o1.fact_id, o2.fact_id)
+  assert_eq(o2.added_memories.length(), 0)
+  assert_eq(eng2.view().world.debt, DeskMateOwesPlayer)
+}
+
+///|
+test "rewind after seal and before bet retains answer, revokes bet, never auto-restores bet" {
+  let eng = @time_capsule.start_capsule_session()
+  // Day 2 (2012-07-28): write and seal at 14:20
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_true(eng.act(WriteAnswer("苹果")) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_)) // 2012-07-28 14:20
+  // Day 3 (2012-07-29): make bet at 14:30
+  assert_true(eng.act(SleepDays(1)) is Ok(_)) // 2012-07-29 14:20
+  assert_true(eng.act(MakeColaBet) is Ok(_)) // 2012-07-29 14:30
+  assert_true(eng.view().world.bet_placed)
+  // Jump back to 2012-07-28 -> lands at 14:30 (after 14:20 seal, before 07-29 bet)
+  assert_true(eng.jump_to_ymd(2012, 7, 28) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 14:30")
+  assert_eq(eng.view().world.capsule_status, Sealed)
+  assert_eq(eng.view().world.answer, Some("苹果"))
+  assert_false(eng.view().world.bet_placed)
+  // Advance past 2012-07-29 and jump to 2026: bet must NOT reappear automatically
+  assert_true(eng.act(SleepDays(2)) is Ok(_))
+  assert_false(eng.view().world.bet_placed)
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng.view().world.answer, Some("苹果"))
+  assert_eq(eng.view().world.debt, NoDebt)
+}
+
+///|
+test "16:50 + 22min minigame triggers 17:00 and 17:08 messages once each; reading does not advance" {
+  let eng = @time_capsule.start_capsule_session()
+  // Move to 2012-07-28 16:50 (1 day + 170 minutes from 07-27 14:00)
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_true(eng.advance_minutes(170) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 16:50")
+  let rep = eng.advance_minutes(22).unwrap()
+  assert_eq(eng.view().current_time.format(), "2012-07-28 17:12")
+  assert_eq(rep.triggered_events.length(), 2)
+  assert_eq(rep.triggered_events[0].id, "03_evening_invite")
+  assert_eq(rep.triggered_events[1].id, "04_evening_left")
+  // Reading chat log does not advance clock
+  assert_true(eng.observe(ReadChatLog) is Ok(_))
+  assert_eq(eng.view().current_time.format(), "2012-07-28 17:12")
+}
+
+///|
+test "deceased protagonist blocks jump without mutating state or jump count" {
+  let cfg : @time_capsule.CapsuleConfig = {
+    ..@time_capsule.CapsuleConfig::default(),
+    max_jumps: Some(2),
+    death_at: Some(@engine.GameTime::new(2043, 5, 1, 0, 0).unwrap()),
+  }
+  let eng = @time_capsule.start_capsule_session(config=cfg)
+  let before = eng.save()
+  assert_true(eng.jump_to_ymd(2050, 1, 1) is Err(ArrivalBlocked(_)))
+  assert_eq(eng.save(), before)
+  assert_eq(eng.view().jumps_used, 0)
+  // Valid alive date still works
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng.view().jumps_used, 1)
+}

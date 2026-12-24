@@ -1,0 +1,91 @@
+// Generated file, DON'T EDIT IT
+package "username/timeline_engine/examples/time_capsule"
+
+import {
+  "moonbitlang/core/debug",
+  "username/timeline_engine",
+}
+
+// Values
+pub fn capsule_story_rules(config? : CapsuleConfig) -> @timeline_engine.StoryRules[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation]
+
+pub fn start_capsule_session(config? : CapsuleConfig) -> @timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CapsuleAction {
+  SleepDays(Int32)
+  AskDeskMateFavorite
+  WriteAnswer(String)
+  SealCapsule
+  MakeColaBet
+}
+
+pub(all) struct CapsuleConfig {
+  max_jumps : Int32?
+  max_date : @timeline_engine.CalendarDate
+  death_at : @timeline_engine.GameTime?
+  enable_evening_messages : Bool
+  policy : @timeline_engine.EnginePolicy
+}
+pub fn CapsuleConfig::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CapsuleEvent {
+  ActivityOpens
+  CapsulePublishes
+  EveningInviteMessage
+  EveningLeftMessage
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CapsuleMemory {
+  KnowsFavorite(String)
+  SawPublicOutcome(String, ColaDebt)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CapsuleObservation {
+  OpenCapsule
+  ReadChatLog
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CapsuleStatus {
+  Locked
+  Draft
+  Sealed
+  Public
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CapsuleWorld {
+  activity_open : Bool
+  capsule_status : CapsuleStatus
+  answer : String?
+  bet_placed : Bool
+  debt : ColaDebt
+  desk_mate_favorite : String
+  chat_log : Array[ChatMessage]
+  death_at : @timeline_engine.GameTime?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ChatMessage {
+  at : @timeline_engine.GameTime
+  sender : String
+  text : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColaDebt {
+  NoDebt
+  DeskMateOwesPlayer
+  PlayerOwesDeskMate
+}
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,437 @@
+///|
+/// Time Capsule demonstration story module.
+/// Completely decoupled from the generic `@engine` core library.
+
+///|
+#derive(Eq, Debug)
+pub(all) enum CapsuleStatus {
+  Locked
+  Draft
+  Sealed
+  Public
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum ColaDebt {
+  NoDebt
+  DeskMateOwesPlayer
+  PlayerOwesDeskMate
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct ChatMessage {
+  at : @engine.GameTime
+  sender : String
+  text : String
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct CapsuleWorld {
+  activity_open : Bool
+  capsule_status : CapsuleStatus
+  answer : String?
+  bet_placed : Bool
+  debt : ColaDebt
+  desk_mate_favorite : String
+  chat_log : Array[ChatMessage]
+  death_at : @engine.GameTime?
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum CapsuleAction {
+  SleepDays(Int32)
+  AskDeskMateFavorite
+  WriteAnswer(String)
+  SealCapsule
+  MakeColaBet
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum CapsuleEvent {
+  ActivityOpens
+  CapsulePublishes
+  EveningInviteMessage
+  EveningLeftMessage
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum CapsuleObservation {
+  OpenCapsule
+  ReadChatLog
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum CapsuleMemory {
+  KnowsFavorite(String)
+  SawPublicOutcome(String, ColaDebt)
+}
+
+///|
+pub(all) struct CapsuleConfig {
+  max_jumps : Int32?
+  max_date : @engine.CalendarDate
+  death_at : @engine.GameTime?
+  enable_evening_messages : Bool
+  policy : @engine.EnginePolicy
+}
+
+///|
+pub fn CapsuleConfig::default() -> CapsuleConfig {
+  {
+    max_jumps: None,
+    max_date: @engine.CalendarDate::new(2079, 12, 31).unwrap(),
+    death_at: None,
+    enable_evening_messages: true,
+    policy: @engine.EnginePolicy::default(),
+  }
+}
+
+///|
+fn clone_chats(src : Array[ChatMessage]) -> Array[ChatMessage] {
+  let out : Array[ChatMessage] = []
+  for i = 0; i < src.length(); i = i + 1 {
+    out.push(src[i])
+  }
+  out
+}
+
+///|
+pub fn capsule_story_rules(
+  config~ : CapsuleConfig = CapsuleConfig::default(),
+) -> @engine.StoryRules[
+  CapsuleWorld,
+  CapsuleAction,
+  CapsuleEvent,
+  CapsuleMemory,
+  CapsuleObservation,
+] {
+  let origin = @engine.GameTime::new(2012, 7, 27, 14, 0).unwrap()
+  let activity_open_at = @engine.GameTime::new(2012, 7, 28, 14, 0).unwrap()
+  let capsule_publish_at = @engine.GameTime::new(2026, 7, 28, 14, 0).unwrap()
+  let invite_at = @engine.GameTime::new(2012, 7, 28, 17, 0).unwrap()
+  let left_at = @engine.GameTime::new(2012, 7, 28, 17, 8).unwrap()
+  {
+    story_id: "demo.time_capsule",
+    rules_version: "0.1.0",
+    origin,
+    max_date: config.max_date,
+    max_jumps: config.max_jumps,
+    policy: config.policy,
+    initial_world: fn() {
+      {
+        activity_open: false,
+        capsule_status: Locked,
+        answer: None,
+        bet_placed: false,
+        debt: NoDebt,
+        desk_mate_favorite: "苹果",
+        chat_log: [],
+        death_at: config.death_at,
+      }
+    },
+    scheduled_events: fn(_world) {
+      let events : Array[@engine.ScheduledEvent[CapsuleEvent]] = [
+        {
+          id: "01_activity_open",
+          at: activity_open_at,
+          payload: ActivityOpens,
+        },
+        {
+          id: "02_capsule_publish",
+          at: capsule_publish_at,
+          payload: CapsulePublishes,
+        },
+      ]
+      if config.enable_evening_messages {
+        events.push({
+          id: "03_evening_invite",
+          at: invite_at,
+          payload: EveningInviteMessage,
+        })
+        events.push({
+          id: "04_evening_left",
+          at: left_at,
+          payload: EveningLeftMessage,
+        })
+      }
+      events
+    },
+    apply_event: fn(world, ev) {
+      match ev.payload {
+        ActivityOpens => {
+          let next_status = match world.capsule_status {
+            Locked => Draft
+            other => other
+          }
+          let chats = clone_chats(world.chat_log)
+          chats.push({
+            at: ev.at,
+            sender: "系统",
+            text: "班级时间胶囊活动已开放，2026-07-28 14:00 自动公开。",
+          })
+          {
+            world: {
+              ..world,
+              activity_open: true,
+              capsule_status: next_status,
+              chat_log: chats,
+            },
+            summary: "时间胶囊活动开放",
+          }
+        }
+        CapsulePublishes => {
+          let settled_debt = if world.bet_placed &&
+            world.capsule_status == Sealed {
+            match world.answer {
+              Some(ans) =>
+                if ans == world.desk_mate_favorite {
+                  DeskMateOwesPlayer
+                } else {
+                  PlayerOwesDeskMate
+                }
+              None => NoDebt
+            }
+          } else {
+            NoDebt
+          }
+          let chats = clone_chats(world.chat_log)
+          chats.push({
+            at: ev.at,
+            sender: "时间胶囊",
+            text: "2012 年封存的时间胶囊已到公开时间，可随时点击打开查看。",
+          })
+          {
+            world: {
+              ..world,
+              capsule_status: Public,
+              debt: settled_debt,
+              chat_log: chats,
+            },
+            summary: "2026-07-28 14:00 时间胶囊自动公开",
+          }
+        }
+        EveningInviteMessage => {
+          let chats = clone_chats(world.chat_log)
+          chats.push({ at: ev.at, sender: "同桌", text: "下楼吗？", })
+          {
+            world: { ..world, chat_log: chats, },
+            summary: "收到同桌消息：下楼吗？",
+          }
+        }
+        EveningLeftMessage => {
+          let chats = clone_chats(world.chat_log)
+          chats.push({ at: ev.at, sender: "同桌", text: "我们先走啦", })
+          {
+            world: { ..world, chat_log: chats, },
+            summary: "收到同桌消息：我们先走啦",
+          }
+        }
+      }
+    },
+    prepare_action: fn(world, _now, action) {
+      match action {
+        SleepDays(days) =>
+          if days <= 0 {
+            Err("睡眠天数必须大于 0")
+          } else {
+            Ok({
+              duration_minutes: days * 1440,
+              committed_payload: SleepDays(days),
+            })
+          }
+        AskDeskMateFavorite =>
+          if !world.activity_open {
+            Err("时间胶囊活动尚未开放（次日 14:00 开放）")
+          } else if world.capsule_status == Public {
+            Err("胶囊已经公开，无需再打听")
+          } else {
+            Ok({ duration_minutes: 10, committed_payload: AskDeskMateFavorite, })
+          }
+        WriteAnswer(raw) => {
+          let trimmed = raw.trim().to_owned()
+          if !world.activity_open {
+            Err("时间胶囊活动尚未开放（次日 14:00 开放）")
+          } else if trimmed == "" {
+            Err("答案不能为空")
+          } else {
+            match world.capsule_status {
+              Draft =>
+                Ok({
+                  duration_minutes: 10,
+                  committed_payload: WriteAnswer(trimmed),
+                })
+              Sealed => Err("时间胶囊已封存，不能直接修改答案")
+              Public => Err("时间胶囊已公开，不能修改")
+              Locked => Err("时间胶囊尚未解锁")
+            }
+          }
+        }
+        SealCapsule =>
+          if !world.activity_open {
+            Err("时间胶囊活动尚未开放")
+          } else {
+            match world.capsule_status {
+              Draft =>
+                match world.answer {
+                  None => Err("请先写下答案再封存")
+                  Some(_) =>
+                    Ok({ duration_minutes: 10, committed_payload: SealCapsule, })
+                }
+              Sealed => Err("时间胶囊已经封存")
+              Public => Err("时间胶囊已经公开")
+              Locked => Err("时间胶囊尚未解锁")
+            }
+          }
+        MakeColaBet =>
+          if !world.activity_open {
+            Err("时间胶囊活动尚未开放")
+          } else if world.capsule_status != Sealed {
+            Err("必须先封存时间胶囊，才能和同桌打赌")
+          } else if world.bet_placed {
+            Err("赌约已经成立，无需重复打赌")
+          } else {
+            Ok({ duration_minutes: 10, committed_payload: MakeColaBet, })
+          }
+      }
+    },
+    apply_action: fn(world, record) {
+      match record.payload {
+        SleepDays(days) =>
+          { world, summary: "睡了 " + days.to_string() + " 天", }
+        AskDeskMateFavorite => {
+          let chats = clone_chats(world.chat_log)
+          chats.push({
+            at: record.started_at,
+            sender: "我",
+            text: "你最爱吃什么水果啊？",
+          })
+          chats.push({
+            at: record.completed_at,
+            sender: "同桌",
+            text: "那肯定是" + world.desk_mate_favorite + "啊！",
+          })
+          {
+            world: { ..world, chat_log: chats, },
+            summary: "问同桌最爱吃什么，对方回答：" +
+            world.desk_mate_favorite,
+          }
+        }
+        WriteAnswer(ans) =>
+          {
+            world: { ..world, answer: Some(ans), },
+            summary: "在时间胶囊草稿写下答案：「" + ans + "」",
+          }
+        SealCapsule =>
+          {
+            world: { ..world, capsule_status: Sealed, },
+            summary: "封存了时间胶囊",
+          }
+        MakeColaBet => {
+          let chats = clone_chats(world.chat_log)
+          chats.push({
+            at: record.started_at,
+            sender: "我",
+            text: "打赌一瓶可乐，我胶囊里写的绝对是你最爱吃的！",
+          })
+          chats.push({
+            at: record.completed_at,
+            sender: "同桌",
+            text: "成交！2026 年公开那天看谁请客。",
+          })
+          {
+            world: { ..world, bet_placed: true, chat_log: chats, },
+            summary: "与同桌立下「一瓶可乐」的赌约",
+          }
+        }
+      }
+    },
+    collect_live_memories: fn(world, record) {
+      match record.payload {
+        AskDeskMateFavorite => [KnowsFavorite(world.desk_mate_favorite)]
+        _ => []
+      }
+    },
+    observe_world: fn(world, _now, obs) {
+      match obs {
+        ReadChatLog =>
+          Ok({
+            summary: "翻看了聊天记录（共 " +
+            world.chat_log.length().to_string() +
+            " 条），时间未推进",
+            fact_id: "read_chat:" + world.chat_log.length().to_string(),
+            memories: [],
+          })
+        OpenCapsule =>
+          if world.capsule_status != Public {
+            Err(
+              "时间胶囊尚未到公开时间（2026-07-28 14:00 自动公开）",
+            )
+          } else {
+            let ans_label = match world.answer {
+              Some(a) => a
+              None => "（未填写答案）"
+            }
+            let (fact_id, debt_text) = match world.debt {
+              NoDebt =>
+                (
+                  "capsule_open:no_debt:" + ans_label,
+                  "打开胶囊：内容为「" +
+                  ans_label +
+                  "」。未立赌约（或未封存），无债务。",
+                )
+              DeskMateOwesPlayer =>
+                (
+                  "capsule_open:desk_mate_owes:" + ans_label,
+                  "打开胶囊：内容为「" +
+                  ans_label +
+                  "」，猜中了！同桌欠你一瓶可乐。",
+                )
+              PlayerOwesDeskMate =>
+                (
+                  "capsule_open:player_owes:" + ans_label,
+                  "打开胶囊：内容为「" +
+                  ans_label +
+                  "」，猜错了！你欠同桌一瓶可乐。",
+                )
+            }
+            Ok({
+              summary: debt_text,
+              fact_id,
+              memories: [SawPublicOutcome(ans_label, world.debt)],
+            })
+          }
+      }
+    },
+    can_arrive: fn(world, target_time) {
+      match world.death_at {
+        Some(dead_t) =>
+          if target_time >= dead_t {
+            Err("主角在该时刻已离世，无法抵达")
+          } else {
+            Ok(())
+          }
+        None => Ok(())
+      }
+    },
+  }
+}
+
+///|
+pub fn start_capsule_session(
+  config~ : CapsuleConfig = CapsuleConfig::default(),
+) -> @engine.TimelineEngine[
+  CapsuleWorld,
+  CapsuleAction,
+  CapsuleEvent,
+  CapsuleMemory,
+  CapsuleObservation,
+] {
+  @engine.TimelineEngine::start(capsule_story_rules(config~))
+}
