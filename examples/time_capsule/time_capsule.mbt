@@ -96,7 +96,10 @@ pub fn CapsuleConfig::default() -> CapsuleConfig {
 }
 
 ///|
-fn is_well_formed_utf16(s : String) -> Bool {
+pub let current_capsule_rules_version : String = "0.2.0"
+
+///|
+pub fn is_well_formed_utf16(s : String) -> Bool {
   let len = s.length()
   let mut i = 0
   while i < len {
@@ -117,6 +120,40 @@ fn is_well_formed_utf16(s : String) -> Bool {
     }
   }
   true
+}
+
+///|
+/// Replace any unpaired UTF-16 surrogates with U+FFFD so JSON stringification can never panic.
+pub fn sanitize_utf16(s : String) -> String {
+  if is_well_formed_utf16(s) {
+    return s
+  }
+  let buf = StringBuilder()
+  let len = s.length()
+  let mut i = 0
+  while i < len {
+    let cu = s[i].to_int()
+    if cu >= 0xD800 && cu <= 0xDBFF {
+      if i + 1 < len {
+        let next_cu = s[i + 1].to_int()
+        if next_cu >= 0xDC00 && next_cu <= 0xDFFF {
+          let cp = 0x10000 + ((cu - 0xD800) << 10) + (next_cu - 0xDC00)
+          buf.write_char(cp.unsafe_to_char())
+          i = i + 2
+          continue
+        }
+      }
+      buf.write_char('\u{FFFD}')
+      i = i + 1
+    } else if cu >= 0xDC00 && cu <= 0xDFFF {
+      buf.write_char('\u{FFFD}')
+      i = i + 1
+    } else {
+      buf.write_char(cu.unsafe_to_char())
+      i = i + 1
+    }
+  }
+  buf.to_string()
 }
 
 ///|
@@ -145,7 +182,7 @@ pub fn capsule_story_rules(
   let left_at = @engine.GameTime::new(2012, 7, 28, 17, 8).unwrap()
   {
     story_id: "demo.time_capsule",
-    rules_version: "0.1.0",
+    rules_version: current_capsule_rules_version,
     origin,
     max_date: config.max_date,
     max_jumps: config.max_jumps,

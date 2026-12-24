@@ -298,7 +298,7 @@ test "JSON save/load roundtrip preserves world, memories, jumps; rejects corrupt
     is Err(SaveStoryMismatch(_)),
   )
   // Wrong rules_version
-  let wrong_rules = json_str.replace(old="\"0.1.0\"", new="\"9.9.9\"")
+  let wrong_rules = json_str.replace(old="\"0.2.0\"", new="\"9.9.9\"")
   assert_true(
     @time_capsule.load_capsule_from_json(wrong_rules)
     is Err(SaveVersionMismatch(_)),
@@ -449,7 +449,10 @@ test "one-jump save preserves its jump limit when loaded via save-config preserv
     @time_capsule.load_capsule_from_json(raw) is Err(SaveVersionMismatch(_)),
   )
   // Preserving loader restores the bound limit=1 so further jumps remain blocked
-  let (restored, limit) = @time_capsule.load_capsule_preserving_save_config(raw).unwrap()
+  let (restored, limit) = @time_capsule.load_capsule_preserving_save_config(
+    raw,
+    host_config=@time_capsule.CapsuleConfig::default(),
+  ).unwrap()
   assert_eq(limit, Some(1))
   assert_true(restored.jump_to_ymd(2012, 7, 29) is Err(NoJumpsRemaining))
 }
@@ -471,7 +474,10 @@ test "audit: SleepDays overflow rejected, forged after_minute_events & policy sw
     new="\"action_completion\":\"apply_at_start\"",
   )
   assert_true(
-    @time_capsule.load_capsule_preserving_save_config(switched)
+    @time_capsule.load_capsule_preserving_save_config(
+      switched,
+      host_config=@time_capsule.CapsuleConfig::default(),
+    )
     is Err(SaveVersionMismatch(_)),
   )
 
@@ -539,4 +545,105 @@ test "audit: SleepDays overflow rejected, forged after_minute_events & policy sw
   assert_true(
     @time_capsule.load_capsule_from_json(dup_mem) is Err(CorruptedSave(_)),
   )
+}
+
+///|
+test "audit2: rules_version 0.1.0 rejected directly, explicit migrator upgrades valid saves and rejects legacy over-cap" {
+  let eng = @time_capsule.start_capsule_session()
+  ignore(eng.act(SleepDays(1)).unwrap())
+  ignore(eng.act(WriteAnswer("苹果")).unwrap())
+  let v02_json = @time_capsule.encode_save_json(eng.save())
+  let v01_json = v02_json.replace(old="\"0.2.0\"", new="\"0.1.0\"")
+  let default_host = @time_capsule.CapsuleConfig::default()
+
+  // Direct load rejects older rules_version with SaveVersionMismatch (not CorruptedSave)
+  assert_true(
+    @time_capsule.load_capsule_from_json(v01_json)
+    is Err(SaveVersionMismatch(_)),
+  )
+  assert_true(
+    @time_capsule.load_capsule_preserving_save_config(
+      v01_json,
+      host_config=default_host,
+    )
+    is Err(SaveVersionMismatch(_)),
+  )
+
+  // Explicit migrator upgrades a valid 0.1.0 save to 0.2.0
+  let migrated = @time_capsule.migrate_capsule_save_0_1_to_0_2(
+    v01_json,
+    host_config=default_host,
+  ).unwrap()
+  let (loaded, _) = @time_capsule.load_capsule_preserving_save_config(
+    migrated,
+    host_config=default_host,
+  ).unwrap()
+  assert_eq(loaded.view().world.answer, Some("苹果"))
+
+  // Legacy 0.1.0 save containing now-disallowed SleepDays(36501) fails migration cleanly
+  let long_host : @time_capsule.CapsuleConfig = {
+    ..default_host,
+    max_date: @engine.CalendarDate::new(2200, 12, 31).unwrap(),
+  }
+  let over_cap_raw = v01_json
+    .replace(old="\"days\":1", new="\"days\":36501")
+    .replace(old="2012-07-28 14:00", new="2112-07-04 14:00")
+  assert_true(
+    @time_capsule.migrate_capsule_save_0_1_to_0_2(
+      over_cap_raw,
+      host_config=long_host,
+    )
+    is Err(CorruptedSave(_)),
+  )
+}
+
+///|
+test "audit2: memories UTF-16 surrogate rejected, sanitize_utf16 prevents encode panic, O(n) memory dedup" {
+  // Construct a string containing a literal unpaired low surrogate U+DC00
+  let lone = String::from_array([Int32::unsafe_to_char(0xDC00)])
+  assert_false(@time_capsule.is_well_formed_utf16(lone))
+  let eng = @time_capsule.start_capsule_session()
+  let base = eng.save()
+  // Even if an in-memory SaveData holds a lone surrogate, encode_save_json never panics
+  let poisoned : @engine.SaveData[
+    @time_capsule.CapsuleAction,
+    @time_capsule.CapsuleMemory,
+  ] = { ..base, memories: [KnowsFavorite(lone)], }
+  let safe_encoded = @time_capsule.encode_save_json(poisoned)
+  assert_true(@time_capsule.decode_save_json(safe_encoded) is Ok(_))
+
+  // Raw JSON containing an actual U+DC00 code unit in memories is rejected at decode time
+  let base_json = @time_capsule.encode_save_json(base)
+  let bad_mem_json = base_json.replace(
+    old="\"memories\":[]",
+    new="\"memories\":[{\"kind\":\"knows_favorite\",\"food\":\"" + lone + "\"}]",
+  )
+  assert_true(
+    @time_capsule.decode_save_json(bad_mem_json) is Err(CorruptedSave(_)),
+  )
+  let bad_outcome_json = base_json.replace(
+    old="\"memories\":[]",
+    new="\"memories\":[{\"kind\":\"saw_public_outcome\",\"answer\":\"" +
+      lone +
+      "\",\"debt\":\"none\"}]",
+  )
+  assert_true(
+    @time_capsule.decode_save_json(bad_outcome_json) is Err(CorruptedSave(_)),
+  )
+
+  // O(n) dedup handles hundreds of distinct memories effortlessly and rejects duplicates
+  let buf = StringBuilder()
+  buf.write_string("\"memories\":[")
+  for i = 0; i < 600; i = i + 1 {
+    if i > 0 {
+      buf.write_char(',')
+    }
+    buf.write_string("{\"kind\":\"knows_favorite\",\"food\":\"f")
+    buf.write_string(i.to_string())
+    buf.write_string("\"}")
+  }
+  buf.write_char(']')
+  let many_json = base_json.replace(old="\"memories\":[]", new=buf.to_string())
+  let decoded = @time_capsule.decode_save_json(many_json).unwrap()
+  assert_eq(decoded.memories.length(), 600)
 }

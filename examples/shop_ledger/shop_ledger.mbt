@@ -61,7 +61,7 @@ pub fn shop_story_rules() -> @engine.StoryRules[
   let max_date = @engine.CalendarDate::new(2026, 6, 30).unwrap()
   {
     story_id: "demo.shop_ledger",
-    rules_version: "0.1.0",
+    rules_version: "0.2.0",
     origin,
     max_date,
     max_jumps: None,

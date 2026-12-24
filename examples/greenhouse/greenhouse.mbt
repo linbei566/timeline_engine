@@ -69,7 +69,7 @@ pub fn greenhouse_story_rules() -> @engine.StoryRules[
   let day3_at = @engine.GameTime::new(2026, 4, 3, 12, 0).unwrap()
   {
     story_id: "demo.greenhouse",
-    rules_version: "0.1.0",
+    rules_version: "0.2.0",
     origin,
     max_date,
     max_jumps: None,

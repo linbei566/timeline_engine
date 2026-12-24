@@ -3,6 +3,21 @@
 /// Strictly validates format_version, story_id, rules_version, max_jumps, policy, timestamps, and payloads.
 
 ///|
+/// Safety bounds preventing pathological save payloads from freezing single-threaded hosts.
+pub let max_save_json_chars : Int32 = 2000000
+
+///|
+pub let max_saved_actions : Int32 = 4096
+
+///|
+pub let max_saved_memories : Int32 = 4096
+
+///|
+fn safe_json_str(s : String) -> Json {
+  Json::string(sanitize_utf16(s))
+}
+
+///|
 fn encode_action_json(a : CapsuleAction) -> Json {
   let obj : Map[String, Json] = Map([])
   match a {
@@ -13,7 +28,7 @@ fn encode_action_json(a : CapsuleAction) -> Json {
     AskDeskMateFavorite => obj["type"] = Json::string("ask_favorite")
     WriteAnswer(ans) => {
       obj["type"] = Json::string("write_answer")
-      obj["answer"] = Json::string(ans)
+      obj["answer"] = safe_json_str(ans)
     }
     SealCapsule => obj["type"] = Json::string("seal_capsule")
     MakeColaBet => obj["type"] = Json::string("make_bet")
@@ -46,11 +61,11 @@ fn encode_memory_json(m : CapsuleMemory) -> Json {
   match m {
     KnowsFavorite(food) => {
       obj["kind"] = Json::string("knows_favorite")
-      obj["food"] = Json::string(food)
+      obj["food"] = safe_json_str(food)
     }
     SawPublicOutcome(ans, debt) => {
       obj["kind"] = Json::string("saw_public_outcome")
-      obj["answer"] = Json::string(ans)
+      obj["answer"] = safe_json_str(ans)
       obj["debt"] = Json::string(encode_debt_str(debt))
     }
   }
@@ -136,8 +151,8 @@ pub fn encode_save_json(
 ) -> String {
   let root : Map[String, Json] = Map([])
   root["format_version"] = Json::number(data.format_version.to_double())
-  root["story_id"] = Json::string(data.story_id)
-  root["rules_version"] = Json::string(data.rules_version)
+  root["story_id"] = safe_json_str(data.story_id)
+  root["rules_version"] = safe_json_str(data.rules_version)
   root["max_jumps"] = match data.max_jumps {
     None => Json::null()
     Some(n) => Json::number(n.to_double())
@@ -282,14 +297,31 @@ fn decode_memory_json(v : Json) -> Result[CapsuleMemory, @engine.EngineError] {
         Ok("knows_favorite") =>
           match get_str_field(obj, "food") {
             Err(e) => Err(e)
-            Ok(food) => Ok(KnowsFavorite(food))
+            Ok(food) =>
+              if !is_well_formed_utf16(food) {
+                Err(
+                  CorruptedSave(
+                    "memory knows_favorite.food contains unpaired UTF-16 surrogate",
+                  ),
+                )
+              } else {
+                Ok(KnowsFavorite(food))
+              }
           }
         Ok("saw_public_outcome") =>
           match (get_str_field(obj, "answer"), get_str_field(obj, "debt")) {
             (Ok(ans), Ok(debt_s)) =>
-              match decode_debt_str(debt_s) {
-                Some(d) => Ok(SawPublicOutcome(ans, d))
-                None => Err(CorruptedSave("invalid debt code: " + debt_s))
+              if !is_well_formed_utf16(ans) {
+                Err(
+                  CorruptedSave(
+                    "memory saw_public_outcome.answer contains unpaired UTF-16 surrogate",
+                  ),
+                )
+              } else {
+                match decode_debt_str(debt_s) {
+                  Some(d) => Ok(SawPublicOutcome(ans, d))
+                  None => Err(CorruptedSave("invalid debt code: " + debt_s))
+                }
               }
             (Err(e), _) => Err(e)
             (_, Err(e)) => Err(e)
@@ -301,10 +333,21 @@ fn decode_memory_json(v : Json) -> Result[CapsuleMemory, @engine.EngineError] {
 }
 
 ///|
+fn memory_dedup_key(m : CapsuleMemory) -> String {
+  match m {
+    KnowsFavorite(food) => "F:" + food
+    SawPublicOutcome(ans, debt) => "O:" + encode_debt_str(debt) + ":" + ans
+  }
+}
+
+///|
 /// Parse and validate a JSON save string back into `SaveData`.
 pub fn decode_save_json(
   raw : String,
 ) -> Result[@engine.SaveData[CapsuleAction, CapsuleMemory], @engine.EngineError] {
+  if raw.length() > max_save_json_chars {
+    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
+  }
   let parsed = try @json.parse(raw) catch {
     _ => return Err(CorruptedSave("invalid JSON syntax"))
   } noraise {
@@ -329,11 +372,23 @@ pub fn decode_save_json(
     )
   }
   let story_id = match get_str_field(obj, "story_id") {
-    Ok(v) => v
+    Ok(v) =>
+      if !is_well_formed_utf16(v) {
+        return Err(CorruptedSave("story_id contains unpaired UTF-16 surrogate"))
+      } else {
+        v
+      }
     Err(e) => return Err(e)
   }
   let rules_version = match get_str_field(obj, "rules_version") {
-    Ok(v) => v
+    Ok(v) =>
+      if !is_well_formed_utf16(v) {
+        return Err(
+          CorruptedSave("rules_version contains unpaired UTF-16 surrogate"),
+        )
+      } else {
+        v
+      }
     Err(e) => return Err(e)
   }
   let max_jumps = match get_optional_int_field(obj, "max_jumps") {
@@ -371,6 +426,15 @@ pub fn decode_save_json(
   let acts_raw = match get_array_field(obj, "active_actions") {
     Ok(v) => v
     Err(e) => return Err(e)
+  }
+  if acts_raw.length() > max_saved_actions {
+    return Err(
+      CorruptedSave(
+        "active_actions exceeds maximum allowed count (" +
+        max_saved_actions.to_string() +
+        ")",
+      ),
+    )
   }
   let active_actions : Array[@engine.ActionRecord[CapsuleAction]] = []
   for i = 0; i < acts_raw.length(); i = i + 1 {
@@ -428,15 +492,25 @@ pub fn decode_save_json(
     Ok(v) => v
     Err(e) => return Err(e)
   }
+  if mems_raw.length() > max_saved_memories {
+    return Err(
+      CorruptedSave(
+        "memories exceeds maximum allowed count (" +
+        max_saved_memories.to_string() +
+        ")",
+      ),
+    )
+  }
   let memories : Array[CapsuleMemory] = []
+  let seen_memories : Map[String, Bool] = Map([])
   for i = 0; i < mems_raw.length(); i = i + 1 {
     match decode_memory_json(mems_raw[i]) {
       Ok(m) => {
-        for j = 0; j < memories.length(); j = j + 1 {
-          if memories[j] == m {
-            return Err(CorruptedSave("duplicate memory entry in save"))
-          }
+        let key = memory_dedup_key(m)
+        if seen_memories.contains(key) {
+          return Err(CorruptedSave("duplicate memory entry in save"))
         }
+        seen_memories[key] = true
         memories.push(m)
       }
       Err(e) => return Err(e)
@@ -490,14 +564,14 @@ fn stricter_jump_limit(host : Int32?, saved : Int32?) -> Int32? {
 }
 
 ///|
-/// Restore a validated session anchored to a trusted `host_config`:
+/// Restore a validated session anchored to a REQUIRED trusted `host_config`:
 /// - Never lets an untrusted save alter `policy`, `death_at`, `enable_evening_messages`, or `max_date`.
 /// - Enforces the stricter jump limit between `host_config.max_jumps` and `save_data.max_jumps`
 ///   so neither loading a limited save into an unlimited host nor loading an unlimited save into
 ///   a stricter host can weaken jump constraints.
 pub fn load_capsule_preserving_save_config(
   raw : String,
-  host_config~ : CapsuleConfig = CapsuleConfig::default(),
+  host_config~ : CapsuleConfig,
 ) -> Result[
   (
     @engine.TimelineEngine[
@@ -545,6 +619,48 @@ pub fn load_capsule_preserving_save_config(
         ) {
         Err(e) => Err(e)
         Ok(restored) => Ok((restored, effective_limit))
+      }
+    }
+  }
+}
+
+///|
+/// Explicit, opt-in migration helper upgrading a valid `rules_version = "0.1.0"` save JSON
+/// to `"0.2.0"` (or re-validating an already `"0.2.0"` save) against trusted `host_config`.
+/// Rejects legacy saves whose historical actions violate the tightened `0.2.0` rules
+/// (for example `SleepDays > 36500` or unpaired UTF-16 surrogates) without mutating any session.
+pub fn migrate_capsule_save_0_1_to_0_2(
+  raw : String,
+  host_config~ : CapsuleConfig,
+) -> Result[String, @engine.EngineError] {
+  match decode_save_json(raw) {
+    Err(e) => Err(e)
+    Ok(save_data) => {
+      if save_data.story_id != "demo.time_capsule" {
+        return Err(
+          SaveStoryMismatch(
+            "expected story_id=demo.time_capsule, got " + save_data.story_id,
+          ),
+        )
+      }
+      let candidate_json = if save_data.rules_version == "0.1.0" {
+        encode_save_json({
+          ..save_data,
+          rules_version: current_capsule_rules_version,
+        })
+      } else if save_data.rules_version == current_capsule_rules_version {
+        raw
+      } else {
+        return Err(
+          SaveVersionMismatch(
+            "unsupported rules_version for migration: " +
+            save_data.rules_version,
+          ),
+        )
+      }
+      match load_capsule_preserving_save_config(candidate_json, host_config~) {
+        Err(e) => Err(e)
+        Ok((restored, _)) => Ok(encode_save_json(restored.save()))
       }
     }
   }

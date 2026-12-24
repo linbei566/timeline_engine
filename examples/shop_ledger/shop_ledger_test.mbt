@@ -76,4 +76,10 @@ test "audit: excessive price rejected and 64-bit revenue never wraps negative" {
   assert_true(e.advance_minutes(530) is Ok(_))
   assert_eq(e.view().world.cash, 3000200L)
   assert_false(e.view().world.bankrupt)
+  // Older rules_version 0.1.0 is rejected with SaveVersionMismatch rather than silently failing preconditions
+  let legacy_save = { ..e.save(), rules_version: "0.1.0", }
+  assert_true(
+    @engine.TimelineEngine::load(@shop_ledger.shop_story_rules(), legacy_save)
+    is Err(SaveVersionMismatch(_)),
+  )
 }
