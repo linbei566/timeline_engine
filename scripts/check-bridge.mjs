@@ -8,8 +8,12 @@ import {
   STORAGE_KEYS,
   LEGACY_KEYS,
   GUIDE_TAB_LOG_PREFIX,
+  MAX_PEER_TAB_LOGS,
+  createEmptyGuide,
   createGuideController,
   loadMergedGuide,
+  mergeGuideInto,
+  sanitizeGuide,
   migrateLegacyStorage,
   clearDemoStorage,
   listStorageKeys,
@@ -37,6 +41,28 @@ function probe(name, fn) {
     failures++;
     console.log('FAIL', name, e.message.slice(0, 260));
   }
+}
+
+async function probeAsync(name, fn) {
+  try {
+    await fn();
+    console.log('PASS', name);
+  } catch (e) {
+    failures++;
+    console.log('FAIL', name, e.message.slice(0, 260));
+  }
+}
+
+function makeMockLocks() {
+  const chains = new Map();
+  return {
+    request(name, cb) {
+      const prev = chains.get(name) || Promise.resolve();
+      const next = prev.then(() => cb());
+      chains.set(name, next.catch(() => {}));
+      return next;
+    },
+  };
 }
 
 function makeMockStorage(initial = {}) {
@@ -438,7 +464,8 @@ probe('19. live WriteAnswer cap and tc_export_save are symmetric with tc_import_
   assert.equal(reimp.state.world.answer, maxAns);
 });
 
-probe('20. repeated refreshes / distinct tabIds reclaim tab logs and keep storage keys bounded', () => {
+await probeAsync('20. repeated refreshes keep tab logs bounded without locks and reclaim to 0 with navigator.locks', async () => {
+  // 20a. Without navigator.locks: tab logs stay strictly bounded <= MAX_PEER_TAB_LOGS across many refreshes
   const storage = makeMockStorage();
   for (let i = 0; i < 10; i++) {
     const ctrl = createGuideController({ storage, locks: null, tabId: `refresh_tab_${i}` });
@@ -448,7 +475,10 @@ probe('20. repeated refreshes / distinct tabIds reclaim tab logs and keep storag
     assert.equal(res.ok, true);
   }
   const tabLogs = listStorageKeys(storage).filter((k) => k.startsWith(GUIDE_TAB_LOG_PREFIX));
-  assert.equal(tabLogs.length, 0, `expected 0 lingering tab logs, found ${tabLogs.length}`);
+  assert.ok(
+    tabLogs.length <= MAX_PEER_TAB_LOGS,
+    `expected <= ${MAX_PEER_TAB_LOGS} bounded tab logs without locks, found ${tabLogs.length}`,
+  );
   const merged = loadMergedGuide(storage);
   assert.equal(merged.nodes.root.children.length, 10);
 
@@ -462,10 +492,234 @@ probe('20. repeated refreshes / distinct tabIds reclaim tab logs and keep storag
   );
   const sweeper = createGuideController({ storage, locks: null, tabId: 'sweeper_tab' });
   sweeper.recordPath([{ key: 'ask_favorite', label: '问同桌最爱吃什么' }]);
-  const tabLogsAfter = listStorageKeys(storage).filter((k) => k.startsWith(GUIDE_TAB_LOG_PREFIX));
-  assert.equal(tabLogsAfter.length, 0);
+  assert.equal(storage.getItem(`${GUIDE_TAB_LOG_PREFIX}crashed_tab`), null);
   const finalGuide = loadMergedGuide(storage);
   assert.equal(finalGuide.nodes.root.children.length, 12);
+
+  // 20b. With navigator.locks: compaction + tab-log reclamation run strictly inside the lock -> 0 lingering keys
+  const lockStorage = makeMockStorage();
+  const locks = makeMockLocks();
+  for (let i = 0; i < 6; i++) {
+    const ctrl = createGuideController({ storage: lockStorage, locks, tabId: `lock_tab_${i}` });
+    const res = ctrl.recordPath([
+      { key: `write_answer:"locked_${i}"`, label: `写下答案「locked_${i}」` },
+    ]);
+    assert.equal(res.ok, true);
+    await ctrl.flush();
+  }
+  const lockedTabLogs = listStorageKeys(lockStorage).filter((k) => k.startsWith(GUIDE_TAB_LOG_PREFIX));
+  assert.equal(lockedTabLogs.length, 0, `expected 0 lingering tab logs with locks, found ${lockedTabLogs.length}`);
+  assert.equal(loadMergedGuide(lockStorage).nodes.root.children.length, 6);
+});
+
+probe('21. 4096-memory valid save rejects live memory overflow and rolls back cleanly without poisoning tc_export_save', () => {
+  ok(b.tc_reset(0));
+  ok(b.tc_sleep_days(1));
+  const base = snapshot();
+  const mems4096 = [];
+  for (let i = 0; i < 4096; i++) {
+    mems4096.push({ kind: 'knows_favorite', food: `m_${i}` });
+  }
+  const imp = JSON.parse(b.tc_import_save(JSON.stringify({ ...base, memories: mems4096 })));
+  assert.equal(imp.ok, true, imp.error);
+  assert.equal(imp.state.memories.length, 4096);
+
+  // Live tc_ask_favorite would push memories to 4097 -> must fail atomically and roll back clock/actions/memories
+  const askRes = JSON.parse(b.tc_ask_favorite());
+  assert.equal(askRes.ok, false);
+  assert.equal(askRes.state.current_time, '2012-07-28 14:00');
+  assert.equal(askRes.state.memories.length, 4096);
+  assert.equal(JSON.parse(b.tc_export_save()).ok, true);
+
+  // Jumping to 2026 does not add memories -> succeeds; tc_open_capsule would add 4097th memory -> rejected & rolled back
+  ok(b.tc_jump_date('2026-07-28'));
+  const openRes = JSON.parse(b.tc_open_capsule());
+  assert.equal(openRes.ok, false);
+  assert.equal(openRes.state.memories.length, 4096);
+  const expAfter = JSON.parse(b.tc_export_save());
+  assert.equal(expAfter.ok, true);
+  assert.equal(JSON.parse(b.tc_import_save(expAfter.save_json)).ok, true);
+});
+
+probe('22. near-2MB valid save rejects live action exceeding max_save_json_chars and rolls back cleanly', () => {
+  ok(b.tc_reset(0));
+  ok(b.tc_sleep_days(1));
+  const base = snapshot();
+  // Each memory uses 200-char well-formed string with control chars (\u0001 -> 6 JSON chars) ~1215 bytes
+  const pad195 = '\u0001'.repeat(195);
+  const mems = [];
+  for (let i = 0; i < 1660; i++) {
+    const tag = String(i).padStart(5, '0');
+    mems.push({ kind: 'knows_favorite', food: tag + pad195 });
+  }
+  let candidate = JSON.stringify({ ...base, memories: mems });
+  while (candidate.length > 1999900) {
+    mems.pop();
+    candidate = JSON.stringify({ ...base, memories: mems });
+  }
+  // Top up with one small memory so serialized size lands within 200 chars of 2,000,000
+  const remaining = 1999850 - candidate.length;
+  if (remaining > 50) {
+    const fillLen = Math.min(190, Math.floor((remaining - 42) / 6));
+    if (fillLen > 0) {
+      mems.push({ kind: 'knows_favorite', food: 'P' + '\u0001'.repeat(fillLen) });
+      candidate = JSON.stringify({ ...base, memories: mems });
+    }
+  }
+  assert.ok(
+    candidate.length >= 1999200 && candidate.length <= 1999950,
+    `expected crafted save near 2MB, got ${candidate.length}`,
+  );
+  const imp = JSON.parse(b.tc_import_save(candidate));
+  assert.equal(imp.ok, true, imp.error);
+
+  // Adding a 200-char control-char WriteAnswer adds ~1330 JSON chars -> crosses 2,000,000 -> must fail & roll back
+  const overAct = JSON.parse(b.tc_write_answer('X' + '\u0001'.repeat(199)));
+  assert.equal(overAct.ok, false);
+  assert.equal(overAct.state.current_time, '2012-07-28 14:00');
+  assert.equal(overAct.state.world.answer, null);
+  const exp = JSON.parse(b.tc_export_save());
+  assert.equal(exp.ok, true);
+  assert.equal(JSON.parse(b.tc_import_save(exp.save_json)).ok, true);
+});
+
+probe('23. OpenCapsule disambiguates blank capsule from literal placeholder answer', () => {
+  ok(b.tc_reset(0));
+  ok(b.tc_jump_date('2026-07-28'));
+  const emptyObs = JSON.parse(b.tc_open_capsule());
+  assert.equal(emptyObs.ok, true);
+  assert.equal(emptyObs.observation.fact_id, 'capsule_open:no_debt:empty');
+  assert.equal(emptyObs.state.memories.length, 1);
+  assert.equal(emptyObs.state.memories[0].answer, '');
+  assert.equal(emptyObs.state.memories[0].display_answer, '（未填写答案）');
+
+  ok(b.tc_jump_date('2012-07-27'));
+  ok(b.tc_sleep_days(1));
+  ok(b.tc_write_answer('（未填写答案）'));
+  ok(b.tc_jump_date('2026-07-28'));
+  const litObs = JSON.parse(b.tc_open_capsule());
+  assert.equal(litObs.ok, true);
+  assert.equal(litObs.observation.fact_id, 'capsule_open:no_debt:val:（未填写答案）');
+  assert.equal(litObs.state.memories.length, 2);
+});
+
+await probeAsync('24. multi-tab interleaved stale primary overwrite never loses branches (both without and with locks)', async () => {
+  // 24a. Without locks: simulate exact race where Tab B reads rev=0, Tab A completes write, Tab B overwrites primary with stale rev=1
+  const s1 = makeMockStorage();
+  const tabA = createGuideController({ storage: s1, locks: null, tabId: 'tab_A' });
+  const stalePrimaryB = createEmptyGuide();
+  stalePrimaryB.rev = 1;
+  stalePrimaryB.lastWriter = 'tab_B';
+  stalePrimaryB.nextId = 2;
+  stalePrimaryB.nodes.root.children.push('n1');
+  stalePrimaryB.nodes.n1 = {
+    id: 'n1',
+    parentId: 'root',
+    kind: 'action',
+    stepKey: 'write_answer:"B"',
+    label: '写下答案「B」',
+    children: [],
+  };
+
+  assert.equal(tabA.recordPath([{ key: 'write_answer:"A"', label: '写下答案「A」' }]).ok, true);
+  // Stale Tab B clobbers primary right after Tab A finishes
+  s1.setItem(STORAGE_KEYS.guide, JSON.stringify(stalePrimaryB));
+  const recovered = loadMergedGuide(s1);
+  const labels = recovered.nodes.root.children.map((id) => recovered.nodes[id].label).sort();
+  assert.deepEqual(labels, ['写下答案「A」', '写下答案「B」']);
+
+  // 24b. With navigator.locks: concurrent writes serialize cleanly with 0 lost branches and 0 lingering tab logs
+  const s2 = makeMockStorage();
+  const locks = makeMockLocks();
+  const lA = createGuideController({ storage: s2, locks, tabId: 'lock_A' });
+  const lB = createGuideController({ storage: s2, locks, tabId: 'lock_B' });
+  assert.equal(lA.recordPath([{ key: 'write_answer:"A"', label: '写下答案「A」' }]).ok, true);
+  assert.equal(lB.recordPath([{ key: 'write_answer:"B"', label: '写下答案「B」' }]).ok, true);
+  await Promise.all([lA.flush(), lB.flush()]);
+  const lockMerged = loadMergedGuide(s2);
+  const lockLabels = lockMerged.nodes.root.children.map((id) => lockMerged.nodes[id].label).sort();
+  assert.deepEqual(lockLabels, ['写下答案「A」', '写下答案「B」']);
+  const leftKeys = listStorageKeys(s2).filter((k) => k.startsWith(GUIDE_TAB_LOG_PREFIX));
+  assert.equal(leftKeys.length, 0);
+});
+
+probe('25. guide reports truncated=true on 10000-node merge and resists prototype/malformed node injection', () => {
+  // 25a. 9999 existing nodes + 3-step peer write must report truncated: true (never clobbered by reload)
+  const storage = makeMockStorage();
+  const big = createEmptyGuide();
+  let cur = 'root';
+  for (let i = 1; i <= 9998; i++) {
+    const id = `n${i}`;
+    big.nodes[cur].children.push(id);
+    big.nodes[id] = {
+      id,
+      parentId: cur,
+      kind: 'action',
+      stepKey: `s_${i}`,
+      label: `步 ${i}`,
+      children: [],
+    };
+    cur = id;
+  }
+  big.nextId = 9999; // 9999 nodes total including root
+  storage.setItem(STORAGE_KEYS.guide, JSON.stringify(big));
+  const ctrl = createGuideController({ storage, locks: null, tabId: 'trunc_tab' });
+  const res = ctrl.recordPath([
+    { key: 'extra_1', label: '额外 1' },
+    { key: 'extra_2', label: '额外 2' },
+    { key: 'extra_3', label: '额外 3' },
+  ]);
+  assert.equal(res.ok, true);
+  assert.equal(res.truncated, true);
+
+  // 25b. mergeGuideInto & loadMergedGuide safely ignore prototype keys and malformed entries
+  const target = createEmptyGuide();
+  mergeGuideInto(target, {
+    nodes: {
+      root: { id: 'root', kind: 'root', label: 'r', children: ['__proto__', 'constructor', 'bad', 'ok1'] },
+      bad: { id: 'bad', kind: 123, label: null, children: [] },
+      ok1: { id: 'ok1', kind: 'action', stepKey: 'seal_capsule', label: '封存时间胶囊', children: [] },
+    },
+  });
+  assert.equal(target.nodes.root.children.length, 1);
+  const dirtyStorage = makeMockStorage({
+    [`${GUIDE_TAB_LOG_PREFIX}bad_peer`]: JSON.stringify({
+      updatedAt: Date.now(),
+      entries: [
+        { actions: [null, { key: 123, label: 'x' }, { key: 'make_bet', label: '打赌' }], outcome: { fact_id: 9 } },
+      ],
+    }),
+  });
+  const safeMerged = loadMergedGuide(dirtyStorage);
+  assert.equal(safeMerged.nodes.root.children.length, 1);
+});
+
+probe('26. wide-branch guide with 2500 direct children sanitizes and merges in O(K) without leaking internal indices', () => {
+  const wide = createEmptyGuide();
+  for (let i = 0; i < 2500; i++) {
+    const id = `w${i}`;
+    wide.nodes.root.children.push(id);
+    wide.nodes[id] = {
+      id,
+      parentId: 'root',
+      kind: 'action',
+      stepKey: `write_answer:"w_${i}"`,
+      label: `写下答案「w_${i}」`,
+      children: [],
+    };
+  }
+  wide.nextId = 2501;
+  const t0 = Date.now();
+  const sanitized = sanitizeGuide(wide);
+  const dst = createEmptyGuide();
+  mergeGuideInto(dst, sanitized);
+  mergeGuideInto(dst, sanitized); // second merge exercises O(1) dedup hits across all 2500 siblings
+  const elapsedMs = Date.now() - t0;
+  assert.equal(dst.nodes.root.children.length, 2500);
+  const serialized = JSON.stringify(dst.nodes);
+  assert.equal(serialized.includes('_childIndex'), false);
+  assert.equal(serialized.includes('_legacyIndex'), false);
+  assert.ok(elapsedMs < 300, `expected O(K) wide merge < 300ms, took ${elapsedMs}ms`);
 });
 
 process.exitCode = failures ? 1 : 0;

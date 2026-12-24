@@ -112,6 +112,7 @@ export function isValidGuideShape(parsed) {
       typeof parsed === 'object' &&
       parsed.nodes &&
       typeof parsed.nodes === 'object' &&
+      Object.hasOwn(parsed.nodes, 'root') &&
       parsed.nodes.root &&
       typeof parsed.nodes.root === 'object',
   );
@@ -167,7 +168,46 @@ export function inferLegacyStepKey(srcId, child) {
 }
 
 /**
- * Ensure a child node exists under `parentId` keyed structurally by `(kind, stepKey)`.
+ * Lazily build non-enumerable O(1) lookup maps on a parent node so wide branches
+ * (thousands of direct children) never degrade to O(K^2) linear scans, while remaining
+ * completely invisible to `JSON.stringify`.
+ */
+function ensureParentIndices(guide, parent) {
+  if (parent._childIndex instanceof Map && parent._legacyIndex instanceof Map) {
+    return { childIndex: parent._childIndex, legacyIndex: parent._legacyIndex };
+  }
+  const childIndex = new Map();
+  const legacyIndex = new Map();
+  if (Array.isArray(parent.children)) {
+    for (const cid of parent.children) {
+      if (typeof cid !== 'string' || !Object.hasOwn(guide.nodes, cid)) continue;
+      const c = guide.nodes[cid];
+      if (!c || typeof c !== 'object') continue;
+      const ck = `${c.kind}\0${c.stepKey}`;
+      if (!childIndex.has(ck)) childIndex.set(ck, cid);
+      if (c.legacyKey === true) {
+        const lk = `${c.kind}\0${c.label}`;
+        if (!legacyIndex.has(lk)) legacyIndex.set(lk, cid);
+      }
+    }
+  }
+  Object.defineProperty(parent, '_childIndex', {
+    value: childIndex,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  Object.defineProperty(parent, '_legacyIndex', {
+    value: legacyIndex,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  return { childIndex, legacyIndex };
+}
+
+/**
+ * Ensure a child node exists under `parentId` keyed structurally by `(kind, stepKey)` in O(1).
  * Upgrades matching `legacyKey` nodes in-place so migrated v1 nodes never split into duplicate branches.
  * Enforces `MAX_GUIDE_NODES` cleanly (reporting `{ id, truncated }` rather than silently dropping deep paths).
  */
@@ -179,16 +219,23 @@ export function ensureChildInGuide(
   label,
   legacyKey = false,
 ) {
+  if (typeof parentId !== 'string' || !Object.hasOwn(guide.nodes, parentId)) {
+    return { id: parentId, truncated: false };
+  }
   const parent = guide.nodes[parentId];
   if (!parent || !Array.isArray(parent.children)) {
     return { id: parentId, truncated: false };
   }
 
-  for (const existingId of parent.children) {
+  const { childIndex, legacyIndex } = ensureParentIndices(guide, parent);
+  const canonicalKey = `${kind}\0${stepKey}`;
+  const existingId = childIndex.get(canonicalKey);
+  if (existingId !== undefined && Object.hasOwn(guide.nodes, existingId)) {
     const existing = guide.nodes[existingId];
     if (existing && existing.kind === kind && existing.stepKey === stepKey) {
       existing.label = label;
       if (!legacyKey && existing.legacyKey) {
+        legacyIndex.delete(`${existing.kind}\0${existing.label}`);
         delete existing.legacyKey;
       }
       return { id: existingId, truncated: false };
@@ -197,17 +244,22 @@ export function ensureChildInGuide(
 
   // Upgrade unrecognized legacy fallback node in-place when canonical record arrives
   if (!legacyKey) {
-    for (const existingId of parent.children) {
-      const existing = guide.nodes[existingId];
+    const legacyLookupKey = `${kind}\0${label}`;
+    const legacyId = legacyIndex.get(legacyLookupKey);
+    if (legacyId !== undefined && Object.hasOwn(guide.nodes, legacyId)) {
+      const existing = guide.nodes[legacyId];
       if (
         existing &&
         existing.legacyKey === true &&
         existing.kind === kind &&
         existing.label === label
       ) {
+        childIndex.delete(`${existing.kind}\0${existing.stepKey}`);
+        legacyIndex.delete(legacyLookupKey);
         existing.stepKey = stepKey;
         delete existing.legacyKey;
-        return { id: existingId, truncated: false };
+        childIndex.set(canonicalKey, legacyId);
+        return { id: legacyId, truncated: false };
       }
     }
   }
@@ -236,6 +288,11 @@ export function ensureChildInGuide(
   guide.nodes[id] = node;
   guide._nodeCount = nodeCount + 1;
   parent.children.push(id);
+  childIndex.set(canonicalKey, id);
+  if (legacyKey) {
+    const lk = `${kind}\0${label}`;
+    if (!legacyIndex.has(lk)) legacyIndex.set(lk, id);
+  }
   return { id, truncated: false };
 }
 
@@ -260,6 +317,7 @@ export function sanitizeGuide(parsed) {
 
   while (stack.length > 0) {
     const { srcId, dstId } = stack.pop();
+    if (!Object.hasOwn(parsed.nodes, srcId)) continue;
     const srcNode = parsed.nodes[srcId];
     if (!srcNode || typeof srcNode !== 'object') continue;
     const children = Array.isArray(srcNode.children) ? srcNode.children : [];
@@ -267,7 +325,13 @@ export function sanitizeGuide(parsed) {
     // Push in reverse so child order matches original left-to-right insertion order
     const nextFrames = [];
     for (const childId of children) {
-      if (typeof childId !== 'string' || visited.has(childId)) continue;
+      if (
+        typeof childId !== 'string' ||
+        visited.has(childId) ||
+        !Object.hasOwn(parsed.nodes, childId)
+      ) {
+        continue;
+      }
       const child = parsed.nodes[childId];
       if (!child || typeof child !== 'object') continue;
       if (typeof child.label !== 'string' || typeof child.kind !== 'string') continue;
@@ -306,14 +370,22 @@ export function mergeGuideInto(target, source) {
 
   while (stack.length > 0) {
     const { srcId, dstId } = stack.pop();
+    if (!Object.hasOwn(source.nodes, srcId)) continue;
     const srcNode = source.nodes[srcId];
     if (!srcNode || !Array.isArray(srcNode.children)) continue;
 
     const nextFrames = [];
     for (const childId of srcNode.children) {
-      if (typeof childId !== 'string' || visited.has(childId)) continue;
+      if (
+        typeof childId !== 'string' ||
+        visited.has(childId) ||
+        !Object.hasOwn(source.nodes, childId)
+      ) {
+        continue;
+      }
       const child = source.nodes[childId];
       if (!child || typeof child !== 'object') continue;
+      if (typeof child.label !== 'string' || typeof child.kind !== 'string') continue;
       visited.add(childId);
       const { stepKey, legacyKey } = inferLegacyStepKey(childId, child);
       const res = ensureChildInGuide(
@@ -336,15 +408,31 @@ export function mergeGuideInto(target, source) {
 export function applyPathToGuide(guide, actions, witnessedOutcome = null) {
   let cursor = guide.rootId;
   let truncated = false;
-  for (const act of actions) {
-    const res = ensureChildInGuide(guide, cursor, 'action', act.key, act.label, false);
-    cursor = res.id;
-    if (res.truncated) {
-      truncated = true;
-      break;
+  if (Array.isArray(actions)) {
+    for (const act of actions) {
+      if (
+        !act ||
+        typeof act !== 'object' ||
+        typeof act.key !== 'string' ||
+        typeof act.label !== 'string'
+      ) {
+        continue;
+      }
+      const res = ensureChildInGuide(guide, cursor, 'action', act.key, act.label, false);
+      cursor = res.id;
+      if (res.truncated) {
+        truncated = true;
+        break;
+      }
     }
   }
-  if (!truncated && witnessedOutcome) {
+  if (
+    !truncated &&
+    witnessedOutcome &&
+    typeof witnessedOutcome === 'object' &&
+    typeof witnessedOutcome.fact_id === 'string' &&
+    typeof witnessedOutcome.summary === 'string'
+  ) {
     const res = ensureChildInGuide(
       guide,
       cursor,
@@ -424,12 +512,36 @@ export function createGuideController({
   let guide = loadMergedGuide(storage);
   let writeChain = Promise.resolve();
 
+  function pruneCompactedLocalEntries(currentTime) {
+    if (localEntries.length === 0) return;
+    const kept = [];
+    for (const entry of localEntries) {
+      if (entry.compactedAt == null) {
+        entry.compactedAt = currentTime;
+      }
+      if (currentTime - entry.compactedAt < STALE_TAB_LOG_MS) {
+        kept.push(entry);
+      }
+    }
+    localEntries = kept.length > 32 ? kept.slice(kept.length - 32) : kept;
+    if (localEntries.length === 0) {
+      safeStorageRemove(tabKey, storage);
+    } else {
+      safeStorageSet(
+        tabKey,
+        JSON.stringify({ updatedAt: currentTime, entries: localEntries }),
+        storage,
+      );
+    }
+  }
+
   function sweepMergedPeerLogs(peerSnapshots, insideLock) {
     const currentTime = now();
     const sortedPeers = Array.from(peerSnapshots.entries()).sort(
       (a, b) => a[1].updatedAt - b[1].updatedAt,
     );
-    let remainingCount = sortedPeers.length;
+    let totalActiveLogs =
+      sortedPeers.length + (insideLock || localEntries.length === 0 ? 0 : 1);
     for (const [peerKey, snap] of sortedPeers) {
       if (peerKey === tabKey) continue;
       const currentRaw = safeStorageGet(peerKey, storage);
@@ -438,25 +550,28 @@ export function createGuideController({
         continue;
       }
       const isStale = currentTime - snap.updatedAt >= STALE_TAB_LOG_MS;
-      const overCap = remainingCount > MAX_PEER_TAB_LOGS;
+      const overCap = totalActiveLogs > MAX_PEER_TAB_LOGS;
       if (insideLock || isStale || overCap) {
         safeStorageRemove(peerKey, storage);
-        remainingCount--;
+        totalActiveLogs--;
       }
     }
   }
 
+  function writeAheadTabLog() {
+    if (localEntries.length === 0) return { ok: true };
+    return safeStorageSet(
+      tabKey,
+      JSON.stringify({ updatedAt: now(), entries: localEntries }),
+      storage,
+    );
+  }
+
   function compactOnceSync(insideLock = false) {
     // 1. Write-ahead this tab's pending entries to its disjoint key FIRST
-    if (localEntries.length > 0) {
-      const tabWrite = safeStorageSet(
-        tabKey,
-        JSON.stringify({ updatedAt: now(), entries: localEntries }),
-        storage,
-      );
-      if (!tabWrite.ok) {
-        return { ok: false, error: tabWrite.error, guide };
-      }
+    const tabWrite = writeAheadTabLog();
+    if (!tabWrite.ok) {
+      return { ok: false, error: tabWrite.error, guide, truncated: Boolean(guide._truncated) };
     }
 
     // 2. Read-merge-write primary guide with optimistic rev + lastWriter check
@@ -483,6 +598,7 @@ export function createGuideController({
       const diskPrimary = loadRawPrimaryGuide(storage);
       const merged = loadMergedGuide(storage);
       mergeGuideInto(merged, guide);
+      const wasTruncated = Boolean(merged._truncated);
       merged.rev = Math.max(diskPrimary.rev || 0, merged.rev || 0) + 1;
       merged.lastWriter = tabId;
 
@@ -499,13 +615,23 @@ export function createGuideController({
       // Verify our revision & writer landed before reclaiming write-ahead logs
       const checkPrimary = loadRawPrimaryGuide(storage);
       if (checkPrimary.rev === merged.rev && checkPrimary.lastWriter === tabId) {
-        // Reclaim our own write-ahead log immediately so refreshes never leak keys
-        localEntries = [];
-        safeStorageRemove(tabKey, storage);
+        if (insideLock) {
+          // Under exclusive navigator.locks, primary write cannot race another tab: reclaim immediately
+          localEntries = [];
+          safeStorageRemove(tabKey, storage);
+        } else {
+          // Without locks, keep fresh entries in tabKey during the race window so a concurrent
+          // stale primary overwrite from another tab can never lose this branch.
+          pruneCompactedLocalEntries(now());
+        }
         // Sweep any stale/excess peer logs whose exact snapshot was merged
         sweepMergedPeerLogs(peerSnapshots, insideLock);
         guide = loadMergedGuide(storage);
-        return { ok: true, guide, truncated: Boolean(guide._truncated) };
+        return {
+          ok: true,
+          guide,
+          truncated: wasTruncated || Boolean(guide._truncated),
+        };
       }
     }
 
@@ -514,6 +640,7 @@ export function createGuideController({
       ok: false,
       error: lastErr || '并发写入冲突，已保留本页记录等待同步',
       guide,
+      truncated: Boolean(guide._truncated),
     };
   }
 
@@ -531,22 +658,46 @@ export function createGuideController({
 
     const sig = JSON.stringify({ a: cleanActions, o: cleanOutcome });
     if (!localEntries.some((e) => e.sig === sig)) {
-      localEntries.push({ sig, actions: cleanActions, outcome: cleanOutcome });
+      localEntries.push({
+        sig,
+        actions: cleanActions,
+        outcome: cleanOutcome,
+        compactedAt: null,
+      });
     }
     const { truncated } = applyPathToGuide(guide, cleanActions, cleanOutcome);
 
-    const syncResult = compactOnceSync(false);
     if (locks && typeof locks.request === 'function') {
+      // With Web Locks: write ONLY our disjoint tab log synchronously (crash durability)
+      // and perform primary compaction + tab-log reclamation strictly INSIDE the exclusive lock.
+      const tabWrite = writeAheadTabLog();
+      if (!tabWrite.ok) {
+        return {
+          ok: false,
+          error: tabWrite.error,
+          truncated: truncated || Boolean(guide._truncated),
+          guide,
+        };
+      }
       writeChain = writeChain
         .then(() =>
           locks.request('mbt_timeline_guide_v2_lock', async () => {
-            compactOnceSync(true);
+            return compactOnceSync(true);
           }),
         )
         .catch(() => {
-          // ignore lock rejection; synchronous write already handled durability
+          // fallback if lock request fails; write-ahead tabKey already preserved durability
+          return { ok: false, guide, truncated: Boolean(guide._truncated) };
         });
+      return {
+        ok: true,
+        error: undefined,
+        truncated: truncated || Boolean(guide._truncated),
+        guide,
+      };
     }
+
+    const syncResult = compactOnceSync(false);
     return {
       ok: syncResult.ok,
       error: syncResult.error,
