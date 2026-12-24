@@ -242,3 +242,19 @@ test "asking without rewinding rejects same-timeline bet; rewinding restores bet
   assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
   assert_eq(eng.view().world.debt, DeskMateOwesPlayer)
 }
+
+///|
+test "sealing before asking allows betting afterwards since answer is already locked" {
+  let eng = @time_capsule.start_capsule_session()
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  // Write "香蕉" and seal BEFORE asking desk mate
+  assert_true(eng.act(WriteAnswer("香蕉")) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  assert_false(eng.view().world.sealed_after_asking)
+  // Ask desk mate afterwards -> allowed to bet since capsule was already sealed
+  assert_true(eng.act(AskDeskMateFavorite) is Ok(_))
+  assert_true(eng.act(MakeColaBet) is Ok(_))
+  assert_true(eng.view().world.bet_placed)
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng.view().world.debt, PlayerOwesDeskMate)
+}

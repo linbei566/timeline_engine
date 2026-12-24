@@ -37,6 +37,7 @@ pub(all) struct CapsuleWorld {
   debt : ColaDebt
   desk_mate_favorite : String
   told_favorite_in_this_timeline : Bool
+  sealed_after_asking : Bool
   chat_log : Array[ChatMessage]
   death_at : @engine.GameTime?
 }
@@ -134,6 +135,7 @@ pub fn capsule_story_rules(
         debt: NoDebt,
         desk_mate_favorite: "苹果",
         told_favorite_in_this_timeline: false,
+        sealed_after_asking: false,
         chat_log: [],
         death_at: config.death_at,
       }
@@ -298,11 +300,11 @@ pub fn capsule_story_rules(
             Err("必须先封存时间胶囊，才能和同桌打赌")
           } else if world.bet_placed {
             Err("赌约已经成立，无需重复打赌")
-          } else if world.told_favorite_in_this_timeline {
+          } else if world.sealed_after_asking {
             Err(
-              "同桌笑着拒绝了打赌：「刚亲口告诉你我爱吃" +
+              "同桌笑着拒绝了打赌：「你封存前刚听完我说爱吃" +
               world.desk_mate_favorite +
-              "，现在才来赌，想白嫖可乐啊？」",
+              "，抄完答案才来赌，想白嫖可乐啊？」",
             )
           } else {
             Ok({ duration_minutes: 10, committed_payload: MakeColaBet, })
@@ -342,7 +344,11 @@ pub fn capsule_story_rules(
           }
         SealCapsule =>
           {
-            world: { ..world, capsule_status: Sealed, },
+            world: {
+              ..world,
+              capsule_status: Sealed,
+              sealed_after_asking: world.told_favorite_in_this_timeline,
+            },
             summary: "封存了时间胶囊",
           }
         MakeColaBet => {
