@@ -85,9 +85,9 @@ flowchart LR
 - **问题 C（存档伪造标志绕过截止点）**：如果 `load()` 盲信存档里保存的 `after_minute_events` 布尔值，恶意修改为 `false` 就能在 `AutoEventsFirst` 下把 `13:50 -> 14:00` 动作塞到 `14:00` 公开事件之前执行。
 
 **根治方案**：
-1. 引入严格单调递增的 `watermark`，live 推进与 `replay_world_to` / `replay_and_validate_to` 共用同一套窗口筛选语义；
+1. 引入严格单调递增的 **无钳位 `Int64` epoch 分钟水位**（彻底消除 `9999-12-31 23:59` 触顶钳位），并使用 `Map[String, Bool]` 哈希查重与原地 shadow 缓冲消除密集事件 `O(E³)` 瓶颈（实测 `E=1000` 从 `6,458 ms` 降至 `107 ms`，提速 60×）；
 2. 抽取统一的确定性派生函数 `expected_after_minute_events(policy, started_at, completed_at)`，live 写入与 `load()` 校验必须完全一致，彻底消灭伪造空间；
-3. 动作耗时与 `completed_at.date() <= rules.max_date` 在所有策略（包括 `ApplyAtStart`）下统一由 `load()` 与 `replay_and_validate_to()` 强制校验。
+3. `load()` 校验 `StoryRules` 合法性（并对外提供 `TimelineEngine::try_start`）、在所有策略下统一校验 `completed_at.date() <= rules.max_date`，并借助 `A : Eq` 要求 `prepare_action` 返回的 `committed_payload == rec.payload`，阻止非规范载荷混入存档。
 
 ### 3.3 事务性试算、Shadow World 隔离与两阶段动作复验
 
@@ -115,14 +115,14 @@ sequenceDiagram
 
 - **绝不让不可信存档自选规则**：`load_capsule_preserving_save_config(raw, host_config~)` 将 `host_config` 设为**编译期必填参数**，策略 `policy`、`death_at`、`enable_evening_messages`、`max_date` 一律锚定宿主可信配置；穿越额度按宿主与存档**两者取更严格**执行，且在桥接层用 `Ref[Int32?]` 把 `Some(0)`（零次额度）与 `None`（无限额度）彻底分离，杜绝哨兵碰撞穿透。
 - **规则收窄必升版本 + 显式迁移**：示例业务收窄输入上限时同步升 `rules_version` 到 `"0.2.0"`，直读 `"0.1.0"` 明确报 `SaveVersionMismatch`，另提供只读显式迁移器 `migrate_capsule_save_0_1_to_0_2`。
-- **三端上限对称与 O(n) 抗卡死**：`max_answer_chars = 200`、`max_saved_actions = 4096`、`max_saved_memories = 4096`、`max_save_json_chars = 2,000,000` 在 live 入口、`try_encode_save_json` 与 `decode_save_json` 三端一致执行；记忆去重使用碰撞无关的规范键 `Map[String, Bool]` 达到线性 O(n)。
+- **三端上限对称与事务容量保护**：`max_answer_chars = 200`、`max_saved_actions = 4096`、`max_saved_memories = 4096`、`max_save_json_chars = 2,000,000` 在 live 入口、`try_encode_save_json` 与 `decode_save_json`（含 `memories` 字段长度校验）三端一致执行；桥接层使用 O(1) `active_action_count()` / `memory_count()` 消除多余的 `view()` 重放，并在逼近任意上限时自动为活操作做事务回滚守护，确保**任何返回 `ok: true` 的调用都不会使 `tc_export_save()` 失效**。记忆去重使用碰撞无关的规范键 `Map[String, Bool]` 达到线性 O(n)。
 - **UTF-16 完整防线**：校验 `WriteAnswer`、两类 `memories` 及元数据中的孤立代理项（如 `U+DC00`），编码层再叠加 `sanitize_utf16` 兜底，保证任何输入都不触发 JSON 序列化 Panic。
 
 ### 3.5 条件编译 JS FFI 边界守卫与前端持久化工程
 
 - MoonBit 编译到 JS 时，外部 JS 调用者仍可能向 `Int32` / `String` 导出函数传入 `1.5`、`null`、`"3"`、`true`、`Infinity`、`NaN`（导致静默强转或 `BigInt` 抛 `RangeError`）。
 - 本项目利用 `web_bridge/moon.pkg` 的 `targets` 条件编译：JS 后端链接 [guard_js.mbt](../web_bridge/guard_js.mbt) 执行真实 `typeof v === 'number' && Number.isInteger(v)` 守卫，Native / Wasm / Wasm-GC 后端链接零开销静态桩 [guard_nonjs.mbt](../web_bridge/guard_nonjs.mbt)，一套源码全后端零警告通过。
-- 前端 Layer 3 攻略抽离为纯 ESM 模块 [guide_store.js](../web/guide_store.js)：显式栈迭代遍历（取消深度 64 静默截断，支持万级节点保护）、`v1 -> v2` 规范 `stepKey` 原地升级与超限旧备份保护、写前分页日志 + `navigator.locks` + 合并验证后自动回收，做到跨标签不丢分支且长期刷新存储键恒有界。
+- 前端 Layer 3 攻略抽离为纯 ESM 模块 [guide_store.js](../web/guide_store.js)：显式栈迭代遍历（取消深度 64 静默截断，支持万级节点保护与完整 `truncated` 状态回传）、不可枚举 `_childIndex` / `_legacyIndex` 哈希表消除宽分支 `O(K²)`、`Object.hasOwn` 阻断原型污染、`v1 -> v2` 规范 `stepKey` 原地升级与超限旧备份保护；在支持 `navigator.locks` 时严格于互斥锁内合并并回收分页日志（0 残留），在无锁环境下于竞态窗口内保留新鲜分页日志并按上限有界清理，做到多标签交错写入零丢分支。
 
 ---
 
@@ -131,7 +131,7 @@ sequenceDiagram
 | 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
 |---|---|---|
 | **存档安全边界** | 纯客户端存档校验承诺**结构、策略与因果自洽**（杜绝损坏、非法时间、越权策略与不可达状态），不承诺无服务端密钥场景下的防本地修改器作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
-| **泛型载荷可变性** | 引擎跨 API 边界克隆顶层数组/报告容器；泛型 `A`（Action）与 `M`（Memory）约定为不可变值类型（三个内置示例均满足） | 若未来引入可变载荷可追加 `Clone` trait 约束 |
-| **长历史重放复杂度** | 每次 `act` / `advance_minutes` / `view` 从 `origin` 重放，200 步以内单步 `< 5 ms`；500 步全量重放约 `18.9 ms/act`（见 [VERIFICATION.md](./VERIFICATION.md) 实测） | v0.2 引入每 N 步不可变 **Checkpoint 增量快照**，前推 O(1) 增量、回溯仅截断尾部 |
+| **泛型载荷与回调契约** | 引擎跨 API 边界克隆顶层数组/报告容器；泛型 `A`（Action）与 `M`（Memory）约定为不可变值类型；`scheduled_events` / `observe_world` / `can_arrive` / `collect_live_memories` 必须对 `W` 只读，且同历史内不同事件应具有唯一 `id` | 若未来引入可变载荷可追加 `Clone` trait 约束 |
+| **长历史重放复杂度** | 每次 `act` / `advance_minutes` / `view` 从 `origin` 重放，200 步以内单步 `< 4 ms`；500 步全量重放约 `14.4 ms/act`（见 [VERIFICATION.md](./VERIFICATION.md) 实测） | v0.2 引入每 N 步不可变 **Checkpoint 增量快照**，前推 O(1) 增量、回溯仅截断尾部 |
 | **事件调度表达力** | 支持静态与动态状态驱动的 `scheduled_events(world)`；`time_capsule` 的 `death_at` 明确约定为穿越到达边界 | v0.2 可增补内置 `RecurringRule` 周期事件生成器与核心级 Timeline Diff 辅助器 |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |
