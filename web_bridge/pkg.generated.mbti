@@ -34,6 +34,8 @@ pub fn tc_reset(Int32) -> String
 
 pub fn tc_seal_capsule() -> String
 
+pub fn tc_set_acceleration(Bool) -> String
+
 pub fn tc_sleep_days(Int32) -> String
 
 pub fn tc_view() -> String

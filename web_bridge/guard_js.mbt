@@ -11,3 +11,7 @@ extern "js" fn js_is_strict_i32(v : Int32) -> Bool =
 ///|
 extern "js" fn js_is_strict_string(s : String) -> Bool =
   #| (s) => typeof s === 'string'
+
+///|
+extern "js" fn js_is_strict_bool(b : Bool) -> Bool =
+  #| (b) => typeof b === 'boolean'

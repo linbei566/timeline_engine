@@ -13,7 +13,7 @@ flowchart TD
   A["1. 静态门禁<br/>moon check --deny-warn"] --> B["2. 格式化与接口纯净度<br/>moon fmt & moon info<br/>git status --porcelain --untracked-files=all"]
   B --> C["3. 全后端单元测试（55/55）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
   C --> D["4. CLI 端到端冒烟<br/>moon run cmd/main --target js"]
-  D --> E["5. Web 桥接与存储对抗探针（28/28）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
+  D --> E["5. Web 桥接与存储对抗探针（29/29）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
   E --> F["6. 发包清单校验 & 性能基准<br/>moon package --list<br/>moon run cmd/bench --target js --release<br/>node scripts/bench.mjs"]
 ```
 
@@ -35,7 +35,7 @@ moon package --list
 ### 远端 CI 实测记录
 
 - 工作流配置：[`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml)
-- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI 以及 debug/release 双模式 28 项桥接探针；`v0.2.0` 对应 CI [Run #51672397068](https://github.com/linbei566/timeline_engine/actions/runs/51672397068) 全绿）。
+- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI 以及 debug/release 双模式 29 项桥接探针；`v0.2.0` 对应 CI [Run #51672397068](https://github.com/linbei566/timeline_engine/actions/runs/51672397068) 全绿）。
 - `v0.1.0` 与 `v0.2.0` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Release [`v0.2.0`](https://github.com/linbei566/timeline_engine/releases/tag/v0.2.0)），并在全新空白工程通过 `moon add linbei566/timeline_engine` 完成 `js --release` / `wasm-gc --release` / `wasm` 三后端安装实测。
 - **明确未自动化项**：`macos-latest` 因免费 runner 队列频繁超时被设为 `workflow_dispatch` 手动触发，未随每次 push 自动执行。
 
@@ -75,7 +75,7 @@ moon package --list
 | `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **31.0 KiB** (`31,707 B`) | 完整引擎（含 v0.2.0 加速层）+ 时间胶囊 CLI |
 | `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **43.6 KiB** (`44,674 B`) | 线性内存 Wasm 完整引擎 + CLI |
 | `js --release` | `_build/js/release/build/cmd/main/main.js` | **180.3 KiB** (`184,613 B`) | JS CLI 完整演示 |
-| `js --release` (ESM Bridge) | `web/gen/web_bridge.js` | **648.2 KiB** (`663,788 B`) | 含完整 JSON 存档编解码、事务容量保护、版本迁移器、加速遥测与 Web 桥接导出 |
+| `js --release` (ESM Bridge) | `web/gen/web_bridge.js` | **650.7 KiB** (`666,350 B`) | 含完整 JSON 存档编解码、事务容量保护、版本迁移器、加速遥测开关与 Web 桥接导出 |
 
 ### 3.2 `v0.1.0`（全量重放）vs `v0.2.0`（Frontier + Checkpoint 加速）核心实测对比（JS Release）
 
@@ -97,4 +97,4 @@ moon package --list
 | **真实 `time_capsule` 动作历史扩展（每步全量 JSON 视图 + 膨胀 `chat_log`）** | 10 步 / 50 步 / 200 步 / 500 步 | 空载单次：`0.056` / `0.186` / `0.505` / **`1.250 ms/步`**（500 步总耗时 `625.1 ms`）；<br>独立同负载 3 轮交替 A/B 中位数：500 步总耗时 **`3,833 ms` → `1,779 ms`（约 2.15×）** | 桥接层每步全量序列化 1,000 条聊天 + 500 条行动 JSON 本身占大头，因此在 v0.2.0 同步提供 `clock_status` / `world_snapshot` / `actions_since` 轻量读取接口 |
 | **O(n) 记忆去重与存档解码** | 100 / 500 / 2,000 / 4,000 条 | `0.38` / `1.35` / `4.51` / **`8.90 ms`** p50（4,000 条 175 KiB） | 严格线性扩展，消除主线程卡顿 |
 | **独立参考模型 + 跨版本黄金裁判** | 加速开启下 **10,240 组**（**532,466 次**操作，16 策略）+ 冻结 **`v0.1.0 (dd16504)`** 对拍 300 步 | **10,240 / 10,240 全部通过（0 失败，耗时 25s）**；跨版本对拍 **300/300 逐字节一致** | 数学级验证缓存层绝不改变任何因果语义 |
-| **全套 28 项桥接与存储探针** | `node scripts/check-bridge.mjs`（debug & release 双构建） | **28/28 PASS**（双模式全绿） | 覆盖 Frontier/Checkpoint 命中、`actions_since` 回溯重同步、容量回滚、多标签竞态、v1 迁移与目录穿越 |
+| **全套 29 项桥接与存储探针** | `node scripts/check-bridge.mjs`（debug & release 双构建） | **29/29 PASS**（双模式全绿） | 覆盖 Frontier/Checkpoint 命中、运行期加速开关与布尔类型守卫、`actions_since` 回溯重同步、容量回滚、多标签竞态、v1 迁移与目录穿越 |

@@ -404,6 +404,27 @@ let active_max_jumps_ref : Ref[Int32?] = Ref(None)
 let est_save_chars_ref : Ref[Int32] = Ref(512)
 
 ///|
+/// Runtime toggle for v0.2 Incremental Frontier + Checkpoint acceleration (enabled by default).
+let accel_enabled_ref : Ref[Bool] = Ref(true)
+
+///|
+fn apply_accel_preference(
+  eng : @engine.TimelineEngine[
+    @tc.CapsuleWorld,
+    @tc.CapsuleAction,
+    @tc.CapsuleEvent,
+    @tc.CapsuleMemory,
+    @tc.CapsuleObservation,
+  ],
+) -> Unit {
+  if accel_enabled_ref.val {
+    eng.enable_acceleration(@tc.capsule_acceleration_options())
+  } else {
+    eng.disable_acceleration()
+  }
+}
+
+///|
 fn active_capsule_config() -> @tc.CapsuleConfig {
   { ..@tc.CapsuleConfig::default(), max_jumps: active_max_jumps_ref.val, }
 }
@@ -425,7 +446,7 @@ fn rollback_session(
       before_save,
     ) {
     Ok(restored) => {
-      restored.enable_acceleration(@tc.capsule_acceleration_options())
+      apply_accel_preference(restored)
       session_ref.val = restored
     }
     Err(_) => ()
@@ -481,7 +502,11 @@ pub fn tc_reset(max_jumps : Int32) -> String {
     ..@tc.CapsuleConfig::default(),
     max_jumps: limit,
   }
-  session_ref.val = @tc.start_capsule_session(config=cfg)
+  let next_eng = @tc.start_capsule_session(config=cfg)
+  if !accel_enabled_ref.val {
+    next_eng.disable_acceleration()
+  }
+  session_ref.val = next_eng
   "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
 }
 
@@ -727,6 +752,9 @@ pub fn tc_import_save(save_json : String) -> String {
     Ok((restored, bound_limit)) =>
       match @tc.try_encode_save_json(restored.save()) {
         Ok(encoded) => {
+          if !accel_enabled_ref.val {
+            restored.disable_acceleration()
+          }
           session_ref.val = restored
           active_max_jumps_ref.val = bound_limit
           est_save_chars_ref.val = encoded.length()
@@ -781,11 +809,8 @@ pub fn tc_clock_status() -> String {
 }
 
 ///|
-/// Runtime Frontier + Checkpoint acceleration telemetry for verification and benchmarking.
-#export_name("tc_accel_stats")
-pub fn tc_accel_stats() -> String {
-  let s = session_ref.val.acceleration_stats()
-  "{\"ok\":true,\"stats\":{\"enabled\":" +
+fn encode_accel_stats_json(s : @engine.AccelerationStats) -> String {
+  "{\"enabled\":" +
   (if s.enabled { "true" } else { "false" }) +
   ",\"frontier_valid\":" +
   (if s.frontier_valid { "true" } else { "false" }) +
@@ -799,7 +824,35 @@ pub fn tc_accel_stats() -> String {
   s.checkpoint_hits.to_string() +
   ",\"full_replays\":" +
   s.full_replays.to_string() +
-  "}}"
+  "}"
+}
+
+///|
+/// Runtime Frontier + Checkpoint acceleration telemetry for verification and benchmarking.
+#export_name("tc_accel_stats")
+pub fn tc_accel_stats() -> String {
+  let s = session_ref.val.acceleration_stats()
+  "{\"ok\":true,\"stats\":" + encode_accel_stats_json(s) + "}"
+}
+
+///|
+/// Toggle runtime v0.2 Frontier + Checkpoint acceleration on or off for live A/B comparison.
+/// Rejects non-boolean JS values at the FFI boundary.
+#export_name("tc_set_acceleration")
+pub fn tc_set_acceleration(enabled : Bool) -> String {
+  if !js_is_strict_bool(enabled) {
+    return invalid_arg_json(
+      "加速开关参数必须为布尔值（true 或 false）",
+    )
+  }
+  accel_enabled_ref.val = enabled
+  apply_accel_preference(session_ref.val)
+  let s = session_ref.val.acceleration_stats()
+  "{\"ok\":true,\"stats\":" +
+  encode_accel_stats_json(s) +
+  ",\"state\":" +
+  encode_view_json(session_ref.val) +
+  "}"
 }
 
 ///|

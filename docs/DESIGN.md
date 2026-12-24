@@ -21,7 +21,7 @@
 
 ### 2.1 泛型规则契约 `StoryRules[W, A, E, M, O]`
 
-根包仅由 [calendar.mbt](../calendar.mbt) 与 [engine.mbt](../engine.mbt) 组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
+根包由 [calendar.mbt](../calendar.mbt) 与 5 个职责清晰的核心模块（[types.mbt](../types.mbt)、[replay.mbt](../replay.mbt)、[acceleration.mbt](../acceleration.mbt)、[engine.mbt](../engine.mbt)、[save_load.mbt](../save_load.mbt)）组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
 
 - `W`（World）：当前时间线世界状态（可由 `origin` 起点 + 有效行动列表完全确定性重建）
 - `A`（Action）：玩家行动载荷（作为不可变值冻结进 `ActionRecord[A]`）

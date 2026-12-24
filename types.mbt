@@ -1,0 +1,410 @@
+///|
+/// Configurable ordering when automatic scheduled events and player actions
+/// complete on the exact same game minute.
+#derive(Eq, Debug)
+pub(all) enum SameMinuteOrder {
+  AutoEventsFirst
+  ActionsFirst
+}
+
+///|
+/// Configurable behavior when jumping to the same calendar day as current_time.
+#derive(Eq, Debug)
+pub(all) enum SameDayJumpPolicy {
+  NoOp
+  Reject
+}
+
+///|
+/// Configurable behavior when target date with preserved clock lands before origin.
+#derive(Eq, Debug)
+pub(all) enum BeforeOriginPolicy {
+  Unreachable
+  ClampToOrigin
+}
+
+///|
+/// Configurable timing when a duration-bearing action takes effect.
+#derive(Eq, Debug)
+pub(all) enum ActionCompletionPolicy {
+  ApplyAtCompletion
+  ApplyAtStart
+}
+
+///|
+/// Strategy configuration keeping game-specific temporal edge decisions pluggable.
+#derive(Eq, Debug)
+pub(all) struct EnginePolicy {
+  same_minute_order : SameMinuteOrder
+  same_day_jump : SameDayJumpPolicy
+  before_origin : BeforeOriginPolicy
+  action_completion : ActionCompletionPolicy
+}
+
+///|
+/// Default policy: `AutoEventsFirst`, `NoOp` on same-day jump,
+/// `Unreachable` before origin, and `ApplyAtCompletion`.
+pub fn EnginePolicy::default() -> EnginePolicy {
+  {
+    same_minute_order: AutoEventsFirst,
+    same_day_jump: NoOp,
+    before_origin: Unreachable,
+    action_completion: ApplyAtCompletion,
+  }
+}
+
+///|
+/// A committed player action stored on the active timeline.
+/// Any inputs or evidence confirmed at execution time live inside `payload`,
+/// so deterministic replays never read future memories.
+#derive(Eq, Debug)
+pub(all) struct ActionRecord[A] {
+  seq : Int32
+  started_at : GameTime
+  completed_at : GameTime
+  payload : A
+  /// True when automatic events on `effective_time` were already settled before this action ran
+  /// (e.g. AutoEventsFirst, ApplyAtStart, or a 0-minute action executed after observing that minute's events).
+  after_minute_events : Bool
+}
+
+///|
+/// Effective timestamp governing timeline ordering and backward-jump retention
+/// (`completed_at` for `ApplyAtCompletion`, `started_at` for `ApplyAtStart`).
+pub fn[A] ActionRecord::effective_time(
+  self : ActionRecord[A],
+  policy : ActionCompletionPolicy,
+) -> GameTime {
+  match policy {
+    ApplyAtCompletion => self.completed_at
+    ApplyAtStart => self.started_at
+  }
+}
+
+///|
+/// A deterministic scheduled event emitted by story rules.
+#derive(Eq, Debug)
+pub(all) struct ScheduledEvent[E] {
+  id : String
+  at : GameTime
+  payload : E
+}
+
+///|
+/// Direction of a jump operation.
+#derive(Eq, Debug)
+pub(all) enum JumpDirection {
+  NoChange
+  Forward
+  Backward
+}
+
+///|
+/// Failure reasons for actions, time advancement, or timeline jumps.
+#derive(Eq, Debug)
+pub(all) enum EngineError {
+  InvalidDate(String)
+  NegativeDuration
+  SameDayRejected
+  BeforeOrigin
+  AfterMaxDate
+  NoJumpsRemaining
+  ArrivalBlocked(String)
+  ActionRejected(String)
+  SaveVersionMismatch(String)
+  SaveStoryMismatch(String)
+  CorruptedSave(String)
+}
+
+///|
+/// Human-readable English diagnostic message for an `EngineError`.
+pub fn EngineError::to_message(self : EngineError) -> String {
+  match self {
+    InvalidDate(s) => "Invalid date: " + s
+    NegativeDuration => "Duration must not be negative"
+    SameDayRejected => "Jumping to the same calendar day is rejected by policy"
+    BeforeOrigin => "Target time is earlier than story origin"
+    AfterMaxDate => "Target date exceeds rules.max_date"
+    NoJumpsRemaining => "No timeline jumps remaining"
+    ArrivalBlocked(r) => "Arrival blocked: " + r
+    ActionRejected(r) => "Action rejected: " + r
+    SaveVersionMismatch(r) => "Save version mismatch: " + r
+    SaveStoryMismatch(r) => "Save story mismatch: " + r
+    CorruptedSave(r) => "Corrupted save: " + r
+  }
+}
+
+///|
+/// Result of preparing a player action before committing it.
+#derive(Eq, Debug)
+pub(all) struct PreparedAction[A] {
+  duration_minutes : Int32
+  committed_payload : A
+}
+
+///|
+/// Result returned when applying a scheduled event to a world state.
+#derive(Eq, Debug)
+pub(all) struct EventOutcome[W] {
+  world : W
+  summary : String
+}
+
+///|
+/// Result returned when applying a committed player action to a world state.
+/// Note: replay uses this exact pure function and does NOT access memory layer.
+#derive(Eq, Debug)
+pub(all) struct ActionOutcome[W] {
+  world : W
+  summary : String
+}
+
+///|
+/// Result of observing something already present in the current world
+/// (e.g. reading a message or opening a publicly unlocked time capsule).
+/// Observations never mutate the world, never advance time, and never enter action history.
+#derive(Eq, Debug)
+pub(all) struct ObservationOutcome[M] {
+  summary : String
+  fact_id : String
+  memories : Array[M]
+}
+
+///|
+/// Report returned by `observe()` for UI feedback and host player-guide recording.
+#derive(Eq, Debug)
+pub(all) struct ObservationReport[M] {
+  at : GameTime
+  fact_id : String
+  summary : String
+  added_memories : Array[M]
+}
+
+///|
+/// Pure story rule bundle injected into the generic TimelineEngine.
+/// Core engine knows nothing about concrete domain objects.
+///
+/// Callback contracts required for determinism and isolation:
+/// - `scheduled_events`: must be read-only on `W` (no in-place mutation) and emit
+///   unique `id`s per distinct event occurrence (once an `id` has fired on the active
+///   timeline, it will not fire again unless invalidated by a backward jump).
+///   Events with `at <= origin` or invalid timestamps are never triggered.
+/// - `prepare_action`: must be deterministic; `committed_payload` must be canonical
+///   and idempotent (re-preparing `committed_payload` must return an equal payload).
+/// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W`.
+pub(all) struct StoryRules[W, A, E, M, O] {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  max_date : CalendarDate
+  max_jumps : Int32?
+  policy : EnginePolicy
+  initial_world : () -> W
+  scheduled_events : (W) -> Array[ScheduledEvent[E]]
+  apply_event : (W, ScheduledEvent[E]) -> EventOutcome[W]
+  prepare_action : (W, GameTime, A) -> Result[PreparedAction[A], String]
+  apply_action : (W, ActionRecord[A]) -> ActionOutcome[W]
+  /// Called ONLY during live `act()` (never during backward replay) to collect
+  /// new persistent memories acquired by the protagonist/companions.
+  collect_live_memories : (W, ActionRecord[A]) -> Array[M]
+  /// Called ONLY during live `observe()` for read-only inspection (does not mutate world or clock).
+  observe_world : (W, GameTime, O) -> Result[ObservationOutcome[M], String]
+  /// Checked during transactional jump dry-run before committing.
+  can_arrive : (W, GameTime) -> Result[Unit, String]
+}
+
+///|
+/// Diagnostic record of a single event triggered during a step.
+#derive(Eq, Debug)
+pub(all) struct TriggeredEventLog {
+  id : String
+  at : GameTime
+  summary : String
+}
+
+///|
+/// Diagnostic record returned by advance/act/jump for UI & developer views.
+#derive(Eq, Debug)
+pub(all) struct StepReport[A, M] {
+  direction : JumpDirection
+  from_time : GameTime
+  to_time : GameTime
+  triggered_events : Array[TriggeredEventLog]
+  invalidated_event_ids : Array[String]
+  pruned_actions : Array[ActionRecord[A]]
+  added_memories : Array[M]
+  action_summary : String?
+  jump_consumed : Bool
+}
+
+///|
+/// Read-only snapshot exposed by `view()` without mutating or advancing time.
+#derive(Eq, Debug)
+pub(all) struct EngineView[W, A, M] {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  current_time : GameTime
+  carry_seconds : Int32
+  world : W
+  active_actions : Array[ActionRecord[A]]
+  fired_event_ids : Array[String]
+  memories : Array[M]
+  jumps_used : Int32
+  max_jumps : Int32?
+}
+
+///|
+/// Serializable envelope for Layer 1 (world history) + Layer 2 (run memories & jumps).
+/// Layer 3 (cross-save player guide) is intentionally excluded and managed by the host.
+#derive(Eq, Debug)
+pub(all) struct SaveData[A, M] {
+  format_version : Int32
+  story_id : String
+  rules_version : String
+  max_jumps : Int32?
+  policy : EnginePolicy
+  current_time : GameTime
+  carry_seconds : Int32
+  next_seq : Int32
+  active_actions : Array[ActionRecord[A]]
+  memories : Array[M]
+  jumps_used : Int32
+}
+
+///|
+/// Active `SaveData` envelope format version (`2`).
+/// Older format versions are rejected with `SaveVersionMismatch`.
+pub let current_save_format_version : Int32 = 2
+
+///|
+let max_i32 : Int32 = 2147483647
+
+///|
+/// Runtime-only acceleration options enabling Incremental Frontier + Bounded Checkpoints.
+/// Purely an execution-speed optimization: never serialized into `SaveData` and guaranteed
+/// to match uncached full replay provided `clone_world_deep` isolates all mutable state in `W`.
+pub(all) struct AccelerationOptions[W] {
+  clone_world_deep : (W) -> W
+  checkpoint_interval : Int32
+  max_checkpoints : Int32
+  estimate_world_size : ((W) -> Int64)?
+  memory_budget : Int64?
+}
+
+///|
+/// Build runtime-only acceleration options from a caller-supplied deep-clone function `clone_world_deep`.
+/// Negative `checkpoint_interval` or `max_checkpoints` values are clamped to `0`.
+/// When `memory_budget` is set without `estimate_world_size`, each retained checkpoint counts as `1L` unit.
+pub fn[W] AccelerationOptions::new(
+  clone_world_deep : (W) -> W,
+  checkpoint_interval~ : Int32 = 32,
+  max_checkpoints~ : Int32 = 32,
+  estimate_world_size~ : ((W) -> Int64)? = None,
+  memory_budget~ : Int64? = None,
+) -> AccelerationOptions[W] {
+  {
+    clone_world_deep,
+    checkpoint_interval: if checkpoint_interval < 0 {
+      0
+    } else {
+      checkpoint_interval
+    },
+    max_checkpoints: if max_checkpoints < 0 {
+      0
+    } else {
+      max_checkpoints
+    },
+    estimate_world_size,
+    memory_budget,
+  }
+}
+
+///|
+/// Lightweight fixed-size clock and metadata snapshot (`O(1)`, zero replay, zero world/history clone).
+#derive(Eq, Debug)
+pub(all) struct ClockStatus {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  current_time : GameTime
+  carry_seconds : Int32
+  jumps_used : Int32
+  max_jumps : Int32?
+  active_action_count : Int32
+  memory_count : Int32
+  history_epoch : Int32
+}
+
+///|
+/// Incremental action-history delta aware of backward-jump invalidation.
+/// If a backward jump invalidated prior history or `after_seq` is no longer present,
+/// `FullResync(current_epoch, all_active_actions)` signals the host to replace its list.
+#derive(Eq, Debug)
+pub(all) enum ActionDelta[A] {
+  Appended(Int32, Array[ActionRecord[A]])
+  FullResync(Int32, Array[ActionRecord[A]])
+}
+
+///|
+/// Runtime telemetry for acceleration cache hits, checkpoint count, and fallback replays.
+#derive(Eq, Debug)
+pub(all) struct AccelerationStats {
+  enabled : Bool
+  frontier_valid : Bool
+  checkpoint_count : Int32
+  estimated_checkpoint_units : Int64
+  frontier_hits : Int32
+  checkpoint_hits : Int32
+  full_replays : Int32
+}
+
+///|
+priv struct FrozenCheckpoint[W] {
+  prefix_len : Int32
+  last_action_seq : Int32
+  settled_through_min : Int64
+  watermark_min : Int64
+  world : W
+  fired_event_ids : Array[String]
+  estimated_units : Int64
+}
+
+///|
+priv struct FrontierState[W] {
+  mut valid : Bool
+  mut prefix_len : Int32
+  mut last_action_seq : Int32
+  mut settled_through_min : Int64
+  mut watermark_min : Int64
+  mut world : W
+  mut fired_event_ids : Array[String]
+}
+
+///|
+priv struct AccelCache[W] {
+  options : AccelerationOptions[W]
+  frontier : FrontierState[W]
+  mut checkpoints : Array[FrozenCheckpoint[W]]
+  mut actions_since_checkpoint : Int32
+  mut frontier_hits : Int32
+  mut checkpoint_hits : Int32
+  mut full_replays : Int32
+}
+
+///|
+/// Generic deterministic timeline causality engine.
+pub struct TimelineEngine[W, A, E, M, O] {
+  rules : StoryRules[W, A, E, M, O]
+  mut current_time : GameTime
+  mut carry_seconds : Int32
+  mut world : W
+  mut next_seq : Int32
+  mut active_actions : Array[ActionRecord[A]]
+  mut fired_event_ids : Array[String]
+  memories : Array[M]
+  mut jumps_used : Int32
+  mut last_report : StepReport[A, M]?
+  priv mut history_epoch : Int32
+  priv mut accel : AccelCache[W]?
+}

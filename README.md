@@ -130,7 +130,7 @@ test "quick start: rewind and rewrite causality" {
 | **Layer 3: Cross-Save Guide** | Witnessed branches & parent-child paths | Managed by host outside engine; accumulates forever | Never overwritten by loading old saves; engine rules never read it |
 
 ### Key Guarantees
-- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `engine.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
+- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `save_load.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
 - **O(1) Gregorian Calendar Math**: Strict leap-year and invalid-date validation (`2024-02-29` ok, `2026-02-29` / `2020-02-30` rejected via `CalendarDate::new`, `GameTime::new`, `is_valid`, and checked `try_*` arithmetic; legacy unchecked helpers are deprecated), calendar-date jump preserving `HH:MM`, explicit minute advancement, and sub-minute `carry_seconds` accumulation for real-time embedded minigames. (Note: calendar arithmetic is O(1); timeline replay cost scales with retained actions and scheduled events traversed.)
 - **Event vs. Observation Separation**: Forward advancement and full replay share the same unclamped `Int64` epoch-minute monotonic event watermark with O(1) hash-set fired tracking, preserving same-minute observed order (`after_minute_events`) and preventing dynamically added past events from firing retroactively (even at `9999-12-31 23:59`). Read-only `observe()` lets a player witness outcomes without advancing time or polluting action history.
 - **Opt-In Incremental Frontier + Bounded Checkpoints (`v0.2.0`)**: Call `enable_acceleration(AccelerationOptions::new(clone_world_deep, ...))` to activate runtime-only Incremental Frontier advancement (0 historical action re-execution on forward `act`, `advance_minutes`, `jump_to_date`, `view`, `world_snapshot`, `observe`) plus bounded near-dense/far-sparse frozen checkpoints (with optional `estimate_world_size` + `memory_budget` eviction). Strict four-way world ownership (`Checkpoint` ≠ `Frontier` ≠ `scratch` ≠ `view`) guarantees zero mutable-reference leakage, uncommitted failed jumps never prune cached checkpoints, `SaveData` stays lightweight (`format_version = 2`), and `disable_acceleration()` reverts seamlessly to pure uncached full replay.
@@ -184,7 +184,7 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
 - **Independent Oracles & Fuzzing**:
   - **10,240** fixed-seed random sequences (**532,466** paired operations across all 16 `EnginePolicy` combinations) against an independent reference scheduler with acceleration enabled: **0 failures**.
   - **300/300** bit-identical cross-version parity against the frozen **`v0.1.0` (`dd16504`)** release bundle (`frontier_hits=601`, `full_replays=0`).
-- **Dual-Profile Adversarial Harness**: **28/28** bridge, acceleration hit/rewind resync, transactional save-bounds rollback, storage migration, multi-tab concurrency (including cloned `sessionStorage` duplicated tabs), wide-branch O(1) index, and static-server probes passing on both `--debug` and `--release` JS bundles.
+- **Dual-Profile Adversarial Harness**: **29/29** bridge, acceleration hit/toggle/rewind resync, transactional save-bounds rollback, storage migration, multi-tab concurrency (including cloned `sessionStorage` duplicated tabs), wide-branch O(1) index, and static-server probes passing on both `--debug` and `--release` JS bundles.
 - **Measured `v0.1.0` → `v0.2.0` Speedups (Interleaved 3-Round Medians, Node v24.16 / i7-14700HX, JS Release)**:
   - **Reproducible Compact Core (`moon run cmd/bench --target js --release`)**:
     - `N = 500` acts: `4.37 ms` → **`1.18 ms`** (**3.7×**); 100× `world_snapshot()`: `1.24 ms` → **`0.01 ms`** (**85.7×**).
@@ -201,7 +201,11 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
 ```text
 .
 ├── calendar.mbt                   # Core Gregorian CalendarDate / GameTime (O(1) epoch math + try_* checked APIs)
-├── engine.mbt                     # Core generic TimelineEngine, EnginePolicy, SaveData, deterministic replay
+├── types.mbt                      # Core public types, EnginePolicy, StoryRules, SaveData, AccelerationOptions
+├── replay.mbt                     # Deterministic event-window scheduling, monotonic watermark replay & load validator
+├── acceleration.mbt               # Opt-in Incremental Frontier, bounded frozen checkpoints & overflow-free eviction
+├── engine.mbt                     # TimelineEngine constructors, lightweight reads & live transitions (act/advance/jump)
+├── save_load.mbt                  # Versioned SaveData export & validated session restoration
 ├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
 ├── docs/
 │   ├── DESIGN.md                  # Architecture, causality invariants, FFI guards, and explicit trade-offs
@@ -218,7 +222,7 @@ Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+
 ├── web/                           # Vanilla HTML/CSS/JS demo + modular Layer 3 guide/migration store (guide_store.js)
 ├── scripts/
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
-│   ├── check-bridge.mjs           # 28 automated adversarial probes (bridge, acceleration, rollback, migration, concurrency, traversal)
+│   ├── check-bridge.mjs           # 29 automated adversarial probes (bridge, acceleration toggle/hits, rollback, migration, concurrency, traversal)
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/
@@ -247,7 +251,7 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle (debug & release), run 28 adversarial probes, and run both benchmarks
+# 4. Build MoonBit -> JS ESM bundle (debug & release), run 29 adversarial probes, and run both benchmarks
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
 moon run cmd/bench --target js --release

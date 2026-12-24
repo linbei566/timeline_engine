@@ -825,4 +825,32 @@ probe('28. v0.2 acceleration hits Frontier & Checkpoints cleanly and tc_actions_
   assert.equal(JSON.parse(b.tc_actions_since(0, null)).ok, false);
 });
 
+probe('29. tc_set_acceleration toggles runtime acceleration cleanly and enforces strict boolean JS guard', () => {
+  ok(b.tc_reset(0));
+  // Strict JS boolean guard rejects non-boolean values
+  for (const bad of ['true', 'false', 1, 0, null, undefined, {}]) {
+    const r = JSON.parse(b.tc_set_acceleration(bad));
+    assert.equal(r.ok, false, `expected tc_set_acceleration(${String(bad)}) to fail`);
+  }
+
+  // Disable acceleration -> persists across tc_reset and reports enabled=false
+  const offRes = JSON.parse(b.tc_set_acceleration(false));
+  assert.equal(offRes.ok, true);
+  assert.equal(offRes.stats.enabled, false);
+  assert.equal(offRes.stats.frontier_valid, false);
+  ok(b.tc_reset(0));
+  assert.equal(JSON.parse(b.tc_accel_stats()).stats.enabled, false);
+
+  // Re-enable acceleration -> Frontier immediately valid and starts accumulating hits
+  const onRes = JSON.parse(b.tc_set_acceleration(true));
+  assert.equal(onRes.ok, true);
+  assert.equal(onRes.stats.enabled, true);
+  assert.equal(onRes.stats.frontier_valid, true);
+  ok(b.tc_sleep_days(1));
+  const afterStats = JSON.parse(b.tc_accel_stats()).stats;
+  assert.equal(afterStats.enabled, true);
+  assert.ok(afterStats.frontier_hits >= 1, `expected frontier hits after re-enabling, got ${afterStats.frontier_hits}`);
+  assert.equal(afterStats.full_replays, 0);
+});
+
 process.exitCode = failures ? 1 : 0;

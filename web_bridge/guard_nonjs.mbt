@@ -10,3 +10,8 @@ fn js_is_strict_i32(_v : Int32) -> Bool {
 fn js_is_strict_string(_s : String) -> Bool {
   true
 }
+
+///|
+fn js_is_strict_bool(_b : Bool) -> Bool {
+  true
+}

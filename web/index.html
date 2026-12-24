@@ -177,6 +177,42 @@
         </div>
       </div>
 
+      <div class="dev-card dev-accel-card">
+        <div class="dev-accel-header">
+          <div class="dev-accel-title-row">
+            <h4>v0.2 增量前沿与快照遥测（Frontier + Checkpoints）</h4>
+            <span id="dev-accel-badge" class="accel-pill is-on">已启用加速</span>
+          </div>
+          <button id="btn-dev-toggle-accel" class="btn btn-dev-small" type="button">关闭加速（对比全量重放）</button>
+        </div>
+        <div class="accel-metrics">
+          <div class="accel-metric">
+            <span class="accel-label">活前沿状态</span>
+            <span id="dev-accel-frontier" class="accel-val">-</span>
+          </div>
+          <div class="accel-metric">
+            <span class="accel-label">活前沿命中</span>
+            <span id="dev-accel-frontier-hits" class="accel-val">0</span>
+          </div>
+          <div class="accel-metric">
+            <span class="accel-label">冻结快照 / 预算</span>
+            <span id="dev-accel-checkpoints" class="accel-val">0 张 · 0 单位</span>
+          </div>
+          <div class="accel-metric">
+            <span class="accel-label">回溯快照命中</span>
+            <span id="dev-accel-cp-hits" class="accel-val">0</span>
+          </div>
+          <div class="accel-metric">
+            <span class="accel-label">全量重放回退</span>
+            <span id="dev-accel-full-replays" class="accel-val">0</span>
+          </div>
+          <div class="accel-metric">
+            <span class="accel-label">历史修订号</span>
+            <span id="dev-accel-epoch" class="accel-val">epoch #0</span>
+          </div>
+        </div>
+      </div>
+
       <div class="dev-grid">
         <div class="dev-card">
           <h4>时钟与穿越计次</h4>

@@ -55,6 +55,14 @@ const el = {
   btnDevCorruptSave: document.getElementById('btn-dev-corrupt-save'),
   btnDevWrongVer: document.getElementById('btn-dev-wrong-ver'),
   btnDevClearStorage: document.getElementById('btn-dev-clear-storage'),
+  devAccelBadge: document.getElementById('dev-accel-badge'),
+  btnDevToggleAccel: document.getElementById('btn-dev-toggle-accel'),
+  devAccelFrontier: document.getElementById('dev-accel-frontier'),
+  devAccelFrontierHits: document.getElementById('dev-accel-frontier-hits'),
+  devAccelCheckpoints: document.getElementById('dev-accel-checkpoints'),
+  devAccelCpHits: document.getElementById('dev-accel-cp-hits'),
+  devAccelFullReplays: document.getElementById('dev-accel-full-replays'),
+  devAccelEpoch: document.getElementById('dev-accel-epoch'),
   devClockStats: document.getElementById('dev-clock-stats'),
   devLastStep: document.getElementById('dev-last-step'),
   devActionsList: document.getElementById('dev-actions-list'),
@@ -65,6 +73,7 @@ const el = {
 // Pure UI state (zero causality logic)
 let witnessedResultText = null;
 const futureSnapshots = [];
+let currentAccelEnabled = true;
 
 // ---- Startup lossless v1 -> v2 migration (runs BEFORE loading guide or slots) ----
 const migrationReport = migrateLegacyStorage({
@@ -379,9 +388,49 @@ function renderFutureDiff() {
   el.devFutureDiff.appendChild(table);
 }
 
+function renderAccelTelemetry() {
+  try {
+    const accelRes = parseBridgeResponse(bridge.tc_accel_stats());
+    const clockRes = parseBridgeResponse(bridge.tc_clock_status());
+    if (!accelRes.ok || !accelRes.stats) return;
+    const s = accelRes.stats;
+    currentAccelEnabled = Boolean(s.enabled);
+
+    el.devAccelBadge.textContent = s.enabled ? '已启用加速' : '全量重放模式';
+    el.devAccelBadge.className = `accel-pill ${s.enabled ? 'is-on' : 'is-off'}`;
+    el.btnDevToggleAccel.textContent = s.enabled
+      ? '关闭加速（对比全量重放）'
+      : '开启 v0.2 加速';
+
+    el.devAccelFrontier.textContent = !s.enabled
+      ? '已关闭'
+      : s.frontier_valid
+        ? '有效（O(1) 步进）'
+        : '待重建';
+    el.devAccelFrontier.className = `accel-val ${s.enabled && s.frontier_valid ? 'is-good' : 'is-warn'}`;
+
+    el.devAccelFrontierHits.textContent = String(s.frontier_hits);
+    el.devAccelFrontierHits.className = `accel-val ${s.frontier_hits > 0 ? 'is-good' : ''}`;
+
+    el.devAccelCheckpoints.textContent = `${s.checkpoint_count} 张 · ${s.estimated_checkpoint_units} 单位`;
+
+    el.devAccelCpHits.textContent = String(s.checkpoint_hits);
+    el.devAccelCpHits.className = `accel-val ${s.checkpoint_hits > 0 ? 'is-good' : ''}`;
+
+    el.devAccelFullReplays.textContent = s.enabled ? String(s.full_replays) : '每步全量';
+    el.devAccelFullReplays.className = `accel-val ${s.enabled && s.full_replays === 0 ? 'is-good' : 'is-warn'}`;
+
+    const epoch = clockRes.ok && clockRes.status ? clockRes.status.history_epoch : 0;
+    el.devAccelEpoch.textContent = `epoch #${epoch}`;
+  } catch (_) {
+    // Telemetry is strictly diagnostic and must never block primary UI rendering.
+  }
+}
+
 function renderDevPanel(state) {
   el.devEngineMeta.textContent =
     `story=${state.story_id} | rules=${state.rules_version} | origin=${state.origin}`;
+  renderAccelTelemetry();
 
   el.devClockStats.innerHTML = '';
   const jumpQuotaText =
@@ -687,6 +736,22 @@ el.btnDevWrongVer.addEventListener('click', () => {
   const res = parseBridgeResponse(bridge.tc_import_save(bad));
   setFeedback(`错版本拦截验证：${res.error}（当前进度未被覆盖）`, 'error');
   render(res.state);
+});
+
+el.btnDevToggleAccel.addEventListener('click', () => {
+  const nextEnabled = !currentAccelEnabled;
+  const res = parseBridgeResponse(bridge.tc_set_acceleration(nextEnabled));
+  if (!res.ok) {
+    setFeedback(res.error || '切换加速状态失败', 'error');
+    return;
+  }
+  setFeedback(
+    nextEnabled
+      ? '已开启 v0.2 活前沿与冻结快照加速（后续推进与回溯将直接命中缓存）。'
+      : '已切换为纯全量重放模式（结果与加速模式完全等价，可用于现场对比）。',
+    'ok',
+  );
+  if (res.state) render(res.state);
 });
 
 el.btnDevClearStorage.addEventListener('click', () => {
