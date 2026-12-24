@@ -9,6 +9,12 @@ import {
 // Values
 pub fn capsule_story_rules(config? : CapsuleConfig) -> @timeline_engine.StoryRules[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation]
 
+pub fn decode_save_json(String) -> Result[@timeline_engine.SaveData[CapsuleAction, CapsuleMemory], @timeline_engine.EngineError]
+
+pub fn encode_save_json(@timeline_engine.SaveData[CapsuleAction, CapsuleMemory]) -> String
+
+pub fn load_capsule_from_json(String, config? : CapsuleConfig) -> Result[@timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation], @timeline_engine.EngineError]
+
 pub fn start_capsule_session(config? : CapsuleConfig) -> @timeline_engine.TimelineEngine[CapsuleWorld, CapsuleAction, CapsuleEvent, CapsuleMemory, CapsuleObservation]
 
 // Errors

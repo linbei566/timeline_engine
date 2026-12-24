@@ -10,6 +10,8 @@
   --primary-hover: #21455f;
   --accent: #b85c2b;
   --accent-hover: #97481f;
+  --guide: #4b6043;
+  --guide-hover: #3b4d35;
   --ok-bg: #e7f4ea;
   --ok-ink: #1f5c31;
   --err-bg: #fceaea;
@@ -159,6 +161,16 @@ body {
   background: var(--accent-hover);
 }
 
+.btn-guide {
+  background: var(--guide);
+  border-color: var(--guide);
+  color: #fff;
+}
+
+.btn-guide:hover:not(:disabled) {
+  background: var(--guide-hover);
+}
+
 .btn-chip {
   font-family: var(--mono);
   font-size: 12px;
@@ -186,6 +198,22 @@ body {
   color: #fff;
   font-size: 12px;
   padding: 5px 10px;
+}
+
+.btn-dev-small:hover:not(:disabled) {
+  background: #3d4a5d;
+}
+
+.btn-dev-danger {
+  background: #5b2528;
+  border-color: #84383d;
+  color: #fde8e8;
+  font-size: 12px;
+  padding: 5px 10px;
+}
+
+.btn-dev-danger:hover:not(:disabled) {
+  background: #743034;
 }
 
 /* 反馈横幅 */
@@ -401,6 +429,7 @@ body {
 
 .memory-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 10px;
   margin-bottom: 8px;
@@ -433,6 +462,10 @@ body {
 
 /* 底部栏 */
 .bottombar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -442,13 +475,102 @@ body {
 
 .bottom-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 10px;
+}
+
+.slot-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.slot-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  padding-left: 2px;
+}
+
+/* 独立跨档玩家攻略 */
+.guide-panel {
+  background: #f9fbf7;
+  border: 1px solid #b8c9b1;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
 }
 
-.round-note {
+.guide-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  border-bottom: 1px solid #d5e1d0;
+  padding-bottom: 10px;
+}
+
+.guide-header h3 {
+  margin: 0 0 2px;
+  font-size: 15px;
+  color: #2d4226;
+}
+
+.guide-sub {
   font-size: 12px;
+  color: #55684e;
+}
+
+.guide-tree {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.guide-ul {
+  list-style: none;
+  margin: 4px 0 4px 0;
+  padding-left: 18px;
+  border-left: 2px solid #c9d8c3;
+}
+
+.guide-ul.is-root {
+  border-left: none;
+  padding-left: 0;
+}
+
+.guide-node {
+  margin: 6px 0;
+}
+
+.guide-node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: #fff;
+  border: 1px solid #cbd9c6;
+  font-weight: 600;
+}
+
+.guide-node-pill.is-outcome {
+  background: #fff4e8;
+  border-color: #e4b48f;
+  color: #8f3e14;
+}
+
+.guide-node-tag {
+  font-family: var(--mono);
+  font-size: 11px;
   color: var(--ink-muted);
+  font-weight: 400;
 }
 
 /* 开发者视图 */
@@ -487,6 +609,29 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.dev-tools-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--dev-card);
+  border: 1px solid var(--dev-border);
+  border-radius: 8px;
+}
+
+.dev-tool-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dev-tool-label {
+  font-size: 12px;
+  color: var(--dev-muted);
 }
 
 .quota-box {

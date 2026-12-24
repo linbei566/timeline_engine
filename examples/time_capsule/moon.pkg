@@ -1,3 +1,4 @@
 import {
   "username/timeline_engine" @engine,
+  "moonbitlang/core/json",
 }

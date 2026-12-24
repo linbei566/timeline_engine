@@ -343,6 +343,7 @@ pub fn smoke_jump_date(
 /// Reset session. Pass `max_jumps <= 0` for unlimited jumps, or positive int to test quota exhaustion.
 #export_name("tc_reset")
 pub fn tc_reset(max_jumps : Int32) -> String {
+  max_jumps_ref.val = max_jumps
   let limit : Int32? = if max_jumps > 0 { Some(max_jumps) } else { None }
   let cfg : @tc.CapsuleConfig = {
     ..@tc.CapsuleConfig::default(),
@@ -459,6 +460,52 @@ pub fn tc_read_chat() -> String {
       "},\"state\":" +
       encode_view_json(session_ref.val) +
       "}"
+    Err(e) =>
+      "{\"ok\":false,\"error\":" +
+      json_escape(error_message(e)) +
+      ",\"state\":" +
+      encode_view_json(session_ref.val) +
+      "}"
+  }
+}
+
+///|
+/// Keep track of active max_jumps quota so import validates against current session config.
+let max_jumps_ref : Ref[Int32] = Ref(0)
+
+///|
+/// Export current Layer 1 + Layer 2 session state as validated JSON string.
+/// Layer 3 (cross-save player guide) is excluded by design.
+#export_name("tc_export_save")
+pub fn tc_export_save() -> String {
+  let raw_save = @tc.encode_save_json(session_ref.val.save())
+  "{\"ok\":true,\"save_json\":" +
+  json_escape(raw_save) +
+  ",\"state\":" +
+  encode_view_json(session_ref.val) +
+  "}"
+}
+
+///|
+/// Import a JSON save string via MoonBit core `TimelineEngine::load`.
+/// On failure (corrupted JSON, wrong story_id, incompatible format/rules version),
+/// returns an explicit error and NEVER overwrites the active session.
+#export_name("tc_import_save")
+pub fn tc_import_save(save_json : String) -> String {
+  let limit : Int32? = if max_jumps_ref.val > 0 {
+    Some(max_jumps_ref.val)
+  } else {
+    None
+  }
+  let cfg : @tc.CapsuleConfig = {
+    ..@tc.CapsuleConfig::default(),
+    max_jumps: limit,
+  }
+  match @tc.load_capsule_from_json(save_json, config=cfg) {
+    Ok(restored) => {
+      session_ref.val = restored
+      "{\"ok\":true,\"state\":" + encode_view_json(session_ref.val) + "}"
+    }
     Err(e) =>
       "{\"ok\":false,\"error\":" +
       json_escape(error_message(e)) +

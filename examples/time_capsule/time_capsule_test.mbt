@@ -208,7 +208,7 @@ test "deceased protagonist blocks jump without mutating state or jump count" {
   }
   let eng = @time_capsule.start_capsule_session(config=cfg)
   let before = eng.save()
-  assert_true(eng.jump_to_ymd(2050, 1, 1) is Err(ArrivalBlocked(_)))
+  assert_true(eng.jump_to_ymd(2045, 1, 1) is Err(ArrivalBlocked(_)))
   assert_eq(eng.save(), before)
   assert_eq(eng.view().jumps_used, 0)
   // Valid alive date still works
@@ -257,4 +257,69 @@ test "sealing before asking allows betting afterwards since answer is already lo
   assert_true(eng.view().world.bet_placed)
   assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
   assert_eq(eng.view().world.debt, PlayerOwesDeskMate)
+}
+
+///|
+test "JSON save/load roundtrip preserves world, memories, jumps; rejects corrupted or wrong version safely" {
+  let eng = @time_capsule.start_capsule_session()
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_true(eng.act(AskDeskMateFavorite) is Ok(_))
+  assert_true(eng.jump_to_ymd(2012, 7, 27) is Ok(_))
+  assert_true(eng.act(SleepDays(1)) is Ok(_))
+  assert_true(eng.act(WriteAnswer("苹果")) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  assert_true(eng.act(MakeColaBet) is Ok(_))
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_true(eng.observe(OpenCapsule) is Ok(_))
+  let json_str = @time_capsule.encode_save_json(eng.save())
+
+  // Roundtrip restore must match exactly
+  let restored = @time_capsule.load_capsule_from_json(json_str).unwrap()
+  assert_eq(restored.save(), eng.save())
+  assert_eq(restored.view().world.debt, DeskMateOwesPlayer)
+  assert_eq(restored.view().memories.length(), 2)
+
+  // Corrupted syntax
+  assert_true(
+    @time_capsule.load_capsule_from_json("{not valid json")
+    is Err(CorruptedSave(_)),
+  )
+  // Missing fields
+  assert_true(
+    @time_capsule.load_capsule_from_json("{}") is Err(CorruptedSave(_)),
+  )
+  // Wrong story_id
+  let wrong_story = json_str.replace(
+    old="demo.time_capsule",
+    new="demo.other_game",
+  )
+  assert_true(
+    @time_capsule.load_capsule_from_json(wrong_story)
+    is Err(SaveStoryMismatch(_)),
+  )
+  // Wrong rules_version
+  let wrong_rules = json_str.replace(old="\"0.1.0\"", new="\"9.9.9\"")
+  assert_true(
+    @time_capsule.load_capsule_from_json(wrong_rules)
+    is Err(SaveVersionMismatch(_)),
+  )
+  // Wrong format_version
+  let wrong_fmt = json_str.replace(
+    old="\"format_version\":1",
+    new="\"format_version\":99",
+  )
+  assert_true(
+    @time_capsule.load_capsule_from_json(wrong_fmt)
+    is Err(SaveVersionMismatch(_)),
+  )
+}
+
+///|
+test "jumping exactly onto publish minute 2026-07-28 14:00 triggers publish" {
+  let eng = @time_capsule.start_capsule_session()
+  // Origin is 2012-07-27 14:00 -> jump directly to 2026-07-28 lands at exact 14:00
+  let rep = eng.jump_to_ymd(2026, 7, 28).unwrap()
+  assert_eq(eng.view().current_time.format(), "2026-07-28 14:00")
+  assert_eq(eng.view().world.capsule_status, Public)
+  assert_true(rep.triggered_events.length() >= 2)
 }

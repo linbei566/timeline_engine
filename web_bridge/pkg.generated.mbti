@@ -10,6 +10,10 @@ pub fn tc_advance_seconds(Int32) -> String
 
 pub fn tc_ask_favorite() -> String
 
+pub fn tc_export_save() -> String
+
+pub fn tc_import_save(String) -> String
+
 pub fn tc_jump_date(String) -> String
 
 pub fn tc_make_bet() -> String
