@@ -69,7 +69,7 @@ All three example modules live under `examples/` and plug into the exact same un
 
 Full reproducible methodology, 6-round AI red-team / 3-way joint audit logs (30+ real issues found and locked into permanent regressions), and detailed `v0.1.0` vs `v0.2.0` benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-- **Multi-Target Test Suite**: **54/54** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings, including an all-16-`EnginePolicy` 4-engine parity + **random cache destruction** fuzzer and a 1,000-event dense settlement test.
+- **Multi-Target Test Suite**: **55/55** passing across `native`, `js`, `wasm`, and `wasm-gc` (both debug & release) under `moon check --deny-warn` with 0 warnings, including an all-16-`EnginePolicy` 4-engine parity + **random cache destruction** fuzzer, memory-budget overflow & fallback-unit guards, and a 1,000-event dense settlement test.
 - **Independent Oracles & Fuzzing**:
   - **10,240** fixed-seed random sequences (**532,466** paired operations across all 16 `EnginePolicy` combinations) against an independent reference scheduler with acceleration enabled: **0 failures**.
   - **300/300** bit-identical cross-version parity against the frozen **`v0.1.0` (`dd16504`)** release bundle (`frontier_hits=601`, `full_replays=0`).

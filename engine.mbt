@@ -876,9 +876,27 @@ fn[A] last_seq_of(actions : Array[ActionRecord[A]]) -> Int32 {
 }
 
 ///|
+let max_i64_val : Int64 = 9223372036854775807L
+
+///|
+fn sat_add_i64(a : Int64, b : Int64) -> Int64 {
+  if b > max_i64_val - a {
+    max_i64_val
+  } else {
+    a + b
+  }
+}
+
+///|
 fn[W] estimate_units_for(options : AccelerationOptions[W], world : W) -> Int64 {
   match options.estimate_world_size {
-    None => 0L
+    None =>
+      // When a host supplies `memory_budget` without a custom estimator, count each
+      // checkpoint as 1 unit so `Some(0L)` retains 0 checkpoints and `Some(k)` caps at k.
+      match options.memory_budget {
+        Some(_) => 1L
+        None => 0L
+      }
     Some(f) => {
       let u = f(world)
       if u < 0L {
@@ -894,9 +912,25 @@ fn[W] estimate_units_for(options : AccelerationOptions[W], world : W) -> Int64 {
 fn[W] total_checkpoint_units(cps : Array[FrozenCheckpoint[W]]) -> Int64 {
   let mut sum = 0L
   for i = 0; i < cps.length(); i = i + 1 {
-    sum = sum + cps[i].estimated_units
+    sum = sat_add_i64(sum, cps[i].estimated_units)
   }
   sum
+}
+
+///|
+fn[W] checkpoints_exceed_budget(
+  cps : Array[FrozenCheckpoint[W]],
+  budget : Int64,
+) -> Bool {
+  let mut sum = 0L
+  for i = 0; i < cps.length(); i = i + 1 {
+    let u = cps[i].estimated_units
+    if u > budget - sum {
+      return true
+    }
+    sum = sum + u
+  }
+  false
 }
 
 ///|
@@ -915,7 +949,7 @@ fn[W] remove_checkpoint_index(
 
 ///|
 /// Two-tier near-dense / far-sparse checkpoint eviction enforcing `max_checkpoints`
-/// and optional `memory_budget` deterministically across all targets.
+/// and optional `memory_budget` deterministically across all targets without Int64 overflow.
 fn[W] evict_checkpoints_if_needed(cache : AccelCache[W]) -> Unit {
   let max_k = cache.options.max_checkpoints
   if max_k <= 0 {
@@ -946,9 +980,8 @@ fn[W] evict_checkpoints_if_needed(cache : AccelCache[W]) -> Unit {
     None => ()
     Some(raw_budget) => {
       let budget = if raw_budget < 0L { 0L } else { raw_budget }
-      let mut total = total_checkpoint_units(cache.checkpoints)
-      while cache.checkpoints.length() > 0 && total > budget {
-        total = total - cache.checkpoints[0].estimated_units
+      while cache.checkpoints.length() > 0 &&
+            checkpoints_exceed_budget(cache.checkpoints, budget) {
         cache.checkpoints = remove_checkpoint_index(cache.checkpoints, 0)
       }
     }

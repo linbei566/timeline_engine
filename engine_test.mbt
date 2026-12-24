@@ -1273,3 +1273,75 @@ test "v0.2: lightweight reads, actions_since rewind epoch resync, and memory_bud
     FullResync(_, _) => fail("expected Appended after resyncing to epoch 1")
   }
 }
+
+///|
+test "v0.2 audit: memory_budget without estimator enforces unit cap and Int64.MAX estimates never overflow" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 12, 31).unwrap()
+  let rules = make_toy_rules(origin, max_d, [])
+
+  // 1. memory_budget=Some(0L) WITHOUT custom estimator must retain 0 checkpoints
+  let e0 = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  e0.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=1,
+      max_checkpoints=32,
+      memory_budget=Some(0L),
+    ),
+  )
+  for i = 0; i < 3; i = i + 1 {
+    assert_true(e0.act(DoWork("a" + i.to_string(), 10)) is Ok(_))
+  }
+  assert_eq(e0.acceleration_stats().checkpoint_count, 0)
+  assert_eq(e0.acceleration_stats().estimated_checkpoint_units, 0L)
+
+  // 2. memory_budget=Some(2L) WITHOUT custom estimator caps cleanly at 2 checkpoints
+  let e2 = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  e2.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=1,
+      max_checkpoints=32,
+      memory_budget=Some(2L),
+    ),
+  )
+  for i = 0; i < 5; i = i + 1 {
+    assert_true(e2.act(DoWork("b" + i.to_string(), 10)) is Ok(_))
+  }
+  assert_eq(e2.acceleration_stats().checkpoint_count, 2)
+  assert_eq(e2.acceleration_stats().estimated_checkpoint_units, 2L)
+
+  // 3. Int64.MAX estimator + Int64.MAX budget must NOT wrap to -2L or retain 2 checkpoints
+  let i64_max : Int64 = 9223372036854775807L
+  let emax = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  emax.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=1,
+      max_checkpoints=32,
+      estimate_world_size=Some(fn(_w) { i64_max }),
+      memory_budget=Some(i64_max),
+    ),
+  )
+  assert_true(emax.act(DoWork("m1", 10)) is Ok(_))
+  assert_true(emax.act(DoWork("m2", 10)) is Ok(_))
+  let st_max = emax.acceleration_stats()
+  assert_eq(st_max.checkpoint_count, 1)
+  assert_eq(st_max.estimated_checkpoint_units, i64_max)
+
+  // 4. Int64.MAX estimator WITHOUT budget saturates non-negatively instead of wrapping
+  let esat = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  esat.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=1,
+      max_checkpoints=4,
+      estimate_world_size=Some(fn(_w) { i64_max }),
+    ),
+  )
+  assert_true(esat.act(DoWork("s1", 10)) is Ok(_))
+  assert_true(esat.act(DoWork("s2", 10)) is Ok(_))
+  assert_eq(esat.acceleration_stats().checkpoint_count, 2)
+  assert_eq(esat.acceleration_stats().estimated_checkpoint_units, i64_max)
+}

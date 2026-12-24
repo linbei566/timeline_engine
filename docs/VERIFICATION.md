@@ -11,7 +11,7 @@
 ```mermaid
 flowchart TD
   A["1. 静态门禁<br/>moon check --deny-warn"] --> B["2. 格式化与接口纯净度<br/>moon fmt & moon info<br/>git status --porcelain --untracked-files=all"]
-  B --> C["3. 全后端单元测试（54/54）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
+  B --> C["3. 全后端单元测试（55/55）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
   C --> D["4. CLI 端到端冒烟<br/>moon run cmd/main --target js"]
   D --> E["5. Web 桥接与存储对抗探针（28/28）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
   E --> F["6. 发包清单校验 & 性能基准<br/>moon package --list<br/>node scripts/bench.mjs"]
@@ -52,7 +52,7 @@ moon package --list
 | **第 4 轮** | 三次只读复验（基线 `09fd53e`，0 P0 / 0 P1，捕获最后 3 个收尾 P2） | 1. v1 攻略迁移把 `label` 当 `stepKey`，与新 `action_key` 不一致导致重复分支；超 10,000 节点静默删旧备份<br>2. `WriteAnswer` 与导出未执行 2MB/4096 上限，live 可写出自己读不回的存档<br>3. 每次刷新新建随机 tab 日志 key 且不回收导致 `localStorage` 增长 | `449e06d` | 单元测试扩至 **45/45** + `check-bridge.mjs` 扩至 **20/20**（Probe #18–#20 全覆盖） |
 | **第 5 轮** | 外部独立消费者工程 + 16 策略全组合 960 步模糊测试与极限历法边界探针 | 1. `9999-12-31 23:59` 动作动态生成同分钟事件时，旧 `GameTime` 水位触顶钳位导致 `view()` / `load()` 倒灌触发<br>2. `save_codec` 显式 `Int32` 边界保护与前端重置占位符/`btnDevWrongVer` 导出空值防御 | `7a7ccb9` | 内部水位升级为无钳位 `Int64` epoch 分钟，单元测试扩至 **47/47**（含 16 策略随机一致模糊测试与 `9999-12-31 23:59` 回归） |
 | **第 6 轮（v0.1.0 三方联合审计 + 终审）** | 独立黑盒 10,240 组随机差分测试（532,466 次操作）+ 白盒深度审计 + 独立外部终审 | 1. 同分钟密集事件 `O(E³)` 线性查重导致 `E=1000` 耗时 `6,458 ms`<br>2. **P1**：导入合法 4096 记忆或近 2MB 存档后，单次合法 `act`/`observe` 可永久打崩 `tc_export_save()`<br>3. **P1**：多标签页攻略在锁外提前删除 `tabKey` 及复制标签页共享 `sessionStorage` 撞车同一 `tabId`<br>4. `load()` 漏验规范化 `committed_payload`、缺少 `try_start`、`bridge` 多余一次 `view()` 重放、`guide_store` 宽分支 `O(K²)` 与 `truncated` 标记被覆盖、空胶囊哨兵碰撞 | `cf10a5c`<br>`e1028c5`<br>`88683b1`<br>`dd16504` | 单元测试扩至 **50/50** + `check-bridge.mjs` 扩至 **27/27**；核心库 `0.1.0` 发布至 `mooncakes.io` 并通过空项目 `moon add` 验装、`10,240` 组差分 0 失败，`E=1000` 降至 **107 ms（60× 提速）** |
-| **第 7 轮（v0.2.0 三方架构 RFC + 跨版本黄金裁判验证）** | 多视角架构评审收敛方案 B（活前沿 + 冻结 Checkpoint）+ 方向 E（轻量只读 API） | 预先堵死四大架构陷阱：<br>1. `ApplyAtStart` 中段回溯误用 `settled_through > target` 未来快照<br>2. 未提交失败事务提前删快照<br>3. `actions_since` 回溯失效导致前端残留旧记录（引入 `history_epoch` + `FullResync`）<br>4. 可变 `W` 逃逸污染快照（四份世界物理隔离 + 独立 `v0.1.0 (dd16504)` 跨版本黄金裁判） | `b55240b`<br>`1e79e1c` | 单元测试扩至 **54/54**（含 4 引擎 16 策略**随机销毁缓存**测试）+ 桥接探针 **28/28** + 独立冻结 `v0.1.0 (dd16504)` 对拍 **300/300 逐字节一致** + 加速开启下 **10,240 组（532,466 次操作）0 失败** |
+| **第 7 轮（v0.2.0 三方架构 RFC + 跨版本黄金裁判 + 独立黑盒复审）** | 多视角架构评审收敛方案 B（活前沿 + 冻结 Checkpoint）+ 方向 E（轻量只读 API）+ 肥鱼独立黑盒 10,240 组加速复审 | 预先堵死四大架构陷阱并在独立复审中顺手清零最后 2 个 `memory_budget` P2 边界：<br>1. `ApplyAtStart` 中段回溯与未提交失败事务保护<br>2. `actions_since` 引入 `history_epoch` + `FullResync`<br>3. 无 `estimate_world_size` 时 `memory_budget` 兜底按每张 1 单位生效<br>4. `Int64.MAX` 估算求和改用防溢出比较与饱和加法，杜绝负总和绕过预算 | `b55240b`<br>`1e79e1c`<br>`29411c8`<br>最新提交 | 单元测试扩至 **55/55**（含 4 引擎 16 策略**随机销毁缓存**与预算溢出回归）+ 桥接探针 **28/28** + 独立冻结 `v0.1.0 (dd16504)` 10,240 组全量对拍一致 + 加速开启下 **10,240 组（266,264 步）0 失败** |
 
 **闭环实效总结**：每一类被 AI 红队揭露的真实缺陷，都没有停留在“口头修复”，而是全部转化为自动化单元测试或 `check-bridge.mjs` 探针进入 CI 门禁，确保后续任何改动都不会让已修漏洞复发。
 
