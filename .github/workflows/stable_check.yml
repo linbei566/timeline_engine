@@ -18,16 +18,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
 
       - name: moon version
-        run: |
-          moon version --all
-
-      - name: moon update
-        run: |
-          moon update
+        run: moon version --all
 
       - name: moon check
         run: moon check --deny-warn
@@ -37,10 +37,14 @@ jobs:
           moon fmt
           git diff --exit-code
 
-      - name: moon test
-        run: |
-          moon test --target all
+      - name: moon test (debug)
+        run: moon test --target all
 
-      - name: moon test --release
+      - name: moon test (release)
+        run: moon test --target all --release
+
+      - name: build JS web bundle and run CLI demo
         run: |
-          moon test --target all --release
+          moon build --target js --release
+          moon run cmd/main --target js
+          node scripts/build-web.mjs
