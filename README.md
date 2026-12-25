@@ -200,14 +200,14 @@ All four example modules live under `examples/` and plug into the exact same unm
 
 ## Verification & Performance Snapshot
 
-Full reproducible methodology, 9-round AI red-team / dual black-box & white-box audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+Full reproducible methodology, 10-round AI red-team / multi-environment dual black-box & white-box audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-- **Multi-Target Test Suite**: **69/69** passing across `js`, `wasm`, and `wasm-gc` (and `native` in Linux/Windows CI) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching & ID-collision rollback tests (on `try_start`, `act()`, and event stepping), `StepReport` array isolation, Direction C weekday & recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **Multi-Target Test Suite**: **71/71** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in Linux/Windows CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching & ID-collision rollback tests (across `try_start`, `act()`, `load()`, and event stepping), `StepReport` array isolation, Direction C weekday & recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
 - **Exhaustive Black-Box & Cross-Version Verification**:
   - **4,096** random event-source migration scenarios (**262,144** steps across 16 policies × 64 seeds × 4 splits): **0 failures**.
   - **768** cross-version scenarios (**49,152** steps) + 16-policy 1,002-event differential against unmodified frozen **`v0.2.2` (`a54ed04`)**: **bit-for-bit identical SHA-256 transcripts**.
   - **All 3,652,059 Gregorian dates** (`0001-01-01` .. `9999-12-31`) verified exhaustively against an independent calendar weekday oracle: **0 failures**.
-- **Dual-Profile Adversarial Harness + Live Browser E2E**: **38/38** probes passing in both `--debug` and `--release` JS bundles (29 legacy `tc_*` + multi-tab guide + traversal probes + 9 new `sb_*` high-freedom sandbox probes covering host quota/policy anchoring, near-2MB rollback symmetry, and learned Layer-2 secret checks), plus live browser E2E & Edge XSS verification with **0 console errors** and **0 failed network requests**.
+- **Dual-Profile Adversarial Harness + Live Browser E2E**: **40/40** probes passing in both `--debug` and `--release` JS bundles (29 legacy `tc_*` + multi-tab guide + traversal probes + 11 new `v0.3.0` `sb_*` / `guide_store` probes covering host quota/policy anchoring, two-step zero-quota lock, near-2MB rollback symmetry, learned Layer-2 secret checks, 10,000-node truncation log preservation, and cross-tab clear anti-resurrection), plus live browser E2E & Edge XSS verification with **0 console errors** and **0 failed network requests**.
 - **Measured `v0.3.0` Speedups (Interleaved 3-Round Medians, Node v24.16 / i7-14700HX, JS Release, `moon run cmd/bench --target js --release`)**:
   - **High-Density Static Event Index (`v0.3.0`, Dynamic `O(E²)` vs `StaticEventIndex O(log E + K)`)**:
     - `E = 1,000` fixed events + dynamic event: Full sweep `60.95 ms` → **`0.59 ms`** (**102.6×**); 100× stepped acts `69.80 ms` → **`5.07 ms`** (**13.8×**); index build `0.61 ms`.
@@ -236,7 +236,7 @@ Full reproducible methodology, 9-round AI red-team / dual black-box & white-box 
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
 ├── docs/
 │   ├── DESIGN.md                  # Architecture, causality invariants, static-index iron laws, and explicit trade-offs
-│   ├── VERIFICATION.md            # Verification harness, 9-round AI red-team log, and benchmark tables
+│   ├── VERIFICATION.md            # Verification harness, 10-round AI red-team log, and benchmark tables
 │   └── demo-preview.png           # Interactive browser micro-sandbox screenshot
 ├── examples/
 │   ├── class_sandbox/             # Scenario 1: High-Freedom 2012 Class Time Capsule Micro-Sandbox (Web Demo engine)
@@ -247,10 +247,10 @@ Full reproducible methodology, 9-round AI red-team / dual black-box & white-box 
 │   ├── main/                      # Headless CLI demo (runs without browser)
 │   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
 ├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_*) + target-conditional JS type guards
-├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + Layer 3 guide_store.js
+├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + ESM package.json + Layer 3 guide_store.js
 ├── scripts/
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
-│   ├── check-bridge.mjs           # 38 automated adversarial probes (29 legacy tc_* + 9 v0.3 class_sandbox sb_*)
+│   ├── check-bridge.mjs           # 40 automated adversarial probes (29 legacy tc_* + 11 v0.3 class_sandbox & guide probes)
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/

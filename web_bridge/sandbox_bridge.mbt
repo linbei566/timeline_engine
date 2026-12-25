@@ -31,6 +31,15 @@ let sb_active_max_jumps_ref : Ref[Int32?] = Ref(None)
 let sb_est_save_chars_ref : Ref[Int32] = Ref(512)
 
 ///|
+fn sb_stricter_opt(a : Int32?, b : Int32?) -> Int32? {
+  match (a, b) {
+    (None, x) => x
+    (x, None) => x
+    (Some(x), Some(y)) => if x <= y { Some(x) } else { Some(y) }
+  }
+}
+
+///|
 fn sb_host_config() -> @sb.SandboxConfig {
   { ..@sb.SandboxConfig::default(), max_jumps: sb_host_max_jumps_ref.val, }
 }
@@ -846,10 +855,19 @@ pub fn sb_import_save(save_json : String) -> String {
   if !js_is_strict_string(save_json) {
     return sb_err_response("存档正文必须是 JSON 字符串")
   }
+  // Enforce the stricter jump quota across BOTH host session and any already-active restricted import
+  // (prevents two-step widening: max_jumps=0 save -> max_jumps=null save).
+  let effective_host_cfg : @sb.SandboxConfig = {
+    ..sb_host_config(),
+    max_jumps: sb_stricter_opt(
+      sb_host_max_jumps_ref.val,
+      sb_active_max_jumps_ref.val,
+    ),
+  }
   match
     @sb.load_sandbox_preserving_save_config(
       save_json,
-      host_config=sb_host_config(),
+      host_config=effective_host_cfg,
       enable_accel=sb_accel_enabled_ref.val,
     ) {
     Ok((eng, effective_limit)) =>

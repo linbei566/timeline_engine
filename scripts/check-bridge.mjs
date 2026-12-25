@@ -1082,4 +1082,114 @@ probe('38. v0.3 sb_use_memory & sb_write_capsule enforce learned Layer-2 secret 
   assert.equal(JSON.parse(b.sb_write_capsule('芒果干', 'desk_mate_fruit')).ok, true);
 });
 
+probe('39. v0.3 sb_import_save blocks two-step zero-quota widening; post-2026 report & post-seal bet stay consistent', () => {
+  ok(b.sb_reset(0));
+  const unlimitedJson = JSON.parse(b.sb_export_save()).save_json;
+  const zeroObj = JSON.parse(unlimitedJson);
+  zeroObj.max_jumps = 0;
+  const zeroJson = JSON.stringify(zeroObj);
+
+  // Two-step quota widening attack: zero-quota save -> unlimited save must STAY max_jumps=0
+  const impZero = JSON.parse(b.sb_import_save(zeroJson));
+  assert.equal(impZero.ok, true, impZero.error);
+  assert.equal(impZero.state.max_jumps, 0);
+  assert.equal(JSON.parse(b.sb_jump_date('2026-07-28')).ok, false);
+
+  const impUnlimited = JSON.parse(b.sb_import_save(unlimitedJson));
+  assert.equal(impUnlimited.ok, true, impUnlimited.error);
+  assert.equal(impUnlimited.state.max_jumps, 0, 'two-step import must NOT widen active zero quota back to unlimited');
+  assert.equal(JSON.parse(b.sb_jump_date('2026-07-28')).ok, false);
+
+  // Post-2026-reveal report must NEVER set bf_confession_cancelled=true alongside bf_confession_revealed=true
+  ok(b.sb_reset(0));
+  ok(b.sb_jump_date('2026-07-28'));
+  const revealed = ok(b.sb_sleep_minutes(40));
+  assert.equal(revealed.world.bf_confession_revealed, true);
+  assert.equal(revealed.world.bf_confession_cancelled, false);
+  const afterFwd = ok(b.sb_forward('m_bf_1', 'teacher'));
+  assert.equal(afterFwd.world.bf_confession_revealed, true);
+  assert.equal(afterFwd.world.bf_confession_cancelled, false);
+
+  // Post-seal asking DeskMate must block risk-free StartColaBet
+  ok(b.sb_reset(0));
+  ok(b.sb_write_capsule('西瓜', ''));
+  ok(b.sb_seal_capsule());
+  ok(b.sb_talk('desk_mate', 'probe_secret'));
+  assert.equal(JSON.parse(b.sb_make_bet()).ok, false, 'post-seal DeskMate ask must reject risk-free bet');
+});
+
+await probeAsync('40. guide_store preserves unmerged write-ahead logs on 10000-node truncation & stops post-clear resurrection', async () => {
+  const storageKey = 'mbt_sandbox_player_guide_v3';
+  const tabLogPrefix = 'mbt_sandbox_guide_tab_v3:';
+  const lockName = 'mbt_sandbox_guide_v3_lock';
+
+  // Build a 9,999-node primary guide so peer + current actions cross MAX_GUIDE_NODES (10,000)
+  const full = createEmptyGuide();
+  let cur = 'root';
+  for (let i = 1; i <= 9998; i++) {
+    const id = `n${i}`;
+    full.nodes[id] = { id, parentId: cur, kind: 'action', stepKey: `k${i}`, label: `step ${i}`, children: [] };
+    full.nodes[cur].children.push(id);
+    cur = id;
+  }
+  full.nextId = 9999;
+
+  const peerKey = `${tabLogPrefix}peer_overflow`;
+  const storage = makeMockStorage({
+    [storageKey]: JSON.stringify(full),
+    [peerKey]: JSON.stringify({
+      updatedAt: 1000,
+      entries: [{ sig: 'p1', actions: [{ key: 'peer_1', label: '同伴分支1' }, { key: 'peer_2', label: '同伴分支2' }], outcome: null }],
+    }),
+  });
+
+  let asyncTruncated = false;
+  const ctrl = createGuideController({
+    storage,
+    locks: makeMockLocks(),
+    storageKey,
+    tabLogPrefix,
+    lockName,
+    now: () => 20000,
+    onCompaction: (cRes) => {
+      if (cRes && cRes.truncated) asyncTruncated = true;
+    },
+  });
+
+  const recRes = ctrl.recordPath([{ key: 'local_over', label: '本页超限动作' }]);
+  assert.equal(recRes.ok, true);
+  assert.equal(recRes.truncated, true);
+  await ctrl.flush();
+  assert.equal(asyncTruncated, true);
+  // Both peer and local write-ahead logs MUST be preserved (NOT swept) when merge truncated!
+  assert.ok(storage.getItem(peerKey) !== null, 'unmerged peer write-ahead log must not be deleted on truncation');
+  assert.ok(storage.getItem(ctrl.tabKey) !== null, 'unmerged local write-ahead log must not be deleted on truncation');
+
+  // External clear + reloadFromStorage(true) must prevent resurrection even with a pending deferred lock
+  const clearStorage = makeMockStorage();
+  const pending = [];
+  const deferredLocks = {
+    request(_name, cb) {
+      return new Promise((resolve, reject) => {
+        pending.push(() => Promise.resolve().then(cb).then(resolve, reject));
+      });
+    },
+  };
+  const tabA = createGuideController({ storage: clearStorage, locks: deferredLocks, storageKey, tabLogPrefix, lockName });
+  tabA.recordPath([{ key: 'old_branch', label: '清空前旧分支' }]);
+  await Promise.resolve();
+  // Tab B clears storage before Tab A's lock runs, and Tab A handles storage event
+  clearStorage.clear();
+  tabA.reloadFromStorage(true);
+  // Now drain the stale pre-clear lock callback -> MUST be a no-op!
+  for (const run of pending) await run();
+  assert.equal(clearStorage.getItem(storageKey), null, 'stale pre-clear lock must not resurrect deleted guide');
+  // Next new action in Tab A writes ONLY the new action, never the deleted old branch
+  tabA.recordPath([{ key: 'fresh_branch', label: '清空后新分支' }]);
+  for (const run of pending.slice(1)) await run();
+  const after = loadMergedGuide(clearStorage, storageKey, tabLogPrefix);
+  const rootLabels = after.nodes.root.children.map((id) => after.nodes[id].label);
+  assert.deepEqual(rootLabels, ['清空后新分支']);
+});
+
 process.exitCode = failures ? 1 : 0;

@@ -6,19 +6,25 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
 ) -> TimelineEngine[W, A, E, M, O] {
+  match validate_story_rules(rules) {
+    Ok(_) => ()
+    Err(e) => abort(e.to_message())
+  }
   let static_index = match
     build_static_event_index(rules.origin, rules.max_date, static_events) {
     Ok(idx) => idx
     Err(e) => abort(e.to_message())
   }
   let init_world = (rules.initial_world)()
-  match
-    check_dynamic_static_conflicts(
-      static_index,
-      (rules.scheduled_events)(init_world),
-    ) {
-    Ok(_) => ()
-    Err(e) => abort(e.to_message())
+  if !static_index.entries.is_empty() {
+    match
+      check_dynamic_static_conflicts(
+        static_index,
+        (rules.scheduled_events)(init_world),
+      ) {
+      Ok(_) => ()
+      Err(e) => abort(e.to_message())
+    }
   }
   {
     rules,
@@ -56,13 +62,15 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     Ok(idx) => idx
   }
   let init_world = (rules.initial_world)()
-  match
-    check_dynamic_static_conflicts(
-      static_index,
-      (rules.scheduled_events)(init_world),
-    ) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
+  if !static_index.entries.is_empty() {
+    match
+      check_dynamic_static_conflicts(
+        static_index,
+        (rules.scheduled_events)(init_world),
+      ) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
   }
   Ok({
     rules,
@@ -564,13 +572,15 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
   }
   // Verify the final candidate world introduces no static/dynamic event ID collision
   // BEFORE committing (guarantees 100% parity between accelerated Frontier and uncached replay).
-  match
-    check_dynamic_static_conflicts(
-      self.static_index,
-      (self.rules.scheduled_events)(w),
-    ) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
+  if !self.static_index.entries.is_empty() {
+    match
+      check_dynamic_static_conflicts(
+        self.static_index,
+        (self.rules.scheduled_events)(w),
+      ) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
   }
   // Collect new persistent memories ONLY during live execution (never during replay).
   let candidate_memories = (self.rules.collect_live_memories)(w, record)

@@ -1107,3 +1107,166 @@ test "v0.3 gate: static + dynamic mixed events at 9999-12-31 23:59 boundary" {
   assert_eq(reloaded.view().fired_event_ids, ["a_static_9999"])
   assert_eq(reloaded.world_snapshot().log, ["a_static_9999", "act:spawn"])
 }
+
+///|
+test "v0.3 gate: load rejects static/dynamic ID collisions at origin, tail after_minute_events, and intermediate steps" {
+  let origin = @timeline_engine.GameTime::new(2025, 3, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 3, 31).unwrap()
+  let t10 = origin.try_add_minutes(10L).unwrap()
+  let st_evs : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
+    { id: "c_static", at: t10, payload: Fixed("c", 1), },
+  ]
+  let make_collide_rules = fn(
+    init_spawn : Bool,
+    completion : @timeline_engine.ActionCompletionPolicy,
+  ) -> @timeline_engine.StoryRules[V3World, V3Action, V3Event, V3Mem, V3Obs] {
+    {
+      story_id: "v03.load_collide",
+      rules_version: "1.0.0",
+      origin,
+      max_date: max_d,
+      max_jumps: None,
+      policy: {
+        ..@timeline_engine.EnginePolicy::default(),
+        action_completion: completion,
+      },
+      initial_world: fn() {
+        { log: [], cancel_b: false, spawn_b: init_spawn, tick_sum: 0, }
+      },
+      scheduled_events: fn(w) {
+        if w.spawn_b {
+          [{ id: "c_static", at: t10, payload: DynB, }]
+        } else {
+          []
+        }
+      },
+      apply_event: fn(w, ev) {
+        let nw = clone_v3_world(w)
+        nw.log.push(ev.id)
+        { world: nw, summary: ev.id, }
+      },
+      prepare_action: fn(_w, _at, a) {
+        Ok({ duration_minutes: 0, committed_payload: a, })
+      },
+      apply_action: fn(w, rec) {
+        let nw = clone_v3_world(w)
+        match rec.payload {
+          FlipSpawn(flag) => {
+            nw.log.push("spawn:" + flag.to_string())
+            { world: { ..nw, spawn_b: flag, }, summary: "flip", }
+          }
+          _ => { world: nw, summary: "", }
+        }
+      },
+      collect_live_memories: fn(_w, _rec) { [] },
+      observe_world: fn(_w, _at, _o) {
+        Ok({ summary: "", fact_id: "o", memories: [], })
+      },
+      can_arrive: fn(_w, _at) { Ok(()) },
+    }
+  }
+
+  // 1. Save at origin with colliding initial_world -> load() MUST reject with EventIdConflict (matching try_start!)
+  let clean_rules = make_collide_rules(false, ApplyAtCompletion)
+  let init_collide_rules = make_collide_rules(true, ApplyAtCompletion)
+  let clean_eng = @timeline_engine.TimelineEngine::try_start(
+    clean_rules,
+    static_events=st_evs,
+  ).unwrap()
+  let origin_save = clean_eng.save()
+  assert_true(
+    @timeline_engine.TimelineEngine::try_start(
+      init_collide_rules,
+      static_events=st_evs,
+    )
+    is Err(EventIdConflict(_)),
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::load(
+      init_collide_rules,
+      origin_save,
+      static_events=st_evs,
+    )
+    is Err(EventIdConflict(_)),
+  )
+
+  // 2. Forged save whose final action at current_time (after_minute_events == true) introduces collision -> rejected
+  let forged_tail_save : @timeline_engine.SaveData[V3Action, V3Mem] = {
+    ..origin_save,
+    next_seq: 2,
+    active_actions: [
+      {
+        seq: 1,
+        started_at: origin,
+        completed_at: origin,
+        after_minute_events: true,
+        payload: FlipSpawn(true),
+      },
+    ],
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(
+      clean_rules,
+      forged_tail_save,
+      static_events=st_evs,
+    )
+    is Err(EventIdConflict(_)),
+  )
+
+  // 3. Same check under ApplyAtStart policy
+  let start_rules = make_collide_rules(false, ApplyAtStart)
+  let start_tail_save : @timeline_engine.SaveData[V3Action, V3Mem] = {
+    ..forged_tail_save,
+    policy: start_rules.policy,
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(
+      start_rules,
+      start_tail_save,
+      static_events=st_evs,
+    )
+    is Err(EventIdConflict(_)),
+  )
+
+  // 4. Forged save with intermediate collision [FlipSpawn(true), FlipSpawn(false)] at same minute -> rejected
+  let forged_mid_save : @timeline_engine.SaveData[V3Action, V3Mem] = {
+    ..origin_save,
+    next_seq: 3,
+    active_actions: [
+      {
+        seq: 1,
+        started_at: origin,
+        completed_at: origin,
+        after_minute_events: true,
+        payload: FlipSpawn(true),
+      },
+      {
+        seq: 2,
+        started_at: origin,
+        completed_at: origin,
+        after_minute_events: true,
+        payload: FlipSpawn(false),
+      },
+    ],
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(
+      clean_rules,
+      forged_mid_save,
+      static_events=st_evs,
+    )
+    is Err(EventIdConflict(_)),
+  )
+
+  // 5. Valid origin save still loads cleanly and enables E2 acceleration with 0 full replays
+  let reloaded = @timeline_engine.TimelineEngine::load(
+    clean_rules,
+    origin_save,
+    static_events=st_evs,
+  ).unwrap()
+  reloaded.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_v3_world),
+  )
+  assert_true(reloaded.acceleration_stats().frontier_valid)
+  assert_eq(reloaded.acceleration_stats().full_replays, 0)
+}

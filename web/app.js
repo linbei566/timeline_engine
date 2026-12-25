@@ -44,6 +44,17 @@ const guideCtrl = createGuideController({
   storageKey: SANDBOX_SLOTS.guide,
   tabLogPrefix: SANDBOX_SLOTS.guideTabPrefix,
   lockName: SANDBOX_SLOTS.guideLock,
+  onCompaction: (cRes) => {
+    renderGuideTree();
+    if (cRes && !cRes.ok && cRes.error) {
+      setFeedback(`玩家攻略异步写入失败：${cRes.error}`, 'error');
+    } else if (cRes && cRes.truncated) {
+      setFeedback(
+        '玩家攻略已达 10,000 节点上限，新分支暂保留在写前日志中未丢弃',
+        'error',
+      );
+    }
+  },
 });
 
 function parseBridge(raw) {
@@ -63,51 +74,83 @@ function setFeedback(text, kind = 'neutral') {
 }
 
 function recordGuideFromState(state, witnessedOutcome = null) {
-  if (!state || !Array.isArray(state.active_actions)) return;
+  if (!state || !Array.isArray(state.active_actions)) return null;
   const meaningful = state.active_actions
     .filter((a) => !a.is_sleep)
     .map((a) => ({ key: a.action_key, label: a.label }));
-  if (meaningful.length === 0 && !witnessedOutcome) return;
-  guideCtrl.recordPath(meaningful, witnessedOutcome);
+  if (meaningful.length === 0 && !witnessedOutcome) return null;
+  let gRes = null;
+  try {
+    gRes = guideCtrl.recordPath(meaningful, witnessedOutcome);
+  } catch (err) {
+    gRes = { ok: false, error: err?.message || String(err), truncated: false };
+  }
   renderGuideTree();
+  return gRes;
 }
 
 function renderGuideTree() {
   const container = el('guide-tree');
-  const guide = guideCtrl.getGuide();
+  if (!container) return;
   container.textContent = '';
 
-  const buildBranch = (nodeId) => {
-    const node = guide.nodes[nodeId];
-    if (!node) return null;
-    const li = document.createElement('li');
-    const pill = document.createElement('span');
-    pill.className = 'guide-node-pill' + (node.kind === 'outcome' ? ' is-outcome' : '');
-    const labelText = node.id === 'root' ? '2012-07-28 14:00 起点' : node.label;
-    pill.textContent = labelText;
-    if (node.kind === 'outcome') {
-      const tag = document.createElement('span');
-      tag.className = 'guide-node-tag';
-      tag.textContent = '亲历结局';
-      pill.appendChild(tag);
-    }
-    li.appendChild(pill);
+  try {
+    const guide = guideCtrl.getGuide();
+    if (!guide || !guide.nodes || !Object.hasOwn(guide.nodes, 'root')) return;
 
-    if (Array.isArray(node.children) && node.children.length > 0) {
-      const ul = document.createElement('ul');
-      for (const cid of node.children) {
-        const childEl = buildBranch(cid);
-        if (childEl) ul.appendChild(childEl);
+    const rootUl = document.createElement('ul');
+    const visited = new Set(['root']);
+    // Iterative explicit stack avoids JS call-stack overflow even on 10,000-deep chains.
+    const stack = [{ nodeId: 'root', parentUl: rootUl }];
+
+    while (stack.length > 0) {
+      const { nodeId, parentUl } = stack.pop();
+      const node = guide.nodes[nodeId];
+      if (!node || typeof node !== 'object') continue;
+
+      const li = document.createElement('li');
+      const pill = document.createElement('span');
+      pill.className = 'guide-node-pill' + (node.kind === 'outcome' ? ' is-outcome' : '');
+      pill.textContent = node.id === 'root' ? '2012-07-28 14:00 起点' : String(node.label || '');
+      if (node.kind === 'outcome') {
+        const tag = document.createElement('span');
+        tag.className = 'guide-node-tag';
+        tag.textContent = '亲历结局';
+        pill.appendChild(tag);
       }
-      li.appendChild(ul);
-    }
-    return li;
-  };
+      li.appendChild(pill);
+      parentUl.appendChild(li);
 
-  const rootUl = document.createElement('ul');
-  const rootLi = buildBranch('root');
-  if (rootLi) rootUl.appendChild(rootLi);
-  container.appendChild(rootUl);
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        const childUl = document.createElement('ul');
+        const nextFrames = [];
+        for (const cid of node.children) {
+          if (
+            typeof cid !== 'string' ||
+            visited.has(cid) ||
+            !Object.hasOwn(guide.nodes, cid)
+          ) {
+            continue;
+          }
+          visited.add(cid);
+          nextFrames.push({ nodeId: cid, parentUl: childUl });
+        }
+        if (nextFrames.length > 0) {
+          li.appendChild(childUl);
+          for (let i = nextFrames.length - 1; i >= 0; i--) {
+            stack.push(nextFrames[i]);
+          }
+        }
+      }
+    }
+
+    container.appendChild(rootUl);
+  } catch (err) {
+    const warn = document.createElement('div');
+    warn.className = 'drop-empty';
+    warn.textContent = `玩家攻略渲染异常（不影响主引擎）：${err?.message || String(err)}`;
+    container.appendChild(warn);
+  }
 }
 
 function renderContactTabs(state) {
@@ -295,15 +338,18 @@ function renderCapsulePanel(state) {
     el('meta-secrets-count').textContent = `${(w.player_embedded_secrets || []).length} 条`;
     el('meta-bet').textContent = w.bet_placed
       ? '已和林小雨立下冰可乐赌约'
-      : w.sealed_after_asking_dm
-        ? '未立约（先套话后封存，林小雨不认账）'
+      : w.sealed_after_asking_dm || w.asked_dm_in_this_timeline
+        ? '未立约（本时间线已向林小雨套话，她不认账）'
         : '未立约';
 
-    // Preserve user's checked prophecy secrets while displaying known Layer 2 secrets
-    const prevChecked = new Set(
-      Array.from(document.querySelectorAll('#secret-checkboxes input:checked')).map((i) => i.value),
-    );
-    for (const ec of w.player_embedded_secrets || []) prevChecked.add(ec);
+    // Only keep unsaved DOM checkbox selections while the capsule is still open;
+    // once sealed/expired, checkboxes must strictly mirror committed `player_embedded_secrets`.
+    const prevChecked = new Set(w.player_embedded_secrets || []);
+    if (w.capsule_status === 'open') {
+      for (const i of document.querySelectorAll('#secret-checkboxes input:checked')) {
+        prevChecked.add(i.value);
+      }
+    }
 
     const box = el('secret-checkboxes');
     box.textContent = '';
@@ -376,10 +422,21 @@ function renderCapsulePanel(state) {
         const res = parseBridge(bridge.sb_inspect_capsule(card.owner));
         handleResponse(res, res.observation?.summary || `已查看 ${card.title}`);
         if (res.ok && res.observation) {
-          recordGuideFromState(res.state, {
+          const gRes = recordGuideFromState(res.state, {
             fact_id: res.observation.fact_id,
             summary: res.observation.summary,
           });
+          if (gRes && !gRes.ok) {
+            setFeedback(
+              `${res.observation.summary}（玩家攻略写入失败：${gRes.error || '存储受限'}）`,
+              'error',
+            );
+          } else if (gRes && gRes.truncated) {
+            setFeedback(
+              `${res.observation.summary}（玩家攻略已达 10,000 节点上限，新分支已保留在写前日志中）`,
+              'error',
+            );
+          }
           if (card.owner === 'group' || card.owner === 'desk_mate') {
             recordFutureSnapshot(res.state, res.observation.summary);
           }
@@ -644,7 +701,15 @@ function handleResponse(res, fallbackOkMsg) {
     return false;
   }
   let msg = fallbackOkMsg || '已完成';
+  let gRes = null;
   if (res.report) {
+    if (res.report.direction === 'backward') {
+      clearDraftInputs();
+      const inp = el('capsule-text-input');
+      if (inp && currentState && currentState.world) {
+        inp.value = currentState.world.player_capsule_text || '';
+      }
+    }
     if (res.report.action_summary) {
       msg = res.report.action_summary;
     } else if (res.report.direction === 'backward') {
@@ -654,9 +719,18 @@ function handleResponse(res, fallbackOkMsg) {
     } else if (res.report.triggered_events && res.report.triggered_events.length > 0) {
       msg = `触发事件：${res.report.triggered_events.map((e) => e.summary).join('；')}`;
     }
-    recordGuideFromState(res.state, null);
+    gRes = recordGuideFromState(res.state, null);
   }
-  setFeedback(msg, 'ok');
+  if (gRes && !gRes.ok) {
+    setFeedback(`${msg}（玩家攻略写入失败：${gRes.error || '存储受限'}）`, 'error');
+  } else if (gRes && gRes.truncated) {
+    setFeedback(
+      `${msg}（玩家攻略已达 10,000 节点上限，新分支已保留在写前日志中未丢弃）`,
+      'error',
+    );
+  } else {
+    setFeedback(msg, 'ok');
+  }
   renderAll();
   return true;
 }
@@ -705,6 +779,12 @@ function loadSlot(slot) {
   const res = parseBridge(bridge.sb_import_save(parsed.saveJson));
   if (res.ok) {
     clearDraftInputs();
+    futureSnapshots = [];
+    const inp = el('capsule-text-input');
+    if (inp && res.state && res.state.world) {
+      inp.value = res.state.world.player_capsule_text || '';
+    }
+    renderFutureDiff();
   }
   handleResponse(res, `已读取 ${slot} 档`);
 }
@@ -765,7 +845,15 @@ function bindEvents() {
     handleResponse(parseBridge(bridge.sb_write_capsule(txt, checked.join(','))));
   });
   el('btn-seal').addEventListener('click', () => {
-    handleResponse(parseBridge(bridge.sb_seal_capsule()));
+    const res = parseBridge(bridge.sb_seal_capsule());
+    if (res.ok) {
+      clearDraftInputs();
+      const inp = el('capsule-text-input');
+      if (inp && res.state && res.state.world) {
+        inp.value = res.state.world.player_capsule_text || '';
+      }
+    }
+    handleResponse(res);
   });
   el('btn-bet').addEventListener('click', () => {
     handleResponse(parseBridge(bridge.sb_make_bet()));
@@ -856,14 +944,37 @@ function bindEvents() {
   el('btn-dev-clear-storage').addEventListener('click', () => {
     safeStorageRemove(SANDBOX_SLOTS.A);
     safeStorageRemove(SANDBOX_SLOTS.B);
-    safeStorageRemove(SANDBOX_SLOTS.guide);
+    // Remove per-tab write-ahead logs BEFORE primary guide so peer tabs' storage listeners observe a clean slate.
     for (const k of listStorageKeys()) {
       if (k.startsWith(SANDBOX_SLOTS.guideTabPrefix)) safeStorageRemove(k);
     }
+    safeStorageRemove(SANDBOX_SLOTS.guide);
     guideCtrl.resetLocal();
     renderGuideTree();
     renderSlotMetas();
     setFeedback('已清空当前沙盒的本地存档位与玩家攻略', 'ok');
+  });
+
+  // Sync cross-tab storage mutations/clears so another tab clearing storage never gets resurrected.
+  window.addEventListener('storage', (ev) => {
+    if (
+      ev.key === null ||
+      ev.key === SANDBOX_SLOTS.guide ||
+      (typeof ev.key === 'string' && ev.key.startsWith(SANDBOX_SLOTS.guideTabPrefix))
+    ) {
+      const clearedExternally =
+        ev.key === null ||
+        (ev.key === SANDBOX_SLOTS.guide && ev.newValue === null);
+      guideCtrl.reloadFromStorage(clearedExternally);
+      renderGuideTree();
+    }
+    if (
+      ev.key === null ||
+      ev.key === SANDBOX_SLOTS.A ||
+      ev.key === SANDBOX_SLOTS.B
+    ) {
+      renderSlotMetas();
+    }
   });
 }
 

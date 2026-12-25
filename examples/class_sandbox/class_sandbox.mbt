@@ -199,8 +199,8 @@ pub fn sanitize_utf16(s : String) -> String {
       if i + 1 < len {
         let next_cu = s[i + 1].to_int()
         if next_cu >= 0xDC00 && next_cu <= 0xDFFF {
-          buf.write_char(s[i].to_int().unsafe_to_char())
-          buf.write_char(s[i + 1].to_int().unsafe_to_char())
+          let cp = 0x10000 + ((cu - 0xD800) << 10) + (next_cu - 0xDC00)
+          buf.write_char(cp.unsafe_to_char())
           i = i + 2
           continue
         }
@@ -692,6 +692,7 @@ pub fn sandbox_story_rules(
   SandboxObservation,
 ] {
   let origin = @engine.GameTime::new(2012, 7, 28, 14, 0).unwrap()
+  let deadline_seal_at = @engine.GameTime::new(2012, 7, 28, 23, 59).unwrap()
   let cola_settle_at = @engine.GameTime::new(2026, 7, 28, 14, 32).unwrap()
   let bf_confess_at = @engine.GameTime::new(2026, 7, 28, 14, 35).unwrap()
   let prophet_at = @engine.GameTime::new(2026, 7, 28, 14, 40).unwrap()
@@ -994,9 +995,9 @@ pub fn sandbox_story_rules(
             )
           } else if w.bet_placed {
             Err("已经立下可乐赌约了")
-          } else if w.sealed_after_asking_dm {
+          } else if w.sealed_after_asking_dm || w.asked_dm_in_this_timeline {
             Err(
-              "林小雨：刚才我亲口告诉你最爱吃芒果干之后你才封的胶囊，这哪算打赌，耍赖！",
+              "林小雨：这条时间线里我都亲口告诉你最爱吃芒果干了，现在来打赌算耍赖！",
             )
           } else {
             Ok({ duration_minutes: 5, committed_payload: StartColaBet, })
@@ -1159,60 +1160,99 @@ pub fn sandbox_story_rules(
             )
           } else if (msg_id == "m_bf_1" || src.text.contains("林然")) &&
             target == Teacher {
-            // Signature emergent chain: ratting out BestFriend to Teacher cancels 2026 confession!
-            nw = {
-              ..nw,
-              bf_exposed_to_teacher: true,
-              bf_confession_cancelled: true,
+            if w.public_wall_open ||
+              w.bf_confession_revealed ||
+              rec.completed_at > deadline_seal_at {
+              // Too late to alter 2012 sealed/revealed capsule; never retroactively flip cancelled flag.
+              nw = { ..nw, bf_exposed_to_teacher: true, }
+              let reply = if w.public_wall_open || w.bf_confession_revealed {
+                "刚才公开墙上全班都已经看完了，都是十四年前的青春往事了，现在打小报告可撤不回啦哈哈。"
+              } else {
+                "时间胶囊昨晚 23:59 就封存入库了，赵小胖已经改不了内容啦，等十四年后自己面对吧。"
+              }
+              push_msg(
+                msgs,
+                next_id,
+                Teacher,
+                rec.completed_at,
+                "班主任·王老师",
+                reply,
+              )
+            } else {
+              // Signature emergent chain: ratting out BestFriend in 2012 cancels 2026 confession!
+              nw = {
+                ..nw,
+                bf_exposed_to_teacher: true,
+                bf_confession_cancelled: true,
+              }
+              push_msg(
+                msgs,
+                next_id,
+                Teacher,
+                rec.completed_at,
+                "班主任·王老师",
+                "好，我知道了。我马上给赵小胖家长打个电话，让他高二暑假收收心，别胡思乱想。",
+              )
+              push_msg(
+                msgs,
+                next_id,
+                BestFriend,
+                rec.completed_at,
+                "死党·赵小胖",
+                "卧槽兄弟你把我私聊转给老王了？！我爸刚把我网线拔了，表白计划彻底泡汤！！我记住你了！！",
+              )
             }
-            push_msg(
-              msgs,
-              next_id,
-              Teacher,
-              rec.completed_at,
-              "班主任·王老师",
-              "好，我知道了。我马上给赵小胖家长打个电话，让他高二暑假收收心，别胡思乱想。",
-            )
-            push_msg(
-              msgs,
-              next_id,
-              BestFriend,
-              rec.completed_at,
-              "死党·赵小胖",
-              "卧槽兄弟你把我私聊转给老王了？！我爸刚把我网线拔了，表白计划彻底泡汤！！我记住你了！！",
-            )
           } else if (msg_id == "m_bf_1" || src.text.contains("林然")) &&
             target == Group {
-            // Exposing BestFriend directly in Class Group!
-            nw = {
-              ..nw,
-              bf_exposed_to_group: true,
-              bf_confession_cancelled: true,
+            if w.public_wall_open ||
+              w.bf_confession_revealed ||
+              rec.completed_at > deadline_seal_at {
+              nw = { ..nw, bf_exposed_to_group: true, }
+              let reply = if w.public_wall_open || w.bf_confession_revealed {
+                "公开墙刚才已经把全班社死直播完了，你还截图二次鞭尸？！有本事回 2012 年拦我啊！"
+              } else {
+                "晚啦！23:59 胶囊早就锁进库里删不掉了，完了完了十四年后要社死了！！"
+              }
+              push_msg(
+                msgs,
+                next_id,
+                Group,
+                rec.completed_at,
+                "死党·赵小胖",
+                reply,
+              )
+            } else {
+              // Exposing BestFriend directly in Class Group before 23:59 deadline!
+              nw = {
+                ..nw,
+                bf_exposed_to_group: true,
+                bf_confession_cancelled: true,
+              }
+              push_msg(
+                msgs,
+                next_id,
+                Group,
+                rec.completed_at,
+                "同桌·林小雨",
+                "哇啊啊啊大瓜！！赵小胖居然想借胶囊表白林然！！",
+              )
+              push_msg(
+                msgs,
+                next_id,
+                Group,
+                rec.completed_at,
+                "死党·赵小胖",
+                "你大爷的把私聊转群里干嘛！！我不写了！我连夜把表白稿删了！！",
+              )
+              push_msg(
+                msgs,
+                next_id,
+                Group,
+                rec.completed_at,
+                "班主任·王老师",
+                "赵小胖，暑假作业写完了吗就开始琢磨隔壁班了？明天来学校一趟。",
+              )
             }
-            push_msg(
-              msgs,
-              next_id,
-              Group,
-              rec.completed_at,
-              "同桌·林小雨",
-              "哇啊啊啊大瓜！！赵小胖居然想借胶囊表白林然！！",
-            )
-            push_msg(
-              msgs,
-              next_id,
-              Group,
-              rec.completed_at,
-              "死党·赵小胖",
-              "你大爷的把私聊转群里干嘛！！我不写了！我连夜把表白稿删了！！",
-            )
-            push_msg(
-              msgs,
-              next_id,
-              Group,
-              rec.completed_at,
-              "班主任·王老师",
-              "赵小胖，暑假作业写完了吗就开始琢磨隔壁班了？明天来学校一趟。",
-            )
           } else if msg_id == "m_dm_1" && target == Group {
             nw = { ..nw, dm_teased_in_group: true, }
             push_msg(
@@ -1380,45 +1420,85 @@ pub fn sandbox_story_rules(
             "！"
           push_msg(msgs, next_id, target, rec.started_at, "我", claim)
           match (secret, target) {
-            (BestFriendConfess, Teacher) => {
-              nw = {
-                ..nw,
-                bf_exposed_to_teacher: true,
-                bf_confession_cancelled: true,
+            (BestFriendConfess, Teacher) =>
+              if w.public_wall_open ||
+                w.bf_confession_revealed ||
+                rec.completed_at > deadline_seal_at {
+                nw = { ..nw, bf_exposed_to_teacher: true, }
+                let reply = if w.public_wall_open || w.bf_confession_revealed {
+                  "刚才公开墙上全班都已经看完了，现在拿十四年前的八卦打小报告可太晚啦。"
+                } else {
+                  "23:59 封存截止已经过了，赵小胖想改胶囊也改不了喽。"
+                }
+                push_msg(
+                  msgs,
+                  next_id,
+                  Teacher,
+                  rec.completed_at,
+                  "班主任·王老师",
+                  reply,
+                )
+              } else {
+                nw = {
+                  ..nw,
+                  bf_exposed_to_teacher: true,
+                  bf_confession_cancelled: true,
+                }
+                push_msg(
+                  msgs,
+                  next_id,
+                  Teacher,
+                  rec.completed_at,
+                  "班主任·王老师",
+                  "……竟然有这种事？谢谢你提前反映，我这就联系赵小胖家长提醒他安心学习。",
+                )
+                push_msg(
+                  msgs,
+                  next_id,
+                  BestFriend,
+                  rec.completed_at,
+                  "死党·赵小胖",
+                  "哥们你怎么把我要表白的事直接捅给老王了？！完了，我爸把网线拔了！！",
+                )
               }
-              push_msg(
-                msgs,
-                next_id,
-                Teacher,
-                rec.completed_at,
-                "班主任·王老师",
-                "……竟然有这种事？谢谢你提前反映，我这就联系赵小胖家长提醒他安心学习。",
-              )
-              push_msg(
-                msgs,
-                next_id,
-                BestFriend,
-                rec.completed_at,
-                "死党·赵小胖",
-                "哥们你怎么把我要表白的事直接捅给老王了？！完了，我爸把网线拔了！！",
-              )
-            }
-            (BestFriendConfess, Group) => {
-              nw = {
-                ..nw,
-                bf_exposed_to_group: true,
-                bf_confession_cancelled: true,
-                prophet_shows_in_group: w.prophet_shows_in_group + 1,
+            (BestFriendConfess, Group) =>
+              if w.public_wall_open ||
+                w.bf_confession_revealed ||
+                rec.completed_at > deadline_seal_at {
+                nw = {
+                  ..nw,
+                  bf_exposed_to_group: true,
+                  prophet_shows_in_group: w.prophet_shows_in_group + 1,
+                }
+                let reply = if w.public_wall_open || w.bf_confession_revealed {
+                  "公开墙刚放完你就马后炮掐指一算？你这半仙延迟十四年啊！"
+                } else {
+                  "你现在说也晚了，23:59 胶囊早就封死改不了啦！！"
+                }
+                push_msg(
+                  msgs,
+                  next_id,
+                  Group,
+                  rec.completed_at,
+                  "死党·赵小胖",
+                  reply,
+                )
+              } else {
+                nw = {
+                  ..nw,
+                  bf_exposed_to_group: true,
+                  bf_confession_cancelled: true,
+                  prophet_shows_in_group: w.prophet_shows_in_group + 1,
+                }
+                push_msg(
+                  msgs,
+                  next_id,
+                  Group,
+                  rec.completed_at,
+                  "死党·赵小胖",
+                  "卧槽你怎么在群里当场把我底裤掀了？！表白彻底黄了！！",
+                )
               }
-              push_msg(
-                msgs,
-                next_id,
-                Group,
-                rec.completed_at,
-                "死党·赵小胖",
-                "卧槽你怎么在群里当场把我底裤掀了？！表白彻底黄了！！",
-              )
-            }
             (DeskMateFruit, DeskMate) => {
               let reply = if !w.asked_dm_in_this_timeline {
                 "等等！！我今天根本还没跟你说过呀，你怎么会一口猜中我最爱吃芒果干的？！你会读心术吗？！"

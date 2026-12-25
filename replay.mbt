@@ -350,6 +350,13 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   target_time : GameTime,
 ) -> Result[(W, Array[String], Array[TriggeredEventLog], Int64), EngineError] {
   let mut w = (rules.initial_world)()
+  if !static_index.entries.is_empty() {
+    match
+      check_dynamic_static_conflicts(static_index, (rules.scheduled_events)(w)) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+  }
   let fired : Array[String] = []
   let fired_set : Map[String, Bool] = Map([])
   let logs : Array[TriggeredEventLog] = []
@@ -430,6 +437,16 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
       ApplyAtStart => {
         let act_out = (rules.apply_action)(w, rec)
         w = act_out.world
+        if !static_index.entries.is_empty() {
+          match
+            check_dynamic_static_conflicts(
+              static_index,
+              (rules.scheduled_events)(w),
+            ) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+        }
         watermark = max_i64(watermark, started_min + 1L)
       }
       ApplyAtCompletion => {
@@ -473,6 +490,16 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
         }
         let act_out = (rules.apply_action)(w, rec)
         w = act_out.world
+        if !static_index.entries.is_empty() {
+          match
+            check_dynamic_static_conflicts(
+              static_index,
+              (rules.scheduled_events)(w),
+            ) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+        }
         if rec.after_minute_events {
           watermark = max_i64(watermark, completed_min + 1L)
         } else {

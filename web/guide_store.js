@@ -521,11 +521,13 @@ export function createGuideController({
   storageKey = STORAGE_KEYS.guide,
   tabLogPrefix = GUIDE_TAB_LOG_PREFIX,
   lockName = 'mbt_timeline_guide_v2_lock',
+  onCompaction = null,
 } = {}) {
   const tabKey = `${tabLogPrefix}${tabId}`;
   let localEntries = [];
   let guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
   let writeChain = Promise.resolve();
+  let clearEpoch = 0;
 
   function pruneCompactedLocalEntries(currentTime) {
     if (localEntries.length === 0) return;
@@ -630,17 +632,21 @@ export function createGuideController({
       // Verify our revision & writer landed before reclaiming write-ahead logs
       const checkPrimary = loadRawPrimaryGuide(storage, storageKey);
       if (checkPrimary.rev === merged.rev && checkPrimary.lastWriter === tabId) {
-        if (insideLock) {
-          // Under exclusive navigator.locks, primary write cannot race another tab: reclaim immediately
-          localEntries = [];
-          safeStorageRemove(tabKey, storage);
-        } else {
-          // Without locks, keep fresh entries in tabKey during the race window so a concurrent
-          // stale primary overwrite from another tab can never lose this branch.
-          pruneCompactedLocalEntries(now());
+        // Only reclaim local/peer write-ahead logs when merge completed WITHOUT hitting MAX_GUIDE_NODES.
+        // If truncated, keep write-ahead logs intact so unmerged branches are never silently deleted.
+        if (!wasTruncated) {
+          if (insideLock) {
+            // Under exclusive navigator.locks, primary write cannot race another tab: reclaim immediately
+            localEntries = [];
+            safeStorageRemove(tabKey, storage);
+          } else {
+            // Without locks, keep fresh entries in tabKey during the race window so a concurrent
+            // stale primary overwrite from another tab can never lose this branch.
+            pruneCompactedLocalEntries(now());
+          }
+          // Sweep any stale/excess peer logs whose exact snapshot was merged
+          sweepMergedPeerLogs(peerSnapshots, insideLock);
         }
-        // Sweep any stale/excess peer logs whose exact snapshot was merged
-        sweepMergedPeerLogs(peerSnapshots, insideLock);
         guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
         return {
           ok: true,
@@ -694,10 +700,22 @@ export function createGuideController({
           guide,
         };
       }
+      const myEpoch = clearEpoch;
       writeChain = writeChain
         .then(() =>
           locks.request(lockName, async () => {
-            return compactOnceSync(true);
+            if (clearEpoch !== myEpoch) {
+              return { ok: true, guide, truncated: false };
+            }
+            const cRes = compactOnceSync(true);
+            if (typeof onCompaction === 'function') {
+              try {
+                onCompaction(cRes);
+              } catch {
+                // ignore UI callback errors inside lock
+              }
+            }
+            return cRes;
           }),
         )
         .catch(() => {
@@ -723,6 +741,7 @@ export function createGuideController({
 
   function reloadFromStorage(clearedExternally = false) {
     if (clearedExternally) {
+      clearEpoch += 1;
       localEntries = [];
       guide = createEmptyGuide();
       return guide;
@@ -732,6 +751,7 @@ export function createGuideController({
   }
 
   function resetLocal() {
+    clearEpoch += 1;
     localEntries = [];
     guide = createEmptyGuide();
     return guide;

@@ -215,3 +215,34 @@ test "class_sandbox: host-anchored load rejects policy/quota hijacking and try_e
     is Err(CorruptedSave(_)),
   )
 }
+
+///|
+test "class_sandbox: post-seal ask blocks risk-free bet, post-reveal report keeps history consistent, and sanitize_utf16 preserves astral emoji" {
+  // 1. Sealing BEFORE asking DeskMate, then asking DeskMate -> StartColaBet MUST be rejected
+  let eng1 = @class_sandbox.start_sandbox_session()
+  assert_true(eng1.act(WriteCapsule("西瓜", [])) is Ok(_))
+  assert_true(eng1.act(SealCapsule) is Ok(_))
+  assert_true(eng1.act(Talk(DeskMate, ProbeSecret)) is Ok(_))
+  assert_true(eng1.world_snapshot().asked_dm_in_this_timeline)
+  assert_false(eng1.world_snapshot().sealed_after_asking_dm)
+  assert_true(eng1.act(StartColaBet) is Err(ActionRejected(_)))
+
+  // 2. Reporting BestFriend AFTER 2026 public reveal must NOT contradict bf_confession_revealed
+  let eng2 = @class_sandbox.start_sandbox_session()
+  assert_true(eng2.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_true(eng2.act(SleepMinutes(40)) is Ok(_))
+  assert_true(eng2.world_snapshot().public_wall_open)
+  assert_true(eng2.world_snapshot().bf_confession_revealed)
+  assert_false(eng2.world_snapshot().bf_confession_cancelled)
+  assert_true(eng2.act(ForwardMessage("m_bf_1", Teacher)) is Ok(_))
+  assert_true(eng2.act(ForwardMessage("m_bf_1", Group)) is Ok(_))
+  assert_true(eng2.act(UseMemory(BestFriendConfess, Teacher)) is Ok(_))
+  assert_true(eng2.act(UseMemory(BestFriendConfess, Group)) is Ok(_))
+  assert_true(eng2.world_snapshot().bf_confession_revealed)
+  assert_false(eng2.world_snapshot().bf_confession_cancelled)
+
+  // 3. sanitize_utf16 synthesizes proper Unicode scalar for valid astral emoji while replacing lone surrogates
+  let lone_low = String::from_array([(0xDE00).unsafe_to_char()])
+  let mixed = "🍉" + lone_low + "🚀"
+  assert_eq(@class_sandbox.sanitize_utf16(mixed), "🍉\uFFFD🚀")
+}
