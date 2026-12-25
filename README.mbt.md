@@ -269,7 +269,7 @@ moon fmt
 moon info
 moon check --deny-warn
 
-# 2. Run all unit tests (core + all 4 example scenarios = 69/69)
+# 2. Run all unit tests (core + all 4 example scenarios = 76/76)
 moon test --target js --release
 moon test --target wasm-gc --release
 moon test --target wasm
@@ -279,7 +279,7 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle (debug & release), run 38 adversarial probes, and run benchmarks
+# 4. Build MoonBit -> JS ESM bundle (debug & release), run 40 adversarial probes, and run benchmarks
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
 moon run cmd/bench --target js --release
