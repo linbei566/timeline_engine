@@ -304,9 +304,9 @@ node scripts/serve-web.mjs
 ## Credits & Multi-AI Engineering Collaboration
 
 - **Project Direction, Game Mechanics & Final Sign-Off**: `@linbei566`
-- **阿吉（Codex）** — 核心架构设计、技术评审、独立审计与性能优化方案
-- **哈基米（Gemini / Antigravity）** — 引擎核心与示例实现、高自由度微沙盒、网页桥接、前端持久化、自动化测试与基准工程
-- **肥鱼（Codex / DeepSeek）** — 独立参考模型黑盒模糊测试（10,240 组 / 53.2 万次随机操作）、极限历法边界挖掘与破坏性黑盒审计
+- **ChatGPT（Codex）** — 核心架构设计、技术评审、独立审计与性能优化方案
+- **Gemini（Antigravity）** — 引擎核心与示例实现、高自由度微沙盒、网页桥接、前端持久化、自动化测试与基准工程
+- **DeepSeek（Deepseek Harness）** — 独立参考模型黑盒模糊测试（10,240 组 / 53.2 万次随机操作）、极限历法边界挖掘与破坏性黑盒审计
 
 ---
 

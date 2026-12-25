@@ -671,7 +671,7 @@ fn v3_lcg(seed : Ref[Int64]) -> Int32 {
 }
 
 ///|
-/// 阿吉's v0.3.0 Acceptance Gate: Random Event-Source Migration Differential Test.
+/// v0.3.0 Acceptance Gate: Random Event-Source Migration Differential Test.
 /// Splits 1,000 fixed events across 4 engines (0/1000 pure dynamic, 1000/0 pure static,
 /// 500/500 half split, random seeded split) alongside world-dependent dynamic events,
 /// running identical randomized actions, jumps, rewinds, cache drops, and save/load
