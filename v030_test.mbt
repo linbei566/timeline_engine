@@ -1708,3 +1708,342 @@ test "v0.3 core redteam: completion canonical mismatch rejected in act(), duplic
     0,
   )
 }
+
+///|
+test "v0.3 formal audit: start-time duration idempotency, ApplyAtStart & next_seq reachability, duplicate memories" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 1, 31).unwrap()
+
+  // 1. Dot P1-01: prepare_action normalizing Step("0", 0) -> (dur=1, Step("1", 0)) while
+  //    Step("1", 0) -> (dur=2, Step("1", 0)) MUST be rejected in act() under BOTH completion policies!
+  for
+    comp in [
+      @timeline_engine.ActionCompletionPolicy::ApplyAtCompletion,
+      @timeline_engine.ActionCompletionPolicy::ApplyAtStart,
+    ] {
+    let dur_rules : @timeline_engine.StoryRules[
+      V3World,
+      V3Action,
+      V3Event,
+      V3Mem,
+      V3Obs,
+    ] = {
+      story_id: "v03.dur_idem",
+      rules_version: "1.0.0",
+      origin,
+      max_date: max_d,
+      max_jumps: None,
+      policy: {
+        ..@timeline_engine.EnginePolicy::default(),
+        action_completion: comp,
+      },
+      initial_world: fn() {
+        { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+      },
+      scheduled_events: fn(_w) { [] },
+      apply_event: fn(w, _ev) { { world: w, summary: "", } },
+      prepare_action: fn(_w, _at, a) {
+        match a {
+          Step("0", _) =>
+            Ok({ duration_minutes: 1, committed_payload: Step("1", 0), })
+          Step("1", _) =>
+            Ok({ duration_minutes: 2, committed_payload: Step("1", 0), })
+          _ => Ok({ duration_minutes: 0, committed_payload: a, })
+        }
+      },
+      apply_action: fn(w, _rec) { { world: w, summary: "ok", } },
+      collect_live_memories: fn(_w, _rec) { [] },
+      observe_world: fn(_w, _at, _o) {
+        Ok({ summary: "", fact_id: "o", memories: [], })
+      },
+      can_arrive: fn(_w, _at) { Ok(()) },
+    }
+    let eng = @timeline_engine.TimelineEngine::try_start(dur_rules).unwrap()
+    assert_true(eng.act(Step("0", 0)) is Err(ActionRejected(_)))
+    assert_eq(eng.clock_status().active_action_count, 0)
+  }
+
+  // 2. Dot P1-02: ApplyAtStart unreachable mid-action / overlapping saves with insufficient jumps_used rejected
+  let aas_rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v03.aas_bound",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: Some(0),
+    policy: {
+      ..@timeline_engine.EnginePolicy::default(),
+      action_completion: ApplyAtStart,
+    },
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(_w) { [] },
+    apply_event: fn(w, _ev) { { world: w, summary: "", } },
+    prepare_action: fn(_w, _at, a) {
+      Ok({ duration_minutes: 60, committed_payload: a, })
+    },
+    apply_action: fn(w, _rec) { { world: w, summary: "ok", } },
+    collect_live_memories: fn(_w, _rec) { [] },
+    observe_world: fn(_w, _at, _o) {
+      Ok({ summary: "", fact_id: "o", memories: [], })
+    },
+    can_arrive: fn(_w, _at) { Ok(()) },
+  }
+  let base_save = @timeline_engine.TimelineEngine::try_start(aas_rules)
+    .unwrap()
+    .save()
+  let t30 = origin.try_add_minutes(30L).unwrap()
+  let t60 = origin.try_add_minutes(60L).unwrap()
+  let t15 = origin.try_add_minutes(15L).unwrap()
+  let t75 = origin.try_add_minutes(75L).unwrap()
+  let forged_mid = {
+    ..base_save,
+    current_time: t30,
+    next_seq: 2,
+    active_actions: [
+      {
+        seq: 1,
+        started_at: origin,
+        completed_at: t60,
+        payload: Step("a", 60),
+        after_minute_events: true,
+      },
+    ],
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(aas_rules, forged_mid)
+    is Err(CorruptedSave(_)),
+  )
+  // Two overlapping actions + ending before 2nd completion needs at least 2 rewinds -> jumps_used=1 rejected, jumps_used=2 ok
+  let aas_unlimited = { ..aas_rules, max_jumps: None, }
+  let two_overlap = {
+    ..base_save,
+    max_jumps: None,
+    current_time: t30,
+    next_seq: 3,
+    jumps_used: 1,
+    active_actions: [
+      {
+        seq: 1,
+        started_at: origin,
+        completed_at: t60,
+        payload: Step("a", 60),
+        after_minute_events: true,
+      },
+      {
+        seq: 2,
+        started_at: t15,
+        completed_at: t75,
+        payload: Step("b", 60),
+        after_minute_events: true,
+      },
+    ],
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(aas_unlimited, two_overlap)
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::load(aas_unlimited, {
+      ..two_overlap,
+      jumps_used: 2,
+    })
+    is Ok(_),
+  )
+
+  // 3. Dot P1-03: jumps_used=0 with forged next_seq=MAX or non-contiguous seq rejected
+  assert_true(
+    @timeline_engine.TimelineEngine::load(aas_rules, {
+      ..base_save,
+      next_seq: 2147483647,
+    })
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::load(aas_rules, {
+      ..base_save,
+      current_time: t60,
+      next_seq: 3,
+      active_actions: [
+        {
+          seq: 2,
+          started_at: origin,
+          completed_at: t60,
+          payload: Step("a", 60),
+          after_minute_events: true,
+        },
+      ],
+    })
+    is Err(CorruptedSave(_)),
+  )
+
+  // 4. Dot P2-01: load() rejects duplicate memories (both default Eq and bucketed memory_key)
+  let dup_mem_save = { ..base_save, memories: [Saw(7), Saw(7)], }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(aas_rules, dup_mem_save)
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::load(
+      aas_rules,
+      dup_mem_save,
+      memory_key=Some(fn(m) {
+        match m {
+          Saw(k) => k.to_string()
+        }
+      }),
+    )
+    is Err(CorruptedSave(_)),
+  )
+}
+
+///|
+test "v0.3 formal audit: deferred failed telemetry, read-only callback W isolation, step event budget & sub-minute report" {
+  let origin = @timeline_engine.GameTime::new(2025, 2, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 2, 28).unwrap()
+
+  // 1. Dot P2-02 + P2-03 + Gemini #1:
+  //    - Failed act / jump leaves frontier_hits, checkpoint_hits, full_replays untouched
+  //    - Mutating prepare_action / collect_live_memories / can_arrive cannot taint Frontier under acceleration
+  let ro_rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v03.ro_iso",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: None,
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(_w) { [] },
+    apply_event: fn(w, _ev) { { world: w, summary: "", } },
+    prepare_action: fn(w, _at, a) {
+      w.log.push("PREP_TAINT")
+      match a {
+        Step("deny", _) => Err("denied")
+        Step(_, d) => Ok({ duration_minutes: d, committed_payload: a, })
+        _ => Ok({ duration_minutes: 0, committed_payload: a, })
+      }
+    },
+    apply_action: fn(w, rec) {
+      let nw = clone_v3_world(w)
+      match rec.payload {
+        Step(tag, _) => {
+          nw.log.push("act:" + tag)
+          { world: nw, summary: tag, }
+        }
+        _ => { world: nw, summary: "", }
+      }
+    },
+    collect_live_memories: fn(w, _rec) {
+      w.log.push("MEM_TAINT")
+      [Saw(1)]
+    },
+    observe_world: fn(_w, _at, _o) {
+      Ok({ summary: "", fact_id: "o", memories: [], })
+    },
+    can_arrive: fn(w, at) {
+      w.log.push("ARRIVE_TAINT")
+      if at.date().day == 5 {
+        Err("blocked day 5")
+      } else {
+        Ok(())
+      }
+    },
+  }
+  let eng = @timeline_engine.TimelineEngine::try_start(ro_rules).unwrap()
+  eng.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_v3_world,
+      checkpoint_interval=1,
+      max_checkpoints=4,
+    ),
+  )
+  // Failed act must leave telemetry completely unchanged
+  assert_true(eng.act(Step("deny", 0)) is Err(ActionRejected(_)))
+  let st0 = eng.acceleration_stats()
+  assert_eq(st0.frontier_hits, 0)
+  assert_eq(st0.checkpoint_hits, 0)
+  assert_eq(st0.full_replays, 0)
+
+  // Successful act + failed forward jump: failed jump leaves telemetry unchanged!
+  assert_true(eng.act(Step("ok1", 1440)) is Ok(_))
+  assert_true(eng.jump_to_ymd(2025, 2, 5) is Err(ArrivalBlocked(_)))
+  let st_after_fail_fwd = eng.acceleration_stats()
+  assert_eq(st_after_fail_fwd.frontier_hits, 1) // only the 1 committed act
+  assert_eq(st_after_fail_fwd.full_replays, 0)
+
+  assert_true(eng.jump_to_ymd(2025, 2, 3) is Ok(_))
+  assert_eq(eng.world_snapshot().log, ["act:ok1"])
+  // Verify uncached replay produces exact same clean log (no PREP_TAINT / MEM_TAINT / ARRIVE_TAINT!)
+  eng.disable_acceleration()
+  assert_eq(eng.world_snapshot().log, ["act:ok1"])
+
+  // 2. Gemini #3: sub-minute advance_seconds preserves last_step_report()
+  let last_before = eng.last_step_report().unwrap()
+  let sec_rep = eng.advance_seconds(25).unwrap()
+  assert_eq(sec_rep.direction, @timeline_engine.JumpDirection::NoChange)
+  assert_eq(eng.clock_status().carry_seconds, 25)
+  assert_eq(eng.last_step_report().unwrap(), last_before)
+
+  // 3. Dot P2-04: infinite same-minute dynamic event chain stopped atomically by max_events_per_step
+  let t1 = origin.try_add_minutes(1L).unwrap()
+  let inf_rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v03.inf_chain",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: None,
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(w) {
+      [{ id: "loop_" + w.tick_sum.to_string(), at: t1, payload: DynB, }]
+    },
+    apply_event: fn(w, _ev) {
+      { world: { ..w, tick_sum: w.tick_sum + 1, }, summary: "loop", }
+    },
+    prepare_action: fn(_w, _at, a) {
+      Ok({ duration_minutes: 0, committed_payload: a, })
+    },
+    apply_action: fn(w, _rec) { { world: w, summary: "", } },
+    collect_live_memories: fn(_w, _rec) { [] },
+    observe_world: fn(_w, _at, _o) {
+      Ok({ summary: "", fact_id: "o", memories: [], })
+    },
+    can_arrive: fn(_w, _at) { Ok(()) },
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::try_start(
+      inf_rules,
+      max_events_per_step=Some(-1),
+    )
+    is Err(RecurrenceBudgetExceeded(_)),
+  )
+  let guarded = @timeline_engine.TimelineEngine::try_start(
+    inf_rules,
+    max_events_per_step=Some(16),
+  ).unwrap()
+  assert_true(guarded.advance_minutes(1) is Err(RecurrenceBudgetExceeded(_)))
+  assert_eq(guarded.clock_status().current_time, origin)
+  assert_eq(guarded.world_snapshot().tick_sum, 0)
+}

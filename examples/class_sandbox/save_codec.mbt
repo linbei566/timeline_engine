@@ -517,7 +517,7 @@ fn decode_sb_memory(v : Json) -> Result[SandboxMemory, @engine.EngineError] {
 }
 
 ///|
-fn sb_memory_dedup_key(m : SandboxMemory) -> String {
+pub fn sb_memory_dedup_key(m : SandboxMemory) -> String {
   match m {
     KnownSecret(s) => "K:" + secret_code(s)
     SawPublicCapsule(c, t) => "C:" + contact_code(c) + ":" + t
@@ -719,6 +719,7 @@ pub fn load_sandbox_from_json(
       save,
       static_events=sandbox_static_events(),
       clone_action=Some(clone_sandbox_action),
+      memory_key=Some(sb_memory_dedup_key),
     ) {
     Ok(e) => e
     Err(e) => return Err(e)
@@ -803,6 +804,7 @@ pub fn load_sandbox_preserving_save_config(
       tightened,
       static_events=sandbox_static_events(),
       clone_action=Some(clone_sandbox_action),
+      memory_key=Some(sb_memory_dedup_key),
     ) {
     Ok(e) => e
     Err(e) => return Err(e)

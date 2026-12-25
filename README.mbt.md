@@ -200,9 +200,9 @@ All four example modules live under `examples/` and plug into the exact same unm
 
 ## Verification & Performance Snapshot
 
-Full reproducible methodology, 11-round AI red-team / multi-environment dual black-box & white-box audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+Full reproducible methodology, 12-round AI red-team / multi-model black-box & formal white-box audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-- **Multi-Target Test Suite**: **74/74** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in Linux/Windows CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching & runtime duplicate/collision rollback tests (across `try_start`, `act()`, `load()`, and event stepping), completion-time canonical payload enforcement, `StepReport` array isolation, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **Multi-Target Test Suite**: **76/76** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in Linux/Windows CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, uniform read-only `W` callback isolation & deferred failed-transaction telemetry, mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_step` termination guards, start/completion canonical payload & duration idempotency, `ApplyAtStart` / `jumps_used=0` reachability & duplicate-memory save checks, `StepReport` array isolation, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
 - **Exhaustive Black-Box & Cross-Version Verification**:
   - **4,096** random event-source migration scenarios (**262,144** steps across 16 policies × 64 seeds × 4 splits): **0 failures**.
   - **768** cross-version scenarios (**49,152** steps) + 16-policy 1,002-event differential against unmodified frozen **`v0.2.2` (`a54ed04`)**: **bit-for-bit identical SHA-256 transcripts**.
@@ -236,7 +236,7 @@ Full reproducible methodology, 11-round AI red-team / multi-environment dual bla
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
 ├── docs/
 │   ├── DESIGN.md                  # Architecture, causality invariants, static-index iron laws, and explicit trade-offs
-│   ├── VERIFICATION.md            # Verification harness, 11-round AI red-team log, and benchmark tables
+│   ├── VERIFICATION.md            # Verification harness, 12-round AI red-team log, and benchmark tables
 │   └── demo-preview.png           # Interactive browser micro-sandbox screenshot
 ├── examples/
 │   ├── class_sandbox/             # Scenario 1: High-Freedom 2012 Class Time Capsule Micro-Sandbox (Web Demo engine)

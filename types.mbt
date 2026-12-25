@@ -197,7 +197,14 @@ pub(all) struct ObservationReport[M] {
 ///   Events with `at <= origin` or invalid timestamps are never triggered.
 /// - `prepare_action`: must be deterministic; `committed_payload` must be canonical
 ///   and idempotent (re-preparing `committed_payload` must return an equal payload).
-/// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W`.
+/// - `prepare_action`: must be deterministic, read-only on `W`, and idempotent on `committed_payload`
+///   (re-running on `committed_payload` at the same `(world, time)` must yield the same payload AND duration).
+/// - `scheduled_events`: must be deterministic, read-only on `W`, emit unique IDs per world state, and have
+///   finitely many reachable dynamic events in any finite time window (pass `max_events_per_step=Some(n)`
+///   to `start`/`try_start`/`load` for a hard runtime step cap).
+/// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W` (when acceleration is
+///   enabled, `prepare_action`, `collect_live_memories`, `observe_world`, `can_arrive`, and
+///   `estimate_world_size` additionally receive isolated deep clones via `clone_world_deep`).
 /// - By default, action (`A`), event (`E`), and memory (`M`) payloads should be immutable value types.
 ///   If your domain embeds mutable containers (`Array`, `Map`, `Ref`) inside `A`, `E`, or `M`, supply
 ///   `clone_action=Some(...)`, `clone_event=Some(...)`, and/or `clone_memory=Some(...)` to
@@ -334,6 +341,8 @@ pub fn[W] AccelerationOptions::new(
 
 ///|
 /// Lightweight fixed-size clock and metadata snapshot (`O(1)`, zero replay, zero world/history clone).
+/// Note: `history_epoch` is session-scoped starting at `0`; host layers using `actions_since`
+/// must reset their cached `(known_epoch, after_seq)` cursor whenever creating or loading a new session.
 #derive(Eq, Debug)
 pub(all) struct ClockStatus {
   story_id : String
@@ -360,6 +369,9 @@ pub(all) enum ActionDelta[A] {
 
 ///|
 /// Runtime telemetry for acceleration cache hits, checkpoint count, and fallback replays.
+/// Read-only cache hits (`view()`, `world_snapshot()`, `observe()`) record diagnostic `frontier_hits`
+/// without mutating timeline, world, history, or memory state; failed mutating transactions (`act`,
+/// `advance_minutes`, `advance_seconds`, `jump_to_date`) leave ALL counters unchanged.
 #derive(Eq, Debug)
 pub(all) struct AccelerationStats {
   enabled : Bool
@@ -369,6 +381,14 @@ pub(all) struct AccelerationStats {
   frontier_hits : Int32
   checkpoint_hits : Int32
   full_replays : Int32
+}
+
+///|
+priv enum CacheStepKind {
+  NoCache
+  HitFrontier
+  HitCheckpoint
+  RanFullReplay
 }
 
 ///|
@@ -436,6 +456,7 @@ struct TimelineEngine[W, A, E, M, O] {
   clone_action : ((A) -> A)?
   clone_event : ((E) -> E)?
   clone_memory : ((M) -> M)?
+  max_events_per_step : Int32?
   mut current_time : GameTime
   mut carry_seconds : Int32
   mut world : W

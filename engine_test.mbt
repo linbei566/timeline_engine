@@ -478,7 +478,14 @@ test "audit: next_seq max Int32 guard prevents overflow and poisoned save" {
   let rules = make_toy_rules(origin, max, [])
   let eng = @timeline_engine.TimelineEngine::start(rules)
   assert_true(eng.act(DoWork("a", 0)) is Ok(_))
-  let maxed = { ..eng.save(), next_seq: 2147483647, }
+  // With jumps_used=0, forging next_seq=Int32::MAX is unreachable and rejected at load()
+  let forged_zero = { ..eng.save(), next_seq: 2147483647, }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, forged_zero)
+    is Err(CorruptedSave(_)),
+  )
+  // With jumps_used>=1, a sequence gap up to Int32::MAX is reachable; act() must still refuse overflow
+  let maxed = { ..eng.save(), jumps_used: 1, next_seq: 2147483647, }
   let loaded = @timeline_engine.TimelineEngine::load(rules, maxed).unwrap()
   assert_true(loaded.act(DoWork("b", 0)) is Err(ActionRejected(_)))
   // Save remains reloadable and clean

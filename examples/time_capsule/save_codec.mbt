@@ -398,7 +398,7 @@ fn decode_memory_json(v : Json) -> Result[CapsuleMemory, @engine.EngineError] {
 }
 
 ///|
-fn memory_dedup_key(m : CapsuleMemory) -> String {
+pub fn memory_dedup_key(m : CapsuleMemory) -> String {
   match m {
     KnowsFavorite(food) => "F:" + food
     SawPublicOutcome(ans, debt) => "O:" + encode_debt_str(debt) + ":" + ans
@@ -618,7 +618,11 @@ pub fn load_capsule_from_json(
     Err(e) => Err(e)
     Ok(save_data) =>
       match
-        @engine.TimelineEngine::load(capsule_story_rules(config~), save_data) {
+        @engine.TimelineEngine::load(
+          capsule_story_rules(config~),
+          save_data,
+          memory_key=Some(memory_dedup_key),
+        ) {
         Err(e) => Err(e)
         Ok(restored) => {
           restored.enable_acceleration(capsule_acceleration_options())
@@ -691,6 +695,7 @@ pub fn load_capsule_preserving_save_config(
         @engine.TimelineEngine::load(
           capsule_story_rules(config=cfg),
           tightened_save,
+          memory_key=Some(memory_dedup_key),
         ) {
         Err(e) => Err(e)
         Ok(restored) => {

@@ -11,7 +11,7 @@
 ```mermaid
 flowchart TD
   A["1. 静态门禁<br/>moon check --deny-warn"] --> B["2. 格式化与接口纯净度<br/>moon fmt & moon info<br/>git status --porcelain --untracked-files=all"]
-  B --> C["3. 全后端单元测试（74/74）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
+  B --> C["3. 全后端单元测试（76/76）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
   C --> D["4. CLI 端到端冒烟<br/>moon run cmd/main --target js"]
   D --> E["5. Web 桥接与存储对抗探针（40/40）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
   E --> F["6. 发包清单校验 & 性能基准<br/>moon package --list<br/>moon run cmd/bench --target js --release<br/>node scripts/bench.mjs"]
@@ -43,7 +43,7 @@ moon package --list
 
 ## 2. 多轮独立 AI 红队审计与实际防错效果
 
-本项目没有停留在“AI 生成即提交”，而是建立了 **“开发 → 外部独立 AI 克隆只读副本红队攻击 → 可执行复现探针 → 根治修复 → 固化为永久回归门禁”** 的闭环，累计经历 **11 轮独立只读红队审计 / 多环境双路终审**（跨不同模型、Windows/Linux 原生 GCC 与黑盒/白盒视角），共发现并永久封堵 **55+ 真实缺陷**：
+本项目没有停留在“AI 生成即提交”，而是建立了 **“开发 → 外部独立 AI 克隆只读副本红队攻击 → 可执行复现探针 → 根治修复 → 固化为永久回归门禁”** 的闭环，累计经历 **12 轮独立只读红队审计 / 多模型双路终审**（跨不同模型、Windows/Linux 原生 GCC 与黑白盒形式化推演视角），共发现并永久封堵 **65+ 真实缺陷**：
 
 | 轮次 | 审计来源与目标基线 | 发现的典型真实缺陷（摘录） | 根治提交 | 固化后的永久防回归检查 |
 |---|---|---|---|---|
@@ -57,7 +57,8 @@ moon package --list
 | **第 8 轮（v0.3.0 封装收紧 + 静态事件索引 + 周期模块 + 首轮黑盒审计）** | 冻结 `v0.2.2` (`a54ed04`) 真实源码黄金裁判对拍 + DeepSeek（Deepseek Harness）267 项 `sb_*` 参数破坏性攻击 + 真实浏览器 11 项 E2E | 捕获并闭环：<br>1. **P2**：原始存档字符串含孤立低代理项（`\uDE00` / `\uDE00\uD83D`）时 `@json.parse` panic 穿出 JS 边界——已在 `decode_sandbox_save_json`、`decode_save_json`（覆盖 `tc_import_save` / `tc_migrate_slot_save`）与 `sb_write_capsule` / `sb_forward` 前置 `is_well_formed_utf16`<br>2. **P3**：`sb_err_response` 不再调用 `view()`，前端遥测异常显式降级为“遥测不可用” | `f70615e`<br>`1a24c7e` | 单元测试扩至 68/68 + 桥接探针 35/35 + 冻结 `v0.2.2` 跨版本 SHA-256 一致（`15F4A92F...33A5`） |
 | **第 9 轮（v0.3.0 零先入为主双路大考：黑盒极限压测 + 独立白盒逐行终审）** | DeepSeek（Deepseek Harness）4,096 场景（262,144 步）随机事件源迁移 + 0001～9999 全量 **3,652,059 天**公历对拍 + 41 桥接 11,417 次轰炸 + 真实 Edge XSS 检查；Gemini（Antigravity）独立会话 6 维度只读白盒逐行终审（基线 `1a24c7e`） | 双路联手捕获 3 个真 P1 + 3 个 P2 + 5 个 P3 并全部一次性根治：<br>1. **P1-1**：`start` / `try_start` / `act()` 提交前补齐最终世界静动态 ID 冲突预检，彻底消除加速 vs 非加速因果分叉；`snapshot_current_world` 兜底绝不漏出裸 `self.world` 给 E2 接管<br>2. **P1-2**：新增 `load_sandbox_preserving_save_config` 锚定宿主 `max_jumps` 与 `ClampToOrigin` 策略，单次解析并封堵配额/策略劫持<br>3. **P1-3**：私有化裸 `encode_sandbox_save_json`，统一 `try_encode_sandbox_save_json` 与按需 2,000,000 字符 / 4096 条回滚守卫，杜绝导出不可自读死档<br>4. **P2/P3 全清**：`StepReport` 落库克隆隔离、`sb_use_memory`/`sb_write_capsule` 校验 Layer 2 已习得情报、旧 `tc_*` 错参不再虚增 `frontier_hits`、前端独立 `v3` 攻略键与内联 `favicon` 及读档/改额度清局部草稿、`sb_actions_since` 参数名对齐 `after_seq`、`validate_static_events` 空表也校 `origin <= max_date` | `03236e3`<br>`743b86c` | 单元测试扩至 **69/69**（Colab Ubuntu GCC 13.3 + Debian 12 GCC 12.2 四后端含 `native` debug/release 276/276 全绿）+ 桥接探针扩至 **38/38**；4,096 场景 26 万步 & 365 万天全公历 & 4,096 步沙盒随机双引擎全 0 失败 |
 | **第 10 轮（PR #1 多环境联合盲区审计：盲区红队 + Linux 云端沙盒 + Colab Native）** | 独立盲区审计（PR #1 基线 `743b86c`：120 例近 2MB 非规范 JSON、12 标签并发、4,320 步核心交叉 fuzz、5×5 业务矩阵）+ Linux Debian 12 / Node 18.20 LTS / GCC 12.2 第三方 PR 审查 | 捕获 3 个真 P1 + 6 个 P2 + 4 个 P3 并一次性闭环：<br>1. **P1-1**：`replay_and_validate_to` 补齐初始世界与每次 `apply_action` 后的静动态 ID 冲突检查，封死 `load()` 在起点与 `after_minute_events` 末动作短路的 E2 加速分叉；`start` 对齐 `validate_story_rules`<br>2. **P1-2**：`sb_import_save` 对齐 `sb_stricter_opt(host, active)`，彻底封堵“先导 0 额度档、再导无限档”的两步配额放宽<br>3. **P1-3**：前端补回 `storage` 跨标签事件监听 + `guide_store` 清理世代号，杜绝跨标签清空后攻略复活<br>4. **P2/P3 全清**：新增 `web/package.json` (`"type":"module"`) 修复 Node 18 LTS 开箱 ESM 报错；攻略树改迭代栈 + `try/catch` 消除 4,050 深链爆栈；超 10,000 节点截断保留未合并写前日志并前端显式预警；2012 截止/2026 公开后举报不再倒改 `bf_confession_cancelled`；封存后套话同样拒绝无风险打赌；回溯/封存/读档彻底同步输入框、复选框与未来对照表；`sanitize_utf16` 规范合成 Unicode 标量值 | `d46de4b` | 单元测试扩至 **71/71**（Ubuntu + Windows CI 四后端含 `native` 全绿）+ 桥接探针扩至 **40/40**（含两步零额度防放宽 #39、截断日志保全与防复活 #40） |
-| **第 11 轮（纯核心 8 文件极限红队攻击）** | 独立只读核心红队（在 `743b86c` 上新增 32 个攻击测试，覆盖 0001→9999 四策略、5006 同分钟静态 + 2560 混合 shortlex 压测、12 组极端加速与 24 组 E2 震荡、50+ 伪造存档、白盒非法日历注入） | 确认 0 P0，10 类极限压力全未击穿；针对 P1-3（已在 `d46de4b` 提前堵死）之外额外挖出的 2 P1 + 2 P2 + 2 P3 全部零破坏根治：<br>1. **P1-1**：`start`/`try_start`/`load` 新增可选 `clone_action` / `clone_event` / `clone_memory` 深拷钩子（默认 `None` 零开销、100% 向后兼容），全边界深隔离含 `Array/Map/Ref` 的可变 `A/E/M`，并同步接入 `class_sandbox`<br>2. **P1-2**：`estimate_units_for` 改在临时深拷贝上调用 `estimate_world_size`，彻底杜绝带副作用的估算器污染冻结 Checkpoint<br>3. **P2-1**：`act()` 完成时刻二次 `prepare_action` 同步校验 `committed_payload == record.payload`，与 `load()` 100% 同口径<br>4. **P2-2**：`pick_next_event_unified` 与 `check_dynamic_event_conflicts` 运行期显式拦截同批重复动态事件 ID（`<=2` 零分配快路径）<br>5. **P3-1 / P3-2**：负数 `estimate_world_size` 保守按 `1L` fail-closed（封死 `budget=0` 放行）；`Weekly([])` 与反向窗口统一 `Err(InvalidStaticEvent)` | `v0.3.0` PR #1 终审闭环提交 | 单元测试扩至 **74/74**（0 警告，新增 3 组红队定向回归全覆盖 P1/P2/P3）+ 桥接探针 **40/40** 双模式全绿 |
+| **第 11 轮（纯核心 8 文件极限红队攻击）** | DeepSeek（Deepseek Harness）独立只读核心红队（在 `743b86c` 上新增 32 个攻击测试，覆盖 0001→9999 四策略、5006 同分钟静态 + 2560 混合 shortlex 压测、12 组极端加速与 24 组 E2 震荡、50+ 伪造存档、白盒非法日历注入） | 确认 0 P0，10 类极限压力全未击穿；针对 P1-3（已在 `d46de4b` 提前堵死）之外额外挖出的 2 P1 + 2 P2 + 2 P3 全部零破坏根治：<br>1. **P1-1**：`start`/`try_start`/`load` 新增可选 `clone_action` / `clone_event` / `clone_memory` 深拷钩子（默认 `None` 零开销、100% 向后兼容），全边界深隔离含 `Array/Map/Ref` 的可变 `A/E/M`，并同步接入 `class_sandbox`<br>2. **P1-2**：`estimate_units_for` 改在临时深拷贝上调用 `estimate_world_size`，彻底杜绝带副作用的估算器污染冻结 Checkpoint<br>3. **P2-1**：`act()` 完成时刻二次 `prepare_action` 同步校验 `committed_payload == record.payload`，与 `load()` 100% 同口径<br>4. **P2-2**：`pick_next_event_unified` 与 `check_dynamic_event_conflicts` 运行期显式拦截同批重复动态事件 ID（`<=2` 零分配快路径）<br>5. **P3-1 / P3-2**：负数 `estimate_world_size` 保守按 `1L` fail-closed（封死 `budget=0` 放行）；`Weekly([])` 与反向窗口统一 `Err(InvalidStaticEvent)` | `471bfe4` | 单元测试扩至 **74/74**（Ubuntu + Windows CI 四后端含 `native` 全绿）+ 桥接探针 **40/40** 双模式全绿 |
+| **第 12 轮（多模型纯静态形式化白盒复审）** | ChatGPT（Dot）纯静态形式化推演 + Gemini 客户端二次盲区核验（基线 `471bfe4`，核验确认 0 P0 且第 11 轮深拷贝/加速同构/公历/周期全无缺陷） | 捕获并一次性收口最后 3 个 P1 + 6 个 P2 + 2 个 P3：<br>1. **P1-01**：`act()` 起点规范化若改写 `committed_payload`，同世界复验 `prepare_action` 强制 payload 与 `duration_minutes` 双幂等，杜绝直播提交但 `load()` 拒载<br>2. **P1-02**：`load()` 为 `ApplyAtStart` 计算最小必要回溯下界 `min_rewinds <= jumps_used`，封死零穿越不可达重叠/中段存档<br>3. **P1-03**：`load()` 在 `jumps_used == 0` 时强校验 `seq` 连续且 `next_seq == active_actions.length() + 1`，封死伪造 `Int32::MAX` 冻结 `act()`<br>4. **P2/P3 全清**：`load()` 增 `M: Eq` 与可选桶化 O(n) `memory_key` 拒绝重复记忆；失败的写事务延迟遥测递增做到 0 字段变更；全部 5 类非高频只读 `W` 回调在加速态统一传深拷贝隔离副本且重放失败不置 `frontier.valid = true`；新增可选 `max_events_per_step` 硬预算护栏防无限动态事件链；`advance_seconds` 未满 1 分钟不覆盖 `last_step_report()`；补齐 `history_epoch >= max_i32` 守卫与会话内 epoch 重置契约 | `v0.3.0` PR #1 终审封板提交 | 单元测试扩至 **76/76**（0 警告，新增 2 组形式化边界回归覆盖全部 11 项）+ 桥接探针 **40/40** 双模式全绿 |
 
 **闭环实效总结**：每一类被 AI 红队揭露的真实缺陷，都没有停留在“口头修复”，而是全部转化为自动化单元测试或 `check-bridge.mjs` 探针进入 CI 门禁，确保后续任何改动都不会让已修漏洞复发。
 
@@ -76,10 +77,10 @@ moon package --list
 
 | 构建目标 | 产物路径 | Release 体积 | 说明 |
 |---|---|---:|---|
-| `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **42.7 KiB** (`43,769 B`) | 完整引擎（含 v0.2 加速层 + v0.3 静态索引/周期模块/可选深拷隔离）+ CLI |
-| `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **60.0 KiB** (`61,456 B`) | 线性内存 Wasm 完整引擎 + CLI |
-| `js --release` | `_build/js/release/build/cmd/main/main.js` | **255.5 KiB** (`261,663 B`) | JS CLI 完整演示 |
-| `js --release` (Dual ESM Bridge) | `web/gen/web_bridge.js` | **1,268.4 KiB** (`1,298,794 B`) | 同时打包旧版 `time_capsule` (`tc_*`) 与新版高自由度 `class_sandbox` (`sb_*`) 双场景、完整宿主锚定 JSON 编解码与回滚守卫 |
+| `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **44.3 KiB** (`45,402 B`) | 完整引擎（含 v0.2 加速层 + v0.3 静态索引/周期模块/可选深拷隔离与步预算护栏）+ CLI |
+| `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **62.4 KiB** (`63,915 B`) | 线性内存 Wasm 完整引擎 + CLI |
+| `js --release` | `_build/js/release/build/cmd/main/main.js` | **270.2 KiB** (`276,657 B`) | JS CLI 完整演示 |
+| `js --release` (Dual ESM Bridge) | `web/gen/web_bridge.js` | **1,339.1 KiB** (`1,371,289 B`) | 同时打包旧版 `time_capsule` (`tc_*`) 与新版高自由度 `class_sandbox` (`sb_*`) 双场景、完整宿主锚定 JSON 编解码与回滚守卫 |
 
 ### 3.2 `v0.3.0` 核心基准实测对比（`moon run cmd/bench --target js --release`，JS Release）
 

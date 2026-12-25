@@ -489,6 +489,7 @@ fn sb_rollback_or_err(
       backup,
       static_events=@sb.sandbox_static_events(),
       clone_action=Some(@sb.clone_sandbox_action),
+      memory_key=Some(@sb.sb_memory_dedup_key),
     ) {
     Ok(restored) => {
       if sb_accel_enabled_ref.val {

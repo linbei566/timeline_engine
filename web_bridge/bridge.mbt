@@ -443,6 +443,7 @@ fn rollback_session(
     @engine.TimelineEngine::load(
       @tc.capsule_story_rules(config=active_capsule_config()),
       before_save,
+      memory_key=Some(@tc.memory_dedup_key),
     ) {
     Ok(restored) => {
       apply_accel_preference(restored)

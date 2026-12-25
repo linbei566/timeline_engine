@@ -156,7 +156,7 @@ sequenceDiagram
 | 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
 |---|---|---|
 | **存档安全边界** | 纯客户端存档校验承诺**结构、策略与因果自洽**（杜绝损坏、非法时间、越权策略与不可达状态），不承诺无服务端密钥场景下的防本地修改器作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
-| **泛型载荷与深拷贝契约** | `TimelineEngine` 内部全封闭；跨 API 边界克隆顶层数组/报告容器；泛型 `A` 与 `M` 约定为不可变值类型；启用加速时调用方必须确保 `clone_world_deep` 为真深拷贝；只读回调不得原地篡改 `W` | 若未来引入可变载荷可追加 `Clone` trait 约束 |
-| **长历史与高事件密度复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（10,000 步 `7.78 ms` / **222.4×**，`world_snapshot` **4,803×**）；固定日程接入 `static_events` 后调度从 `O(E²)` 降至 `O(log E + K)`（`E=5,000` 全扫 `1,544.90 ms` → **`1.98 ms` / 780.5×**）；`load()` 后开加速零二次重放（E2） | 业务层超长聊天记录可配合分块数组降低 `|W|` 深拷贝成本 |
-| **事件调度表达力** | 固定/周期日程走 `generate_recurring_events` + `static_events`，可取消/世界依赖事件走 `scheduled_events(world)`，二路归并逐事件重算；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | v0.4 视真实游戏需求演进通用 JSON 编解码工具、窗口感知惰性周期事件源与可选 TimelineDiff |
+| **泛型载荷与深拷贝契约** | `TimelineEngine` 内部全封闭；跨 API 边界克隆顶层数组/报告容器；默认约定 `A`/`E`/`M` 为不可变值类型，含可变容器时通过可选 `clone_action`/`clone_event`/`clone_memory` 实现全边界深隔离；只读回调（`prepare_action`/`scheduled_events`/`collect_live_memories`/`observe_world`/`can_arrive`/`estimate_world_size`）不得原地篡改 `W`（启用加速时前 5 类非高频只读回调额外传入 `clone_world_deep` 隔离副本） | 未来若语言层出现通用深拷 trait 可进一步简化接入 |
+| **长历史与高事件密度复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（10,000 步 `7.78 ms` / **222.4×**，`world_snapshot` **4,803×**）；固定日程接入 `static_events` 后调度从 `O(E²)` 降至 `O(log E + K)`（`E=5,000` 全扫 `1,544.90 ms` → **`1.98 ms` / 780.5×**）；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `|W|` 深拷贝成本 |
+| **事件调度表达力与终止性** | 固定/周期日程走 `generate_recurring_events` + `static_events`，可取消/世界依赖事件走 `scheduled_events(world)`，二路归并逐事件重算并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_step` 硬预算护栏防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | v0.4 视真实游戏需求演进通用 JSON 编解码工具、窗口感知惰性周期事件源与可选 TimelineDiff |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |

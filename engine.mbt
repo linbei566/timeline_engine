@@ -8,8 +8,13 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
+  max_events_per_step~ : Int32? = None,
 ) -> TimelineEngine[W, A, E, M, O] {
   match validate_story_rules(rules) {
+    Ok(_) => ()
+    Err(e) => abort(e.to_message())
+  }
+  match validate_max_events_per_step(max_events_per_step) {
     Ok(_) => ()
     Err(e) => abort(e.to_message())
   }
@@ -38,6 +43,7 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
     clone_action,
     clone_event,
     clone_memory,
+    max_events_per_step,
     current_time: rules.origin,
     carry_seconds: 0,
     world: init_world,
@@ -58,15 +64,21 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
 /// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
 /// Pass optional `clone_action` / `clone_event` / `clone_memory` hooks if your domain embeds
-/// mutable containers inside `A`, `E`, or `M`.
+/// mutable containers inside `A`, `E`, or `M`, and optional `max_events_per_step` to enforce
+/// a hard runtime event execution cap per step/replay.
 pub fn[W, A, E, M, O] TimelineEngine::try_start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
+  max_events_per_step~ : Int32? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match validate_max_events_per_step(max_events_per_step) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
@@ -95,6 +107,7 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     clone_action,
     clone_event,
     clone_memory,
+    max_events_per_step,
     current_time: rules.origin,
     carry_seconds: 0,
     world: init_world,
@@ -229,6 +242,8 @@ pub fn[W, A, E, M, O] TimelineEngine::recent_actions(
 /// Returns `Appended(epoch, delta)` when `known_epoch` matches the current timeline revision
 /// and `after_seq` is still on the active timeline; returns `FullResync(epoch, full_list)`
 /// whenever a backward jump invalidated previous actions or `after_seq` is unknown.
+/// Important: `history_epoch` is session-scoped starting at `0`, so hosts MUST reset their
+/// cached `(known_epoch, after_seq)` cursor whenever replacing a session via `start` or `load`.
 pub fn[W, A, E, M, O] TimelineEngine::actions_since(
   self : TimelineEngine[W, A, E, M, O],
   known_epoch : Int32,
@@ -272,7 +287,9 @@ pub fn[W, A, E, M, O] TimelineEngine::actions_since(
 }
 
 ///|
-/// Read-only view of the session. Guaranteed not to advance time or mutate state.
+/// Read-only view of the session. Guaranteed not to advance time or mutate timeline, world,
+/// history, or memory state (when acceleration is enabled, serving from Frontier records a
+/// diagnostic `frontier_hits` cache-read increment).
 /// Returns a fresh isolated world snapshot (from Frontier when accelerated, or full replay otherwise)
 /// so external mutation of returned views can never corrupt internal engine state.
 pub fn[W, A, E, M, O] TimelineEngine::view(
@@ -367,17 +384,20 @@ fn[W, A, E, M, O] advance_minutes_i64(
   if to_time.date() > self.rules.max_date {
     return Err(AfterMaxDate)
   }
-  let (shadow_world, shadow_fired, shadow_fired_set, start_wm) = match
+  let (shadow_world, shadow_fired, shadow_fired_set, start_wm, cache_kind) = match
     scratch_current_for_mutation(self) {
     Err(e) => return Err(e)
     Ok(res) => res
   }
   let logs : Array[TriggeredEventLog] = []
+  let step_events : Ref[Int32] = Ref(0)
   let next_world = match
     run_forward_window_in_place(
       self.rules,
       self.static_index,
       self.clone_event,
+      self.max_events_per_step,
+      step_events,
       shadow_world,
       shadow_fired,
       shadow_fired_set,
@@ -388,6 +408,7 @@ fn[W, A, E, M, O] advance_minutes_i64(
     Err(e) => return Err(e)
     Ok(nw) => nw
   }
+  record_cache_step(self, cache_kind)
   self.world = next_world
   self.fired_event_ids = shadow_fired
   self.current_time = to_time
@@ -435,14 +456,28 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
   let total_secs = self.carry_seconds.to_int64() + seconds.to_int64()
   let whole_minutes = total_secs / 60L
   let rem_secs = (total_secs % 60L).to_int()
-  if whole_minutes > 0L {
-    match self.current_time.try_add_minutes(whole_minutes) {
-      None => return Err(AfterMaxDate)
-      Some(target) =>
-        if target.date() > self.rules.max_date {
-          return Err(AfterMaxDate)
-        }
-    }
+  if whole_minutes == 0L {
+    // Sub-minute carry accumulation does not cross a game-minute boundary and
+    // preserves the previous meaningful `last_step_report()`.
+    self.carry_seconds = rem_secs
+    return Ok({
+      direction: NoChange,
+      from_time: self.current_time,
+      to_time: self.current_time,
+      triggered_events: [],
+      invalidated_event_ids: [],
+      pruned_actions: [],
+      added_memories: [],
+      action_summary: None,
+      jump_consumed: false,
+    })
+  }
+  match self.current_time.try_add_minutes(whole_minutes) {
+    None => return Err(AfterMaxDate)
+    Some(target) =>
+      if target.date() > self.rules.max_date {
+        return Err(AfterMaxDate)
+      }
   }
   match advance_minutes_i64(self, whole_minutes) {
     Err(e) => Err(e)
@@ -465,14 +500,14 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     return Err(ActionRejected("action sequence counter reached maximum limit"))
   }
   let from_time = self.current_time
-  let (shadow_world, shadow_fired, shadow_fired_set, _) = match
+  let (shadow_world, shadow_fired, shadow_fired_set, _, cache_kind) = match
     scratch_current_for_mutation(self) {
     Err(e) => return Err(e)
     Ok(res) => res
   }
   let prepared = match
     (self.rules.prepare_action)(
-      shadow_world,
+      clone_for_readonly_callback(self, shadow_world),
       from_time,
       clone_val(self.clone_action, action),
     ) {
@@ -481,6 +516,27 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   }
   if prepared.duration_minutes < 0 {
     return Err(NegativeDuration)
+  }
+  // Enforce full start-time idempotency (BOTH committed_payload AND duration_minutes)
+  // whenever prepare_action normalizes input so live `act() -> save() -> load()` is 100% symmetric.
+  if prepared.committed_payload != action {
+    match
+      (self.rules.prepare_action)(
+        clone_for_readonly_callback(self, shadow_world),
+        from_time,
+        clone_val(self.clone_action, prepared.committed_payload),
+      ) {
+      Err(reason) => return Err(ActionRejected(reason))
+      Ok(p_canon) =>
+        if p_canon.committed_payload != prepared.committed_payload ||
+          p_canon.duration_minutes != prepared.duration_minutes {
+          return Err(
+            ActionRejected(
+              "prepare_action is not idempotent on committed_payload (payload or duration changed)",
+            ),
+          )
+        }
+    }
   }
   let completed_at = match
     from_time.try_add_minutes(prepared.duration_minutes.to_int64()) {
@@ -506,6 +562,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   let fired = shadow_fired
   let fired_set = shadow_fired_set
   let logs : Array[TriggeredEventLog] = []
+  let step_events : Ref[Int32] = Ref(0)
   let mut action_summary = ""
   let from_min = from_time.to_epoch_minutes()
   let comp_min = completed_at.to_epoch_minutes()
@@ -523,6 +580,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
             self.rules,
             self.static_index,
             self.clone_event,
+            self.max_events_per_step,
+            step_events,
             w,
             fired,
             fired_set,
@@ -544,6 +603,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                 self.rules,
                 self.static_index,
                 self.clone_event,
+                self.max_events_per_step,
+                step_events,
                 w,
                 fired,
                 fired_set,
@@ -558,7 +619,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
             // so live `act()` and `load()` enforce identical rules.
             match
               (self.rules.prepare_action)(
-                w,
+                clone_for_readonly_callback(self, w),
                 completed_at,
                 clone_val(self.clone_action, record.payload),
               ) {
@@ -589,6 +650,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                   self.rules,
                   self.static_index,
                   self.clone_event,
+                  self.max_events_per_step,
+                  step_events,
                   w,
                   fired,
                   fired_set,
@@ -602,7 +665,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
             }
             match
               (self.rules.prepare_action)(
-                w,
+                clone_for_readonly_callback(self, w),
                 completed_at,
                 clone_val(self.clone_action, record.payload),
               ) {
@@ -629,6 +692,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                 self.rules,
                 self.static_index,
                 self.clone_event,
+                self.max_events_per_step,
+                step_events,
                 w,
                 fired,
                 fired_set,
@@ -653,9 +718,10 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  // Collect new persistent memories ONLY during live execution (never during replay).
+  // Collect new persistent memories ONLY during live execution (never during replay),
+  // passing an isolated world copy when accelerated so read-only callbacks cannot taint Frontier.
   let candidate_memories = (self.rules.collect_live_memories)(
-    w,
+    clone_for_readonly_callback(self, w),
     clone_action_record(self.clone_action, record),
   )
   let added_memories = append_unique_with(
@@ -663,7 +729,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     candidate_memories,
     self.clone_memory,
   )
-  // Commit atomically.
+  // Commit atomically (including deferred cache telemetry).
+  record_cache_step(self, cache_kind)
   self.world = w
   self.fired_event_ids = fired
   self.current_time = completed_at
@@ -754,7 +821,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     )
     return Ok(report)
   }
-  if self.jumps_used >= max_i32 {
+  if self.jumps_used >= max_i32 || self.history_epoch >= max_i32 {
     return Err(NoJumpsRemaining)
   }
   match self.rules.max_jumps {
@@ -762,23 +829,25 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     None => ()
   }
   // Dry-run candidate world on an isolated copy (from Frontier/Checkpoint when accelerated,
-  // or full replay otherwise). Never mutates self or prunes checkpoints before `can_arrive` passes.
+  // or full replay otherwise). Never mutates self, telemetry, or checkpoints before `can_arrive` passes.
   if target_time > from_time {
-    let (cand_world, cand_fired, logs) = match self.accel {
+    let (cand_world, cand_fired, logs, cache_kind) = match self.accel {
       Some(cache) =>
         if frontier_matches_current(self, cache) {
-          cache.frontier_hits = cache.frontier_hits + 1
           let start_w = (cache.options.clone_world_deep)(cache.frontier.world)
           let start_fired = clone_strings(cache.frontier.fired_event_ids)
           let start_fired_set = fired_map_from_array(
             cache.frontier.fired_event_ids,
           )
           let delta_logs : Array[TriggeredEventLog] = []
+          let step_events : Ref[Int32] = Ref(0)
           let next_w = match
             run_forward_window_in_place(
               self.rules,
               self.static_index,
               self.clone_event,
+              self.max_events_per_step,
+              step_events,
               start_w,
               start_fired,
               start_fired_set,
@@ -789,15 +858,15 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             Err(e) => return Err(e)
             Ok(nw) => nw
           }
-          (next_w, start_fired, delta_logs)
+          (next_w, start_fired, delta_logs, HitFrontier)
         } else {
-          cache.full_replays = cache.full_replays + 1
           let (cw, cf, _, all_logs, _) = match
             replay_world_to_internal(
               self.rules,
               self.static_index,
               self.clone_action,
               self.clone_event,
+              self.max_events_per_step,
               self.active_actions,
               target_time,
             ) {
@@ -812,7 +881,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
               delta_logs.push(ev)
             }
           }
-          (cw, cf, delta_logs)
+          (cw, cf, delta_logs, RanFullReplay)
         }
       None => {
         let (cw, cf, _, all_logs, _) = match
@@ -821,6 +890,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             self.static_index,
             self.clone_action,
             self.clone_event,
+            self.max_events_per_step,
             self.active_actions,
             target_time,
           ) {
@@ -835,14 +905,19 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             delta_logs.push(ev)
           }
         }
-        (cw, cf, delta_logs)
+        (cw, cf, delta_logs, NoCache)
       }
     }
-    match (self.rules.can_arrive)(cand_world, target_time) {
+    match
+      (self.rules.can_arrive)(
+        clone_for_readonly_callback(self, cand_world),
+        target_time,
+      ) {
       Err(reason) => return Err(ArrivalBlocked(reason))
       Ok(_) => ()
     }
     // Commit atomically (carry_seconds strictly resets to 0 per v0.1.0 semantics).
+    record_cache_step(self, cache_kind)
     self.world = cand_world
     self.fired_event_ids = cand_fired
     self.current_time = target_time
@@ -879,11 +954,11 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       }
     }
     let target_min = target_time.to_epoch_minutes()
-    let (cand_world, cand_fired, cand_fired_set, _, _) = match self.accel {
+    let (cand_world, cand_fired, cand_fired_set, cache_kind) = match
+      self.accel {
       Some(cache) =>
         match find_best_checkpoint(cache.checkpoints, kept, target_min) {
           Some(cp) => {
-            cache.checkpoint_hits = cache.checkpoint_hits + 1
             let start_w = (cache.options.clone_world_deep)(cp.world)
             match
               replay_world_from_state(
@@ -891,6 +966,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
                 self.static_index,
                 self.clone_action,
                 self.clone_event,
+                self.max_events_per_step,
                 start_w,
                 cp.fired_event_ids,
                 cp.watermark_min,
@@ -899,24 +975,23 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
                 target_time,
               ) {
               Err(e) => return Err(e)
-              Ok(res) => res
+              Ok((cw, cf, cfs, _, _)) => (cw, cf, cfs, HitCheckpoint)
             }
           }
-          None => {
-            cache.full_replays = cache.full_replays + 1
+          None =>
             match
               replay_world_to_internal(
                 self.rules,
                 self.static_index,
                 self.clone_action,
                 self.clone_event,
+                self.max_events_per_step,
                 kept,
                 target_time,
               ) {
               Err(e) => return Err(e)
-              Ok(res) => res
+              Ok((cw, cf, cfs, _, _)) => (cw, cf, cfs, RanFullReplay)
             }
-          }
         }
       None =>
         match
@@ -925,14 +1000,19 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             self.static_index,
             self.clone_action,
             self.clone_event,
+            self.max_events_per_step,
             kept,
             target_time,
           ) {
           Err(e) => return Err(e)
-          Ok(res) => res
+          Ok((cw, cf, cfs, _, _)) => (cw, cf, cfs, NoCache)
         }
     }
-    match (self.rules.can_arrive)(cand_world, target_time) {
+    match
+      (self.rules.can_arrive)(
+        clone_for_readonly_callback(self, cand_world),
+        target_time,
+      ) {
       Err(reason) => return Err(ArrivalBlocked(reason))
       Ok(_) => ()
     }
@@ -944,9 +1024,11 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       }
     }
     // Commit atomically ONLY AFTER can_arrive succeeds:
+    // - deferred cache telemetry incremented ONLY on commit
     // - memories preserved intact, jumps_used increments once, carry_seconds resets to 0
     // - history_epoch increments so actions_since callers know to resync
     // - invalidated checkpoints pruned ONLY NOW (never before transaction commits)
+    record_cache_step(self, cache_kind)
     self.world = cand_world
     self.fired_event_ids = cand_fired
     self.active_actions = kept

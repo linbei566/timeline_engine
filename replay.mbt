@@ -242,6 +242,46 @@ fn[E] pick_next_event_unified(
 }
 
 ///|
+fn validate_max_events_per_step(limit : Int32?) -> Result[Unit, EngineError] {
+  match limit {
+    Some(n) =>
+      if n < 0 {
+        Err(
+          RecurrenceBudgetExceeded(
+            "max_events_per_step budget must not be negative",
+          ),
+        )
+      } else {
+        Ok(())
+      }
+    None => Ok(())
+  }
+}
+
+///|
+fn check_and_bump_step_events(
+  limit : Int32?,
+  count : Ref[Int32],
+) -> Result[Unit, EngineError] {
+  match limit {
+    None => Ok(())
+    Some(cap) =>
+      if count.val >= cap {
+        Err(
+          RecurrenceBudgetExceeded(
+            "runtime event execution exceeded max_events_per_step budget (" +
+            cap.to_string() +
+            ")",
+          ),
+        )
+      } else {
+        count.val = count.val + 1
+        Ok(())
+      }
+  }
+}
+
+///|
 /// Monotonic forward simulation over `[min_inclusive, max_inclusive]` (Int64 epoch minutes),
 /// mutating caller-owned shadow `fired`, `fired_set`, and `logs` buffers in place.
 /// Re-queries dynamic events after EVERY applied event (never batching static + dynamic into
@@ -250,6 +290,8 @@ fn[W, A, E, M, O] run_forward_window_in_place(
   rules : StoryRules[W, A, E, M, O],
   static_index : StaticEventIndex[E],
   clone_event : ((E) -> E)?,
+  max_events_per_step : Int32?,
+  step_events : Ref[Int32],
   start_world : W,
   fired : Array[String],
   fired_set : Map[String, Bool],
@@ -274,6 +316,10 @@ fn[W, A, E, M, O] run_forward_window_in_place(
       Err(e) => return Err(e)
       Ok(None) => break
       Ok(Some(ev)) => {
+        match check_and_bump_step_events(max_events_per_step, step_events) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
         let outcome = (rules.apply_event)(
           w,
           clone_scheduled_event(clone_event, ev),
@@ -299,6 +345,7 @@ fn[W, A, E, M, O] replay_world_from_state(
   static_index : StaticEventIndex[E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
+  max_events_per_step : Int32?,
   start_world : W,
   start_fired : Array[String],
   start_watermark : Int64,
@@ -319,6 +366,7 @@ fn[W, A, E, M, O] replay_world_from_state(
   let mut idx = start_idx
   let total_actions = kept_actions.length()
   let static_cursor : Ref[Int32] = Ref(0)
+  let step_events : Ref[Int32] = Ref(0)
   while true {
     let next_ev = match
       pick_next_event_unified(
@@ -337,6 +385,10 @@ fn[W, A, E, M, O] replay_world_from_state(
     match (next_ev, has_act) {
       (None, false) => break
       (Some(ev), false) => {
+        match check_and_bump_step_events(max_events_per_step, step_events) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
         let outcome = (rules.apply_event)(
           w,
           clone_scheduled_event(clone_event, ev),
@@ -379,6 +431,10 @@ fn[W, A, E, M, O] replay_world_from_state(
           rec.after_minute_events
         }
         if run_event_first {
+          match check_and_bump_step_events(max_events_per_step, step_events) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
           let outcome = (rules.apply_event)(
             w,
             clone_scheduled_event(clone_event, ev),
@@ -417,6 +473,7 @@ fn[W, A, E, M, O] replay_world_to_internal(
   static_index : StaticEventIndex[E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
+  max_events_per_step : Int32?,
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
 ) -> Result[
@@ -428,6 +485,7 @@ fn[W, A, E, M, O] replay_world_to_internal(
     static_index,
     clone_action,
     clone_event,
+    max_events_per_step,
     (rules.initial_world)(),
     [],
     rules.origin.to_epoch_minutes() + 1L,
@@ -446,6 +504,7 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   static_index : StaticEventIndex[E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
+  max_events_per_step : Int32?,
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
 ) -> Result[(W, Array[String], Array[TriggeredEventLog], Int64), EngineError] {
@@ -461,6 +520,7 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
   let mut watermark = origin_min + 1L
+  let step_events : Ref[Int32] = Ref(0)
   for i = 0; i < kept_actions.length(); i = i + 1 {
     let rec = kept_actions[i]
     let started_min = rec.started_at.to_epoch_minutes()
@@ -468,7 +528,8 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
     // Settle all events up to rec.started_at before checking start preconditions.
     w = match
       run_forward_window_in_place(
-        rules, static_index, clone_event, w, fired, fired_set, logs, watermark, started_min,
+        rules, static_index, clone_event, max_events_per_step, step_events, w, fired,
+        fired_set, logs, watermark, started_min,
       ) {
       Err(e) => return Err(e)
       Ok(nw) => nw
@@ -561,8 +622,8 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
           }
           w = match
             run_forward_window_in_place(
-              rules, static_index, clone_event, w, fired, fired_set, logs, watermark,
-              pre_end_min,
+              rules, static_index, clone_event, max_events_per_step, step_events,
+              w, fired, fired_set, logs, watermark, pre_end_min,
             ) {
             Err(e) => return Err(e)
             Ok(nw) => nw
@@ -620,7 +681,8 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   }
   w = match
     run_forward_window_in_place(
-      rules, static_index, clone_event, w, fired, fired_set, logs, watermark, target_min,
+      rules, static_index, clone_event, max_events_per_step, step_events, w, fired,
+      fired_set, logs, watermark, target_min,
     ) {
     Err(e) => return Err(e)
     Ok(nw) => nw

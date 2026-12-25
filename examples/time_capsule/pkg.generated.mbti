@@ -33,6 +33,8 @@ pub let max_saved_actions : Int32
 
 pub let max_saved_memories : Int32
 
+pub fn memory_dedup_key(CapsuleMemory) -> String
+
 pub fn migrate_capsule_save_0_1_to_0_2(String, host_config~ : CapsuleConfig) -> Result[String, @timeline_engine.EngineError]
 
 pub fn sanitize_utf16(String) -> String
