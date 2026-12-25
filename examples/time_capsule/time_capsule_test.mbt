@@ -717,3 +717,35 @@ test "final_audit: OpenCapsule blank vs literal placeholder distinct and memory 
   )
   assert_true(@time_capsule.decode_save_json(bad_out) is Err(CorruptedSave(_)))
 }
+
+///|
+test "v0.3.0 backward compatibility: frozen v0.2.2 format_version=2 save JSON loads cleanly" {
+  // Exact save payload format produced by v0.2.2 (format_version = 2, rules_version = "0.2.0")
+  let frozen_v022_json = "{\"format_version\":2,\"story_id\":\"demo.time_capsule\",\"rules_version\":\"0.2.0\",\"max_jumps\":null,\"policy\":{\"same_minute_order\":\"auto_events_first\",\"same_day_jump\":\"no_op\",\"before_origin\":\"unreachable\",\"action_completion\":\"apply_at_completion\"},\"current_time\":\"2026-07-28 14:40\",\"carry_seconds\":0,\"jumps_used\":2,\"next_seq\":6,\"active_actions\":[{\"seq\":2,\"started_at\":\"2012-07-27 14:10\",\"completed_at\":\"2012-07-28 14:10\",\"after_minute_events\":true,\"payload\":{\"type\":\"sleep_days\",\"days\":1}},{\"seq\":3,\"started_at\":\"2012-07-28 14:10\",\"completed_at\":\"2012-07-28 14:20\",\"after_minute_events\":true,\"payload\":{\"type\":\"write_answer\",\"answer\":\"苹果\"}},{\"seq\":4,\"started_at\":\"2012-07-28 14:20\",\"completed_at\":\"2012-07-28 14:30\",\"after_minute_events\":true,\"payload\":{\"type\":\"seal_capsule\"}},{\"seq\":5,\"started_at\":\"2012-07-28 14:30\",\"completed_at\":\"2012-07-28 14:40\",\"after_minute_events\":true,\"payload\":{\"type\":\"make_bet\"}}],\"memories\":[{\"kind\":\"knows_favorite\",\"food\":\"苹果\"},{\"kind\":\"saw_public_outcome\",\"answer\":\"苹果\",\"debt\":\"desk_mate_owes\"}]}"
+  let restored = @time_capsule.load_capsule_from_json(frozen_v022_json).unwrap()
+  assert_eq(restored.view().current_time.format(), "2026-07-28 14:40")
+  assert_eq(restored.view().jumps_used, 2)
+  assert_eq(restored.view().world.answer, Some("苹果"))
+  assert_eq(restored.view().world.debt, DeskMateOwesPlayer)
+  assert_eq(restored.view().memories.length(), 2)
+  // Acceleration enabled directly from trusted loaded world with zero extra replay
+  let stats = restored.acceleration_stats()
+  assert_true(stats.enabled)
+  assert_eq(stats.full_replays, 0)
+
+  // Raw unpaired UTF-16 surrogates must return Err(CorruptedSave) instead of panicking inside @json.parse
+  let lone_low = String::from_array([(0xDE00).unsafe_to_char()])
+  let lone_high = String::from_array([(0xD83D).unsafe_to_char()])
+  assert_true(@time_capsule.decode_save_json(lone_low) is Err(CorruptedSave(_)))
+  assert_true(
+    @time_capsule.decode_save_json(lone_low + lone_high)
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @time_capsule.migrate_capsule_save_0_1_to_0_2(
+      lone_low,
+      host_config=@time_capsule.CapsuleConfig::default(),
+    )
+    is Err(CorruptedSave(_)),
+  )
+}

@@ -290,6 +290,166 @@ fn run_interleaved_scale(n : Int32) -> Unit {
 }
 
 ///|
+fn make_fixed_events(
+  origin : @engine.GameTime,
+  count : Int32,
+) -> Array[@engine.ScheduledEvent[BenchEvent]] {
+  let out : Array[@engine.ScheduledEvent[BenchEvent]] = []
+  for i = 0; i < count; i = i + 1 {
+    let at = origin.try_add_minutes(((i + 1) * 15).to_int64()).unwrap()
+    let id = "ev_" + (100000 + i).to_string()
+    out.push({ id, at, payload: BEvent(i % 13 + 1), })
+  }
+  out
+}
+
+///|
+struct EventBenchSample {
+  init_ms : Double
+  sweep_ms : Double
+  stepped_ms : Double
+  applied : Int32
+  checksum : Int64
+}
+
+///|
+fn run_event_density_one(count : Int32, use_static : Bool) -> EventBenchSample {
+  let base_rules = bench_rules()
+  let fixed = make_fixed_events(base_rules.origin, count)
+  let dyn_ev_at = base_rules.origin.try_add_minutes(90L).unwrap()
+  let end_date = base_rules.origin
+    .try_add_minutes(((count + 10) * 15).to_int64())
+    .unwrap()
+    .date()
+  let rules : @engine.StoryRules[
+    BenchWorld,
+    BenchAction,
+    BenchEvent,
+    BenchMem,
+    BenchObs,
+  ] = {
+    ..base_rules,
+    story_id: "bench.v030.events",
+    scheduled_events: fn(w) {
+      let dyn_list : Array[@engine.ScheduledEvent[BenchEvent]] = []
+      if !use_static {
+        for i = 0; i < fixed.length(); i = i + 1 {
+          dyn_list.push(fixed[i])
+        }
+      }
+      if w.applied >= 0 {
+        dyn_list.push({ id: "dyn_cond", at: dyn_ev_at, payload: BEvent(99), })
+      }
+      dyn_list
+    },
+  }
+  let t0 = bench_now_ms()
+  let eng = if use_static {
+    @engine.TimelineEngine::try_start(rules, static_events=fixed).unwrap()
+  } else {
+    @engine.TimelineEngine::try_start(rules).unwrap()
+  }
+  eng.enable_acceleration(
+    @engine.AccelerationOptions::new(
+      clone_bench_world,
+      checkpoint_interval=64,
+      max_checkpoints=16,
+    ),
+  )
+  let t1 = bench_now_ms()
+  // Workload 1: single forward jump sweeping all E events + 1 dynamic event
+  ignore(eng.jump_to_date(end_date).unwrap())
+  let t2 = bench_now_ms()
+  let sweep_fin = eng.world_snapshot()
+
+  // Workload 2: fresh engine stepping through the schedule in 100 incremental acts
+  let eng2 = if use_static {
+    @engine.TimelineEngine::try_start(rules, static_events=fixed).unwrap()
+  } else {
+    @engine.TimelineEngine::try_start(rules).unwrap()
+  }
+  eng2.enable_acceleration(
+    @engine.AccelerationOptions::new(
+      clone_bench_world,
+      checkpoint_interval=64,
+      max_checkpoints=16,
+    ),
+  )
+  let step_mins = if count >= 100 { count * 15 / 100 } else { 15 }
+  let t3 = bench_now_ms()
+  for i = 0; i < 100; i = i + 1 {
+    let _ = i
+    ignore(eng2.act(BStep(step_mins)).unwrap())
+  }
+  let t4 = bench_now_ms()
+  let step_fin = eng2.world_snapshot()
+  {
+    init_ms: t1 - t0,
+    sweep_ms: t2 - t1,
+    stepped_ms: t4 - t3,
+    applied: sweep_fin.applied + step_fin.applied,
+    checksum: sweep_fin.checksum + step_fin.checksum,
+  }
+}
+
+///|
+fn run_interleaved_events(count : Int32) -> Unit {
+  let d_runs : Array[EventBenchSample] = []
+  let s_runs : Array[EventBenchSample] = []
+  for r = 0; r < 3; r = r + 1 {
+    if r % 2 == 0 {
+      let d = run_event_density_one(count, false)
+      let s = run_event_density_one(count, true)
+      if d.applied != s.applied || d.checksum != s.checksum {
+        abort("event-density parity mismatch at E=" + count.to_string())
+      }
+      d_runs.push(d)
+      s_runs.push(s)
+    } else {
+      let s = run_event_density_one(count, true)
+      let d = run_event_density_one(count, false)
+      if d.applied != s.applied || d.checksum != s.checksum {
+        abort("event-density parity mismatch at E=" + count.to_string())
+      }
+      d_runs.push(d)
+      s_runs.push(s)
+    }
+  }
+  let d_sw = median3(d_runs[0].sweep_ms, d_runs[1].sweep_ms, d_runs[2].sweep_ms)
+  let s_sw = median3(s_runs[0].sweep_ms, s_runs[1].sweep_ms, s_runs[2].sweep_ms)
+  let d_st = median3(
+    d_runs[0].stepped_ms,
+    d_runs[1].stepped_ms,
+    d_runs[2].stepped_ms,
+  )
+  let s_st = median3(
+    s_runs[0].stepped_ms,
+    s_runs[1].stepped_ms,
+    s_runs[2].stepped_ms,
+  )
+  let s_init = median3(s_runs[0].init_ms, s_runs[1].init_ms, s_runs[2].init_ms)
+  println(
+    "E=" +
+    count.to_string() +
+    " | sweep(med3): " +
+    fmt2(d_sw) +
+    "ms -> " +
+    fmt2(s_sw) +
+    "ms (" +
+    fmt_ratio(d_sw, s_sw) +
+    ") | 100x_stepped(med3): " +
+    fmt2(d_st) +
+    "ms -> " +
+    fmt2(s_st) +
+    "ms (" +
+    fmt_ratio(d_st, s_st) +
+    ") | static_index_build: " +
+    fmt2(s_init) +
+    "ms",
+  )
+}
+
+///|
 fn main {
   let _ = BObs
   println(
@@ -301,4 +461,11 @@ fn main {
   run_interleaved_scale(500)
   run_interleaved_scale(2000)
   run_interleaved_scale(10000)
+  println(
+    "=== timeline_engine v0.3.0 High-Density Event Index Benchmark (3-round median, Dynamic O(E^2) vs StaticIndex O(log E + K)) ===",
+  )
+  ignore(run_event_density_one(200, false))
+  ignore(run_event_density_one(200, true))
+  run_interleaved_events(1000)
+  run_interleaved_events(5000)
 }

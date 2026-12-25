@@ -214,6 +214,9 @@ fn error_message(err : @engine.EngineError) -> String {
     SaveVersionMismatch(r) => "存档版本不兼容：" + r
     SaveStoryMismatch(r) => "存档故事标识不匹配：" + r
     CorruptedSave(r) => "存档数据损坏：" + r
+    EventIdConflict(r) => "事件 ID 冲突：" + r
+    InvalidStaticEvent(r) => "静态事件配置非法：" + r
+    RecurrenceBudgetExceeded(r) => "周期事件超出生成上限：" + r
   }
 }
 
@@ -373,11 +376,7 @@ fn is_valid_non_negative_i32(v : Int32) -> Bool {
 
 ///|
 fn invalid_arg_json(msg : String) -> String {
-  "{\"ok\":false,\"error\":" +
-  json_escape(msg) +
-  ",\"state\":" +
-  encode_view_json(session_ref.val) +
-  "}"
+  "{\"ok\":false,\"error\":" + json_escape(msg) + "}"
 }
 
 ///|
@@ -444,6 +443,7 @@ fn rollback_session(
     @engine.TimelineEngine::load(
       @tc.capsule_story_rules(config=active_capsule_config()),
       before_save,
+      memory_key=Some(@tc.memory_dedup_key),
     ) {
     Ok(restored) => {
       apply_accel_preference(restored)
@@ -479,9 +479,13 @@ fn verify_save_bounds_or_rollback(
 
 ///|
 fn save_bounds_err_json() -> String {
-  invalid_arg_json(
+  "{\"ok\":false,\"error\":" +
+  json_escape(
     "本次操作会使存档记录数或体积超出上限，已回滚以保证存档可导出",
-  )
+  ) +
+  ",\"state\":" +
+  encode_view_json(session_ref.val) +
+  "}"
 }
 
 ///|
@@ -841,9 +845,12 @@ pub fn tc_accel_stats() -> String {
 #export_name("tc_set_acceleration")
 pub fn tc_set_acceleration(enabled : Bool) -> String {
   if !js_is_strict_bool(enabled) {
-    return invalid_arg_json(
-      "加速开关参数必须为布尔值（true 或 false）",
-    )
+    let s = session_ref.val.acceleration_stats()
+    return "{\"ok\":false,\"error\":" +
+      json_escape("加速开关参数必须为布尔值（true 或 false）") +
+      ",\"stats\":" +
+      encode_accel_stats_json(s) +
+      "}"
   }
   accel_enabled_ref.val = enabled
   apply_accel_preference(session_ref.val)

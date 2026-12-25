@@ -13,24 +13,96 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
     current_time: self.current_time,
     carry_seconds: self.carry_seconds,
     next_seq: self.next_seq,
-    active_actions: clone_array(self.active_actions),
-    memories: clone_array(self.memories),
+    active_actions: clone_action_records(self.clone_action, self.active_actions),
+    memories: clone_memories_with(self.clone_memory, self.memories),
     jumps_used: self.jumps_used,
   }
 }
 
 ///|
-/// Restore a session cleanly from a SaveData envelope.
-/// Validates format_version, story_id, rules_version, quota/policy binding, bounds,
-/// and re-validates every historical action against its contemporaneous world state.
+fn[M : Eq] validate_unique_memories(
+  memories : Array[M],
+  memory_key : ((M) -> String)?,
+) -> Result[Unit, EngineError] {
+  let n = memories.length()
+  if n <= 1 {
+    return Ok(())
+  }
+  match memory_key {
+    Some(kf) => {
+      let buckets : Map[String, Array[M]] = Map([])
+      for i = 0; i < n; i = i + 1 {
+        let m = memories[i]
+        let key = kf(m)
+        match buckets.get(key) {
+          None => buckets[key] = [m]
+          Some(bucket) => {
+            for j = 0; j < bucket.length(); j = j + 1 {
+              if bucket[j] == m {
+                return Err(CorruptedSave("duplicate memory entry in save"))
+              }
+            }
+            bucket.push(m)
+          }
+        }
+      }
+      Ok(())
+    }
+    None => {
+      for i = 0; i < n; i = i + 1 {
+        let m = memories[i]
+        for j = 0; j < i; j = j + 1 {
+          if memories[j] == m {
+            return Err(CorruptedSave("duplicate memory entry in save"))
+          }
+        }
+      }
+      Ok(())
+    }
+  }
+}
+
+///|
+/// Restore a session cleanly from a SaveData envelope, optionally binding an immutable
+/// `static_events` table (must match the static events used by the story), optional
+/// deep-clone hooks (`clone_action`, `clone_event`, `clone_memory`) for mutable payloads,
+/// optional `memory_key` for O(n) duplicate-memory verification (must satisfy
+/// `m1 == m2 => memory_key(m1) == memory_key(m2)`), and optional `max_events_per_minute`
+/// to enforce a compositional per-game-minute runtime event cap.
+/// Validates format_version, story_id, rules_version, quota/policy binding, static events,
+/// cross-field reachability invariants (`jumps_used == 0` sequence continuity and
+/// `ApplyAtStart` minimum backward-jump lower bound), memory uniqueness, bounds, and
+/// re-validates every historical action against its contemporaneous world state.
+/// Note: `history_epoch` resets to `0` for the newly loaded session; hosts using
+/// `actions_since` must reset their cached `(known_epoch, after_seq)` cursor after `load`.
 /// On failure, returns Err without corrupting any existing session.
-pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
+pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
   data : SaveData[A, M],
+  static_events~ : Array[ScheduledEvent[E]] = [],
+  clone_action~ : ((A) -> A)? = None,
+  clone_event~ : ((E) -> E)? = None,
+  clone_memory~ : ((M) -> M)? = None,
+  memory_key~ : ((M) -> String)? = None,
+  max_events_per_minute~ : Int32? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
+  }
+  match validate_max_events_per_minute(max_events_per_minute) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let static_index = match
+    build_static_event_index(
+      rules.origin,
+      rules.max_date,
+      static_events,
+      clone_event~,
+    ) {
+    Err(e) => return Err(e)
+    Ok(idx) => idx
   }
   if data.format_version != current_save_format_version {
     return Err(
@@ -96,15 +168,26 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
       }
     None => ()
   }
-  // Verify actions are chronologically valid, consistent with policy, and within [origin, current_time].
-  let kept = clone_array(data.active_actions)
+  // Verify actions are chronologically valid, consistent with policy, reachable under jumps_used,
+  // and within [origin, current_time].
+  let kept = clone_action_records(clone_action, data.active_actions)
+  if data.jumps_used == 0 &&
+    data.next_seq.to_int64() != kept.length().to_int64() + 1L {
+    return Err(CorruptedSave("saved next_seq is unreachable with jumps_used=0"))
+  }
   let mut last_seq = 0
   let mut last_completed : GameTime? = None
   let mut last_eff : GameTime? = None
+  let mut min_rewinds : Int64 = 0L
   for i = 0; i < kept.length(); i = i + 1 {
     let rec = kept[i]
     if rec.seq <= last_seq || rec.seq >= data.next_seq {
       return Err(CorruptedSave("invalid action sequence ordering"))
+    }
+    if data.jumps_used == 0 && rec.seq.to_int64() != (i + 1).to_int64() {
+      return Err(
+        CorruptedSave("non-contiguous action sequence with jumps_used=0"),
+      )
     }
     if !rec.started_at.is_valid() || !rec.completed_at.is_valid() {
       return Err(CorruptedSave("invalid action calendar timestamps"))
@@ -140,6 +223,10 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
         if rec.started_at < prev_end {
           return Err(CorruptedSave("overlapping action timestamps"))
         }
+      (ApplyAtStart, Some(prev_end)) =>
+        if rec.started_at < prev_end {
+          min_rewinds = min_rewinds + 1L
+        }
       _ => ()
     }
     let eff = rec.effective_time(rules.policy.action_completion)
@@ -159,20 +246,54 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
     last_completed = Some(rec.completed_at)
     last_eff = Some(eff)
   }
-  let (rebuilt_world, rebuilt_fired, _) = match
-    replay_and_validate_to(rules, kept, data.current_time) {
+  match (rules.policy.action_completion, last_completed) {
+    (ApplyAtStart, Some(prev_end)) =>
+      if data.current_time < prev_end {
+        min_rewinds = min_rewinds + 1L
+      }
+    _ => ()
+  }
+  if min_rewinds > data.jumps_used.to_int64() {
+    return Err(
+      CorruptedSave(
+        "ApplyAtStart action history requires more backward jumps than saved jumps_used",
+      ),
+    )
+  }
+  let cloned_memories = clone_memories_with(clone_memory, data.memories)
+  match validate_unique_memories(cloned_memories, memory_key) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let (rebuilt_world, rebuilt_fired, _, fin_wm) = match
+    replay_and_validate_to(
+      rules,
+      static_index,
+      clone_action,
+      clone_event,
+      max_events_per_minute,
+      kept,
+      data.current_time,
+    ) {
     Err(e) => return Err(e)
     Ok(res) => res
   }
   Ok({
     rules,
+    static_index,
+    clone_action,
+    clone_event,
+    clone_memory,
+    max_events_per_minute,
     current_time: data.current_time,
     carry_seconds: data.carry_seconds,
     world: rebuilt_world,
+    world_watermark_min: fin_wm,
+    world_trusted_for_frontier: true,
     next_seq: data.next_seq,
     active_actions: kept,
     fired_event_ids: rebuilt_fired,
-    memories: clone_array(data.memories),
+    memories: cloned_memories,
     jumps_used: data.jumps_used,
     last_report: None,
     history_epoch: 0,

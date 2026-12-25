@@ -51,7 +51,62 @@ fn[W, A, E, M, O] validate_story_rules(
 }
 
 ///|
-fn[T : Eq] append_unique(dst : Array[T], items : Array[T]) -> Array[T] {
+fn[T] clone_val(cloner : ((T) -> T)?, v : T) -> T {
+  match cloner {
+    None => v
+    Some(f) => f(v)
+  }
+}
+
+///|
+fn[A] clone_action_record(
+  cloner : ((A) -> A)?,
+  rec : ActionRecord[A],
+) -> ActionRecord[A] {
+  match cloner {
+    None => rec
+    Some(f) => { ..rec, payload: f(rec.payload), }
+  }
+}
+
+///|
+fn[A] clone_action_records(
+  cloner : ((A) -> A)?,
+  arr : Array[ActionRecord[A]],
+) -> Array[ActionRecord[A]] {
+  let out : Array[ActionRecord[A]] = []
+  for i = 0; i < arr.length(); i = i + 1 {
+    out.push(clone_action_record(cloner, arr[i]))
+  }
+  out
+}
+
+///|
+fn[M] clone_memories_with(cloner : ((M) -> M)?, arr : Array[M]) -> Array[M] {
+  let out : Array[M] = []
+  for i = 0; i < arr.length(); i = i + 1 {
+    out.push(clone_val(cloner, arr[i]))
+  }
+  out
+}
+
+///|
+fn[E] clone_scheduled_event(
+  cloner : ((E) -> E)?,
+  ev : ScheduledEvent[E],
+) -> ScheduledEvent[E] {
+  match cloner {
+    None => ev
+    Some(f) => { ..ev, payload: f(ev.payload), }
+  }
+}
+
+///|
+fn[T : Eq] append_unique_with(
+  dst : Array[T],
+  items : Array[T],
+  cloner : ((T) -> T)?,
+) -> Array[T] {
   let added : Array[T] = []
   for i = 0; i < items.length(); i = i + 1 {
     let item = items[i]
@@ -63,8 +118,10 @@ fn[T : Eq] append_unique(dst : Array[T], items : Array[T]) -> Array[T] {
       }
     }
     if !exists {
-      dst.push(item)
-      added.push(item)
+      // Store and return independent clones so mutating returned `added_memories`
+      // never aliases `self.memories` when `clone_memory` is supplied.
+      dst.push(clone_val(cloner, item))
+      added.push(clone_val(cloner, item))
     }
   }
   added
@@ -98,97 +155,224 @@ fn max_i64(a : Int64, b : Int64) -> Int64 {
 }
 
 ///|
-/// Find the earliest unfired scheduled event in [min_inclusive, max_inclusive] (epoch minutes) strictly after `origin_min`.
-/// Ties on the same GameTime are broken deterministically by `event.id` lexicographical order.
-/// Uses an O(1) hash lookup (`fired_set`) instead of linear array scanning.
-fn[E] pick_next_event_in_window(
-  events : Array[ScheduledEvent[E]],
+/// Unified 2-way event selector merging the immutable `StaticEventIndex` (`O(log E + K)`)
+/// with freshly queried dynamic events from `rules.scheduled_events(world)`.
+/// Rejects any dynamic event whose ID collides with the static index instead of silently
+/// letting either source shadow the other.
+fn[E] pick_next_event_unified(
+  static_index : StaticEventIndex[E],
+  static_cursor : Ref[Int32],
+  dynamic_events : Array[ScheduledEvent[E]],
   origin_min : Int64,
   min_inclusive : Int64,
   max_inclusive : Int64,
   fired_set : Map[String, Bool],
-) -> ScheduledEvent[E]? {
-  if max_inclusive < min_inclusive {
-    return None
+) -> Result[ScheduledEvent[E]?, EngineError] {
+  let has_static = !static_index.entries.is_empty()
+  // Always detect static/dynamic collisions AND duplicate dynamic IDs across all emitted
+  // dynamic events first (zero-allocation fast path when dynamic_events.length() <= 2).
+  let n_dyn = dynamic_events.length()
+  let dyn_seen : Map[String, Bool]? = if n_dyn > 2 {
+    Some(Map([]))
+  } else {
+    None
   }
-  let mut best : ScheduledEvent[E]? = None
-  let mut best_min = 0L
-  for i = 0; i < events.length(); i = i + 1 {
-    let ev = events[i]
-    if fired_set.contains(ev.id) || !ev.at.is_valid() {
+  let mut best_dyn : ScheduledEvent[E]? = None
+  let mut best_dyn_min = 0L
+  let window_open = max_inclusive >= min_inclusive
+  for i = 0; i < n_dyn; i = i + 1 {
+    let ev = dynamic_events[i]
+    if has_static && static_index.id_set.contains(ev.id) {
+      return Err(
+        EventIdConflict(
+          "dynamic event id '" + ev.id + "' collides with static event index",
+        ),
+      )
+    }
+    match dyn_seen {
+      Some(seen) => {
+        if seen.contains(ev.id) {
+          return Err(EventIdConflict("duplicate dynamic event id: " + ev.id))
+        }
+        seen[ev.id] = true
+      }
+      None =>
+        if n_dyn == 2 && i == 1 && dynamic_events[0].id == ev.id {
+          return Err(EventIdConflict("duplicate dynamic event id: " + ev.id))
+        }
+    }
+    if !window_open || fired_set.contains(ev.id) || !ev.at.is_valid() {
       continue
     }
     let ev_min = ev.at.to_epoch_minutes()
     if ev_min > origin_min && ev_min >= min_inclusive && ev_min <= max_inclusive {
-      match best {
+      match best_dyn {
         None => {
-          best = Some(ev)
-          best_min = ev_min
+          best_dyn = Some(ev)
+          best_dyn_min = ev_min
         }
         Some(cur_best) =>
-          if ev_min < best_min || (ev_min == best_min && ev.id < cur_best.id) {
-            best = Some(ev)
-            best_min = ev_min
+          if ev_min < best_dyn_min ||
+            (ev_min == best_dyn_min && ev.id < cur_best.id) {
+            best_dyn = Some(ev)
+            best_dyn_min = ev_min
           }
       }
     }
   }
-  best
+  if !window_open {
+    return Ok(None)
+  }
+  let best_static = peek_next_static_event(
+    static_index, static_cursor, min_inclusive, max_inclusive, fired_set,
+  )
+  match (best_static, best_dyn) {
+    (None, None) => Ok(None)
+    (Some(s), None) => Ok(Some(s))
+    (None, Some(d)) => Ok(Some(d))
+    (Some(s), Some(d)) => {
+      let s_min = s.at.to_epoch_minutes()
+      if s_min < best_dyn_min || (s_min == best_dyn_min && s.id < d.id) {
+        Ok(Some(s))
+      } else {
+        Ok(Some(d))
+      }
+    }
+  }
 }
 
 ///|
-/// Monotonic forward simulation over [min_inclusive, max_inclusive] (Int64 epoch minutes),
-/// mutating caller-owned shadow `fired`, `fired_set`, and `logs` buffers in place to avoid
-/// per-step array/map cloning.
-/// Using Int64 epoch minutes avoids clamping at 9999-12-31 23:59 (`max_epoch_minutes + 1L` stays strictly greater).
+fn validate_max_events_per_minute(limit : Int32?) -> Result[Unit, EngineError] {
+  match limit {
+    Some(n) =>
+      if n < 0 {
+        Err(
+          RecurrenceBudgetExceeded(
+            "max_events_per_minute budget must not be negative",
+          ),
+        )
+      } else {
+        Ok(())
+      }
+    None => Ok(())
+  }
+}
+
+///|
+/// Enforce a compositional per-game-minute runtime event cap so accelerated Frontier,
+/// Checkpoint replay, uncached full replay, and `load()` always agree identically.
+fn check_and_bump_minute_events(
+  limit : Int32?,
+  cur_min : Ref[Int64],
+  has_cur_min : Ref[Bool],
+  cur_count : Ref[Int32],
+  ev_min : Int64,
+) -> Result[Unit, EngineError] {
+  match limit {
+    None => Ok(())
+    Some(cap) => {
+      if !has_cur_min.val || cur_min.val != ev_min {
+        has_cur_min.val = true
+        cur_min.val = ev_min
+        cur_count.val = 0
+      }
+      if cur_count.val >= cap {
+        Err(
+          RecurrenceBudgetExceeded(
+            "runtime event execution exceeded max_events_per_minute budget (" +
+            cap.to_string() +
+            ")",
+          ),
+        )
+      } else {
+        cur_count.val = cur_count.val + 1
+        Ok(())
+      }
+    }
+  }
+}
+
+///|
+/// Monotonic forward simulation over `[min_inclusive, max_inclusive]` (Int64 epoch minutes),
+/// mutating caller-owned shadow `fired`, `fired_set`, and `logs` buffers in place.
+/// Re-queries dynamic events after EVERY applied event (never batching static + dynamic into
+/// a stale queue) so an earlier event can cancel or introduce later same-minute dynamic events.
 fn[W, A, E, M, O] run_forward_window_in_place(
   rules : StoryRules[W, A, E, M, O],
+  static_index : StaticEventIndex[E],
+  clone_event : ((E) -> E)?,
+  max_events_per_minute : Int32?,
+  cur_ev_min : Ref[Int64],
+  has_cur_ev_min : Ref[Bool],
+  cur_min_events : Ref[Int32],
   start_world : W,
   fired : Array[String],
   fired_set : Map[String, Bool],
   logs : Array[TriggeredEventLog],
   min_inclusive : Int64,
   max_inclusive : Int64,
-) -> W {
+) -> Result[W, EngineError] {
   let mut w = start_world
   if max_inclusive < min_inclusive {
-    return w
+    return Ok(w)
   }
   let origin_min = rules.origin.to_epoch_minutes()
   let mut watermark = min_inclusive
+  let static_cursor : Ref[Int32] = Ref(0)
   while true {
     let candidates = (rules.scheduled_events)(w)
     match
-      pick_next_event_in_window(
-        candidates, origin_min, watermark, max_inclusive, fired_set,
+      pick_next_event_unified(
+        static_index, static_cursor, candidates, origin_min, watermark, max_inclusive,
+        fired_set,
       ) {
-      None => break
-      Some(ev) => {
-        let outcome = (rules.apply_event)(w, ev)
+      Err(e) => return Err(e)
+      Ok(None) => break
+      Ok(Some(ev)) => {
+        let ev_min = ev.at.to_epoch_minutes()
+        match
+          check_and_bump_minute_events(
+            max_events_per_minute, cur_ev_min, has_cur_ev_min, cur_min_events, ev_min,
+          ) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
+        let outcome = (rules.apply_event)(
+          w,
+          clone_scheduled_event(clone_event, ev),
+        )
         w = outcome.world
         fired.push(ev.id)
         fired_set[ev.id] = true
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
-        watermark = max_i64(watermark, ev.at.to_epoch_minutes())
+        watermark = max_i64(watermark, ev_min)
       }
     }
   }
-  w
+  Ok(w)
 }
 
 ///|
 /// Deterministic replay from an arbitrary verified prefix state `(start_world, start_fired, start_watermark, start_idx)`
 /// up to `target_time`. Returns `(world, fired_ids, fired_set, logs, final_watermark)`.
-/// Both full replay from `origin` (`start_idx = 0`) and checkpoint-resumed replay share this exact loop.
+/// Both full replay from `origin` (`start_idx = 0`) and checkpoint-resumed replay share this exact loop
+/// and reconstruct static-index positioning purely from `watermark` + `fired_set`.
 fn[W, A, E, M, O] replay_world_from_state(
   rules : StoryRules[W, A, E, M, O],
+  static_index : StaticEventIndex[E],
+  clone_action : ((A) -> A)?,
+  clone_event : ((E) -> E)?,
+  max_events_per_minute : Int32?,
   start_world : W,
   start_fired : Array[String],
   start_watermark : Int64,
   kept_actions : Array[ActionRecord[A]],
   start_idx : Int32,
   target_time : GameTime,
-) -> (W, Array[String], Map[String, Bool], Array[TriggeredEventLog], Int64) {
+) -> Result[
+  (W, Array[String], Map[String, Bool], Array[TriggeredEventLog], Int64),
+  EngineError,
+] {
   let mut w = start_world
   let fired = clone_strings(start_fired)
   let fired_set = fired_map_from_array(start_fired)
@@ -198,31 +382,55 @@ fn[W, A, E, M, O] replay_world_from_state(
   let mut watermark = start_watermark
   let mut idx = start_idx
   let total_actions = kept_actions.length()
+  let static_cursor : Ref[Int32] = Ref(0)
+  let cur_ev_min : Ref[Int64] = Ref(0L)
+  let has_cur_ev_min : Ref[Bool] = Ref(false)
+  let cur_min_events : Ref[Int32] = Ref(0)
   while true {
-    let next_ev = pick_next_event_in_window(
-      (rules.scheduled_events)(w),
-      origin_min,
-      watermark,
-      target_min,
-      fired_set,
-    )
+    let next_ev = match
+      pick_next_event_unified(
+        static_index,
+        static_cursor,
+        (rules.scheduled_events)(w),
+        origin_min,
+        watermark,
+        target_min,
+        fired_set,
+      ) {
+      Err(e) => return Err(e)
+      Ok(ev_opt) => ev_opt
+    }
     let has_act = idx < total_actions
     match (next_ev, has_act) {
       (None, false) => break
       (Some(ev), false) => {
-        let outcome = (rules.apply_event)(w, ev)
+        let ev_min = ev.at.to_epoch_minutes()
+        match
+          check_and_bump_minute_events(
+            max_events_per_minute, cur_ev_min, has_cur_ev_min, cur_min_events, ev_min,
+          ) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
+        let outcome = (rules.apply_event)(
+          w,
+          clone_scheduled_event(clone_event, ev),
+        )
         w = outcome.world
         fired.push(ev.id)
         fired_set[ev.id] = true
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
-        watermark = max_i64(watermark, ev.at.to_epoch_minutes())
+        watermark = max_i64(watermark, ev_min)
       }
       (None, true) => {
         let rec = kept_actions[idx]
         let act_min = rec
           .effective_time(rules.policy.action_completion)
           .to_epoch_minutes()
-        let outcome = (rules.apply_action)(w, rec)
+        let outcome = (rules.apply_action)(
+          w,
+          clone_action_record(clone_action, rec),
+        )
         w = outcome.world
         let next_floor = if rec.after_minute_events {
           act_min + 1L
@@ -246,14 +454,28 @@ fn[W, A, E, M, O] replay_world_from_state(
           rec.after_minute_events
         }
         if run_event_first {
-          let outcome = (rules.apply_event)(w, ev)
+          match
+            check_and_bump_minute_events(
+              max_events_per_minute, cur_ev_min, has_cur_ev_min, cur_min_events,
+              ev_min,
+            ) {
+            Err(e) => return Err(e)
+            Ok(_) => ()
+          }
+          let outcome = (rules.apply_event)(
+            w,
+            clone_scheduled_event(clone_event, ev),
+          )
           w = outcome.world
           fired.push(ev.id)
           fired_set[ev.id] = true
           logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
           watermark = max_i64(watermark, ev_min)
         } else {
-          let outcome = (rules.apply_action)(w, rec)
+          let outcome = (rules.apply_action)(
+            w,
+            clone_action_record(clone_action, rec),
+          )
           w = outcome.world
           let next_floor = if rec.after_minute_events {
             act_min + 1L
@@ -266,7 +488,7 @@ fn[W, A, E, M, O] replay_world_from_state(
       }
     }
   }
-  (w, fired, fired_set, logs, watermark)
+  Ok((w, fired, fired_set, logs, watermark))
 }
 
 ///|
@@ -275,11 +497,22 @@ fn[W, A, E, M, O] replay_world_from_state(
 /// and honoring each record's `after_minute_events` boundary even at 9999-12-31 23:59.
 fn[W, A, E, M, O] replay_world_to_internal(
   rules : StoryRules[W, A, E, M, O],
+  static_index : StaticEventIndex[E],
+  clone_action : ((A) -> A)?,
+  clone_event : ((E) -> E)?,
+  max_events_per_minute : Int32?,
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
-) -> (W, Array[String], Map[String, Bool], Array[TriggeredEventLog], Int64) {
+) -> Result[
+  (W, Array[String], Map[String, Bool], Array[TriggeredEventLog], Int64),
+  EngineError,
+] {
   replay_world_from_state(
     rules,
+    static_index,
+    clone_action,
+    clone_event,
+    max_events_per_minute,
     (rules.initial_world)(),
     [],
     rules.origin.to_epoch_minutes() + 1L,
@@ -292,32 +525,53 @@ fn[W, A, E, M, O] replay_world_to_internal(
 ///|
 /// Strict replay used during `load()`: re-validates each historical action's preconditions,
 /// canonical committed payload, and duration against the contemporaneous world state
-/// (never reading future memories).
+/// (never reading future memories), returning final watermark for direct Frontier handoff (E2).
 fn[W, A : Eq, E, M, O] replay_and_validate_to(
   rules : StoryRules[W, A, E, M, O],
+  static_index : StaticEventIndex[E],
+  clone_action : ((A) -> A)?,
+  clone_event : ((E) -> E)?,
+  max_events_per_minute : Int32?,
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
-) -> Result[(W, Array[String], Array[TriggeredEventLog]), EngineError] {
+) -> Result[(W, Array[String], Array[TriggeredEventLog], Int64), EngineError] {
   let mut w = (rules.initial_world)()
+  match
+    check_dynamic_event_conflicts(static_index, (rules.scheduled_events)(w)) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   let fired : Array[String] = []
   let fired_set : Map[String, Bool] = Map([])
   let logs : Array[TriggeredEventLog] = []
   let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
   let mut watermark = origin_min + 1L
+  let cur_ev_min : Ref[Int64] = Ref(0L)
+  let has_cur_ev_min : Ref[Bool] = Ref(false)
+  let cur_min_events : Ref[Int32] = Ref(0)
   for i = 0; i < kept_actions.length(); i = i + 1 {
     let rec = kept_actions[i]
     let started_min = rec.started_at.to_epoch_minutes()
     let completed_min = rec.completed_at.to_epoch_minutes()
     // Settle all events up to rec.started_at before checking start preconditions.
-    w = run_forward_window_in_place(
-      rules, w, fired, fired_set, logs, watermark, started_min,
-    )
+    w = match
+      run_forward_window_in_place(
+        rules, static_index, clone_event, max_events_per_minute, cur_ev_min, has_cur_ev_min,
+        cur_min_events, w, fired, fired_set, logs, watermark, started_min,
+      ) {
+      Err(e) => return Err(e)
+      Ok(nw) => nw
+    }
     if started_min >= watermark {
       watermark = max_i64(watermark, started_min + 1L)
     }
     let prepared = match
-      (rules.prepare_action)(w, rec.started_at, rec.payload) {
+      (rules.prepare_action)(
+        w,
+        rec.started_at,
+        clone_val(clone_action, rec.payload),
+      ) {
       Err(reason) =>
         return Err(
           CorruptedSave(
@@ -373,8 +627,19 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
     }
     match rules.policy.action_completion {
       ApplyAtStart => {
-        let act_out = (rules.apply_action)(w, rec)
+        let act_out = (rules.apply_action)(
+          w,
+          clone_action_record(clone_action, rec),
+        )
         w = act_out.world
+        match
+          check_dynamic_event_conflicts(
+            static_index,
+            (rules.scheduled_events)(w),
+          ) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
         watermark = max_i64(watermark, started_min + 1L)
       }
       ApplyAtCompletion => {
@@ -384,13 +649,24 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
           } else {
             completed_min - 1L
           }
-          w = run_forward_window_in_place(
-            rules, w, fired, fired_set, logs, watermark, pre_end_min,
-          )
+          w = match
+            run_forward_window_in_place(
+              rules, static_index, clone_event, max_events_per_minute, cur_ev_min,
+              has_cur_ev_min, cur_min_events, w, fired, fired_set, logs, watermark,
+              pre_end_min,
+            ) {
+            Err(e) => return Err(e)
+            Ok(nw) => nw
+          }
           if pre_end_min >= watermark {
             watermark = max_i64(watermark, pre_end_min + 1L)
           }
-          match (rules.prepare_action)(w, rec.completed_at, rec.payload) {
+          match
+            (rules.prepare_action)(
+              w,
+              rec.completed_at,
+              clone_val(clone_action, rec.payload),
+            ) {
             Err(reason) =>
               return Err(
                 CorruptedSave(
@@ -412,8 +688,19 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
               }
           }
         }
-        let act_out = (rules.apply_action)(w, rec)
+        let act_out = (rules.apply_action)(
+          w,
+          clone_action_record(clone_action, rec),
+        )
         w = act_out.world
+        match
+          check_dynamic_event_conflicts(
+            static_index,
+            (rules.scheduled_events)(w),
+          ) {
+          Err(e) => return Err(e)
+          Ok(_) => ()
+        }
         if rec.after_minute_events {
           watermark = max_i64(watermark, completed_min + 1L)
         } else {
@@ -422,8 +709,13 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
       }
     }
   }
-  w = run_forward_window_in_place(
-    rules, w, fired, fired_set, logs, watermark, target_min,
-  )
-  Ok((w, fired, logs))
+  w = match
+    run_forward_window_in_place(
+      rules, static_index, clone_event, max_events_per_minute, cur_ev_min, has_cur_ev_min,
+      cur_min_events, w, fired, fired_set, logs, watermark, target_min,
+    ) {
+    Err(e) => return Err(e)
+    Ok(nw) => nw
+  }
+  Ok((w, fired, logs, max_i64(watermark, target_min + 1L)))
 }

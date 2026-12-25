@@ -853,4 +853,360 @@ probe('29. tc_set_acceleration toggles runtime acceleration cleanly and enforces
   assert.equal(afterStats.full_replays, 0);
 });
 
+probe('30. v0.3 class_sandbox initial state: weekday Sat, 20 static events, and 2026 pre-unlock countdown', () => {
+  const s0 = ok(b.sb_reset(0));
+  assert.equal(s0.current_time, '2012-07-28 14:00');
+  assert.equal(s0.current_weekday, '星期六');
+  assert.equal(s0.static_event_count, 20);
+  assert.equal(s0.world.public_wall_open, false);
+
+  // Jump straight to 2026-07-28 at 14:00 -> Tuesday, BEFORE 14:30 reveal!
+  const s26 = ok(b.sb_jump_date('2026-07-28'));
+  assert.equal(s26.current_time, '2026-07-28 14:00');
+  assert.equal(s26.current_weekday, '星期二');
+  assert.equal(s26.world.public_wall_open, false);
+  assert.equal(JSON.parse(b.sb_inspect_capsule('best_friend')).ok, false);
+
+  // Wait 40 minutes -> crosses 14:30 public reveal and 14:35 BestFriend confession
+  const sOpen = ok(b.sb_sleep_minutes(40));
+  assert.equal(sOpen.world.public_wall_open, true);
+  assert.equal(sOpen.world.bf_confession_revealed, true);
+  assert.ok(sOpen.fired_event_ids.includes('dyn_bf_confession_reveal'));
+});
+
+probe('31. v0.3 class_sandbox forward verb: forwarding BestFriend confession to Teacher genuinely cancels 2026 event', () => {
+  ok(b.sb_reset(0));
+  const fwd = ok(b.sb_forward('m_bf_1', 'teacher'));
+  assert.equal(fwd.world.bf_exposed_to_teacher, true);
+  assert.equal(fwd.world.bf_confession_cancelled, true);
+
+  ok(b.sb_jump_date('2026-07-28'));
+  const after = ok(b.sb_sleep_minutes(45));
+  assert.equal(after.world.public_wall_open, true);
+  assert.equal(after.world.bf_confession_revealed, false);
+  assert.equal(
+    after.fired_event_ids.includes('dyn_bf_confession_reveal'),
+    false,
+    'cancelled dynamic event must NEVER appear in fired_event_ids',
+  );
+});
+
+probe('32. v0.3 class_sandbox poke verb: nudging Teacher 3x schedules dynamic homework raid; rewind cancels it', () => {
+  ok(b.sb_reset(0));
+  ok(b.sb_poke('teacher'));
+  ok(b.sb_poke('teacher'));
+  const p3 = ok(b.sb_poke('teacher'));
+  assert.equal(p3.world.poke_counts.teacher, 3);
+  const after = ok(b.sb_sleep_minutes(20));
+  assert.equal(after.world.teacher_raid_fired, true);
+  assert.ok(after.fired_event_ids.includes('dyn_teacher_homework_raid'));
+
+  // Rewind via ClampToOrigin to 2012-07-28 14:00 -> raid cleanly undone
+  const rew = ok(b.sb_jump_date('2012-07-27'));
+  assert.equal(rew.current_time, '2012-07-28 14:00');
+  assert.equal(rew.world.teacher_raid_fired, false);
+  assert.equal(rew.world.poke_counts.teacher, 0);
+});
+
+probe('33. v0.3 class_sandbox prophecy book + cola bet + self-echo + Layer 2 memory persistence + 2026 desktop memo', () => {
+  ok(b.sb_reset(0));
+  // Visit 2026 first to witness secrets into Layer 2 memory drawer
+  ok(b.sb_jump_date('2026-07-28'));
+  ok(b.sb_sleep_minutes(40));
+  ok(b.sb_inspect_capsule('desk_mate'));
+  ok(b.sb_inspect_capsule('monitor'));
+  ok(b.sb_inspect_capsule('teacher'));
+
+  // Rewind to 2012-07-28 14:00 -> memories persist!
+  const rew = ok(b.sb_jump_date('2012-07-27'));
+  assert.ok(rew.known_secrets.length >= 3);
+
+  // Stack multiple orthogonal verbs in one timeline
+  ok(b.sb_forward('m_dm_1', 'desk_mate')); // self-echo
+  ok(b.sb_use_memory('teacher_warmth', 'teacher'));
+  ok(b.sb_write_capsule('2026 芒果干预言书', 'desk_mate_fruit,monitor_dream,teacher_warmth'));
+  ok(b.sb_seal_capsule());
+  ok(b.sb_make_bet());
+
+  ok(b.sb_jump_date('2026-07-28')); // arrives at 14:22 (8 min before 14:30 public reveal)
+  const fut = ok(b.sb_sleep_minutes(20)); // crosses 14:30 reveal, 14:32 cola bet, 14:40 prophet uproar
+  const w = fut.world;
+  assert.equal(w.public_wall_open, true);
+  assert.equal(w.cola_debt, 'desk_mate_owes');
+  assert.equal(w.prophet_uproar_fired, true);
+  assert.equal(w.teacher_touched, true);
+  assert.equal(w.forwarded_echo, true);
+  assert.ok(w.desktop_memo.length >= 4, '2026 desktop memo should reflect stacked consequences');
+});
+
+probe('34. v0.3 class_sandbox save/load roundtrip preserves E2 zero double replay and rejects corrupted saves', () => {
+  ok(b.sb_reset(0));
+  ok(b.sb_talk('desk_mate', 'probe_secret'));
+  ok(b.sb_jump_date('2012-07-27'));
+  ok(b.sb_write_capsule('芒果干', 'desk_mate_fruit'));
+  ok(b.sb_seal_capsule());
+  ok(b.sb_make_bet());
+  const exp = JSON.parse(b.sb_export_save());
+  assert.equal(exp.ok, true);
+
+  const imp = JSON.parse(b.sb_import_save(exp.save_json));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.state.world.bet_placed, true);
+  const stats = JSON.parse(b.sb_accel_stats()).stats;
+  assert.equal(stats.enabled, true);
+  assert.equal(stats.full_replays, 0, 'E2: loading sandbox save must not trigger redundant full replay');
+  assert.equal(stats.static_event_count, 20);
+
+  assert.equal(JSON.parse(b.sb_import_save('{broken')).ok, false);
+});
+
+probe('35. v0.3 sb_* strict JS FFI & UTF-16 surrogate guards reject malformed inputs without inflating frontier_hits', () => {
+  ok(b.sb_reset(0));
+  const beforeHits = JSON.parse(b.sb_accel_stats()).stats.frontier_hits;
+  for (const bad of ['true', 1, 0, null, undefined, {}, []]) {
+    const r = JSON.parse(b.sb_set_acceleration(bad));
+    assert.equal(r.ok, false);
+  }
+  // Unpaired low, high, and reversed UTF-16 surrogates must return clean JSON errors (never throw across JS boundary!)
+  const badUtf16 = ['\uDE00', '\uD83D', '\uDE00\uD83D', '{"a":"\uDE00"}'];
+  for (const raw of badUtf16) {
+    assert.equal(JSON.parse(b.sb_import_save(raw)).ok, false);
+    assert.equal(JSON.parse(b.tc_import_save(raw)).ok, false);
+    assert.equal(JSON.parse(b.tc_migrate_slot_save(raw)).ok, false);
+    assert.equal(JSON.parse(b.sb_write_capsule('ok', raw)).ok, false);
+    assert.equal(JSON.parse(b.sb_write_capsule(raw, '')).ok, false);
+    assert.equal(JSON.parse(b.sb_jump_date(raw)).ok, false);
+    assert.equal(JSON.parse(b.sb_forward(raw, 'teacher')).ok, false);
+  }
+
+  assert.equal(JSON.parse(b.sb_reset(1.5)).ok, false);
+  assert.equal(JSON.parse(b.sb_sleep_minutes(null)).ok, false);
+  assert.equal(JSON.parse(b.sb_sleep_days(NaN)).ok, false);
+  assert.equal(JSON.parse(b.sb_advance_minutes(Infinity)).ok, false);
+  assert.equal(JSON.parse(b.sb_add_seconds(1.5)).ok, false);
+  assert.equal(JSON.parse(b.sb_forward(123, 'teacher')).ok, false);
+  assert.equal(JSON.parse(b.sb_talk(null, 'say_hi')).ok, false);
+  assert.equal(JSON.parse(b.sb_poke(123)).ok, false);
+  assert.equal(JSON.parse(b.sb_use_memory('bad', 'teacher')).ok, false);
+  assert.equal(JSON.parse(b.sb_inspect_capsule('bad')).ok, false);
+  assert.equal(JSON.parse(b.sb_actions_since('0', 0)).ok, false);
+
+  const afterHits = JSON.parse(b.sb_accel_stats()).stats.frontier_hits;
+  assert.equal(
+    afterHits,
+    beforeHits,
+    'rejected sb_* FFI/UTF-16 calls must NEVER inflate frontier_hits',
+  );
+
+  // Also verify legacy tc_* strict FFI rejections do not inflate tc frontier_hits
+  ok(b.tc_reset(0));
+  const tcHitsBefore = JSON.parse(b.tc_accel_stats()).stats.frontier_hits;
+  for (const bad of [1.5, null, undefined, '3', Infinity, NaN]) {
+    assert.equal(JSON.parse(b.tc_sleep_days(bad)).ok, false);
+    assert.equal(JSON.parse(b.tc_advance_minutes(bad)).ok, false);
+  }
+  const tcHitsAfter = JSON.parse(b.tc_accel_stats()).stats.frontier_hits;
+  assert.equal(
+    tcHitsAfter,
+    tcHitsBefore,
+    'rejected tc_* strict FFI calls must NOT inflate frontier_hits',
+  );
+});
+
+probe('36. v0.3 sb_import_save anchors host max_jumps and policy (blocks quota expansion & ClampToOrigin override)', () => {
+  ok(b.sb_reset(0));
+  const unlimitedJson = JSON.parse(b.sb_export_save()).save_json;
+
+  // Set strict host quota = 1
+  ok(b.sb_reset(1));
+  const imp = JSON.parse(b.sb_import_save(unlimitedJson));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.state.max_jumps, 1, 'host max_jumps=1 must NOT be widened to unlimited');
+  assert.equal(JSON.parse(b.sb_jump_date('2026-07-28')).ok, true);
+  assert.equal(JSON.parse(b.sb_jump_date('2012-07-28')).ok, false, '2nd jump must be blocked by host quota=1');
+
+  // Tampered policy trying to switch clamp_to_origin -> unreachable must be rejected
+  const badPol = unlimitedJson.replace('"before_origin":"clamp_to_origin"', '"before_origin":"unreachable"');
+  assert.equal(JSON.parse(b.sb_import_save(badPol)).ok, false);
+  // Sandbox ClampToOrigin shortcut must still work after reset
+  ok(b.sb_reset(0));
+  ok(b.sb_sleep_minutes(10));
+  const clamped = ok(b.sb_jump_date('2012-07-27'));
+  assert.equal(clamped.current_time, '2012-07-28 14:00');
+});
+
+probe('37. v0.3 near-2MB valid sandbox save rolls back cleanly on size overflow so sb_export_save always re-imports', () => {
+  ok(b.sb_reset(0));
+  const baseObj = JSON.parse(JSON.parse(b.sb_export_save()).save_json);
+  // Build a valid save ~1,995,000 chars (< 2,000,000) using valid SawPublicCapsule memories
+  const pad = 'X'.repeat(780);
+  const mems = [];
+  for (let i = 0; i < 2365; i++) {
+    mems.push({ kind: 'saw_public_capsule', owner: 'monitor', text: `m${i}_${pad}` });
+  }
+  baseObj.memories = mems;
+  const near2m = JSON.stringify(baseObj);
+  assert.ok(near2m.length > 1990000 && near2m.length < 2000000, `unexpected len ${near2m.length}`);
+
+  const imp = JSON.parse(b.sb_import_save(near2m));
+  assert.equal(imp.ok, true, imp.error);
+
+  // Repeatedly write 240-char control-heavy capsule texts until capacity guard triggers rollback
+  const heavy = '\u0001'.repeat(240);
+  let rolledBack = false;
+  for (let i = 0; i < 10; i++) {
+    const r = JSON.parse(b.sb_write_capsule(heavy, ''));
+    if (!r.ok) {
+      rolledBack = true;
+      break;
+    }
+  }
+  assert.equal(rolledBack, true, 'expected 2MB capacity guard to roll back before exceeding max_sandbox_save_chars');
+
+  // Exported save after rollback MUST be <= 2MB and re-import cleanly!
+  const exp = JSON.parse(b.sb_export_save());
+  assert.equal(exp.ok, true, exp.error);
+  assert.ok(exp.save_json.length <= 2000000);
+  assert.equal(JSON.parse(b.sb_import_save(exp.save_json)).ok, true);
+});
+
+probe('38. v0.3 sb_use_memory & sb_write_capsule enforce learned Layer-2 secret prerequisite at host bridge', () => {
+  ok(b.sb_reset(0));
+  // At second 0 with 0 memories, deploying or embedding unlearned secrets must be rejected
+  assert.equal(JSON.parse(b.sb_use_memory('teacher_warmth', 'teacher')).ok, false);
+  assert.equal(JSON.parse(b.sb_write_capsule('test', 'desk_mate_fruit')).ok, false);
+  assert.equal(ok(b.sb_view()).world.teacher_touched, false);
+
+  // After legitimately learning DeskMateFruit, embedding it succeeds!
+  ok(b.sb_talk('desk_mate', 'probe_secret'));
+  assert.equal(JSON.parse(b.sb_write_capsule('芒果干', 'desk_mate_fruit')).ok, true);
+});
+
+probe('39. v0.3 sb_import_save blocks two-step zero-quota widening; post-2026 report & post-seal bet stay consistent', () => {
+  ok(b.sb_reset(0));
+  const unlimitedJson = JSON.parse(b.sb_export_save()).save_json;
+  const zeroObj = JSON.parse(unlimitedJson);
+  zeroObj.max_jumps = 0;
+  const zeroJson = JSON.stringify(zeroObj);
+
+  // Two-step quota widening attack: zero-quota save -> unlimited save must STAY max_jumps=0
+  const impZero = JSON.parse(b.sb_import_save(zeroJson));
+  assert.equal(impZero.ok, true, impZero.error);
+  assert.equal(impZero.state.max_jumps, 0);
+  assert.equal(JSON.parse(b.sb_jump_date('2026-07-28')).ok, false);
+
+  const impUnlimited = JSON.parse(b.sb_import_save(unlimitedJson));
+  assert.equal(impUnlimited.ok, true, impUnlimited.error);
+  assert.equal(impUnlimited.state.max_jumps, 0, 'two-step import must NOT widen active zero quota back to unlimited');
+  assert.equal(JSON.parse(b.sb_jump_date('2026-07-28')).ok, false);
+
+  // Post-2026-reveal report must NEVER set bf_confession_cancelled=true alongside bf_confession_revealed=true
+  ok(b.sb_reset(0));
+  ok(b.sb_jump_date('2026-07-28'));
+  const revealed = ok(b.sb_sleep_minutes(40));
+  assert.equal(revealed.world.bf_confession_revealed, true);
+  assert.equal(revealed.world.bf_confession_cancelled, false);
+  const afterFwd = ok(b.sb_forward('m_bf_1', 'teacher'));
+  assert.equal(afterFwd.world.bf_confession_revealed, true);
+  assert.equal(afterFwd.world.bf_confession_cancelled, false);
+
+  // Exact 2012-07-28 23:59 DeadlineSeal boundary: AutoEventsFirst locks capsules at 23:59 first,
+  // so ForwardMessage/UseMemory completing at 23:59 MUST NOT cancel confession
+  ok(b.sb_reset(0));
+  ok(b.sb_advance_minutes(596)); // 23:56
+  const atDeadlineFwd = ok(b.sb_forward('m_bf_1', 'teacher')); // completes at 23:59
+  assert.equal(atDeadlineFwd.current_time, '2012-07-28 23:59');
+  assert.equal(atDeadlineFwd.world.capsule_status, 'expired');
+  assert.equal(atDeadlineFwd.world.bf_confession_cancelled, false);
+
+  ok(b.sb_reset(0));
+  ok(b.sb_talk('best_friend', 'probe_secret')); // 14:05
+  ok(b.sb_advance_minutes(590)); // 23:55
+  const atDeadlineMem = ok(b.sb_use_memory('best_friend_confess', 'group')); // completes at 23:59
+  assert.equal(atDeadlineMem.current_time, '2012-07-28 23:59');
+  assert.equal(atDeadlineMem.world.capsule_status, 'expired');
+  assert.equal(atDeadlineMem.world.bf_confession_cancelled, false);
+
+  // Post-seal asking DeskMate must block risk-free StartColaBet
+  ok(b.sb_reset(0));
+  ok(b.sb_write_capsule('西瓜', ''));
+  ok(b.sb_seal_capsule());
+  ok(b.sb_talk('desk_mate', 'probe_secret'));
+  assert.equal(JSON.parse(b.sb_make_bet()).ok, false, 'post-seal DeskMate ask must reject risk-free bet');
+});
+
+await probeAsync('40. guide_store preserves unmerged write-ahead logs on 10000-node truncation & stops post-clear resurrection', async () => {
+  const storageKey = 'mbt_sandbox_player_guide_v3';
+  const tabLogPrefix = 'mbt_sandbox_guide_tab_v3:';
+  const lockName = 'mbt_sandbox_guide_v3_lock';
+
+  // Build a 9,999-node primary guide so peer + current actions cross MAX_GUIDE_NODES (10,000)
+  const full = createEmptyGuide();
+  let cur = 'root';
+  for (let i = 1; i <= 9998; i++) {
+    const id = `n${i}`;
+    full.nodes[id] = { id, parentId: cur, kind: 'action', stepKey: `k${i}`, label: `step ${i}`, children: [] };
+    full.nodes[cur].children.push(id);
+    cur = id;
+  }
+  full.nextId = 9999;
+
+  const peerKey = `${tabLogPrefix}peer_overflow`;
+  const storage = makeMockStorage({
+    [storageKey]: JSON.stringify(full),
+    [peerKey]: JSON.stringify({
+      updatedAt: 1000,
+      entries: [{ sig: 'p1', actions: [{ key: 'peer_1', label: '同伴分支1' }, { key: 'peer_2', label: '同伴分支2' }], outcome: null }],
+    }),
+  });
+
+  let asyncTruncated = false;
+  const ctrl = createGuideController({
+    storage,
+    locks: makeMockLocks(),
+    storageKey,
+    tabLogPrefix,
+    lockName,
+    now: () => 20000,
+    onCompaction: (cRes) => {
+      if (cRes && cRes.truncated) asyncTruncated = true;
+    },
+  });
+
+  const recRes = ctrl.recordPath([{ key: 'local_over', label: '本页超限动作' }]);
+  assert.equal(recRes.ok, true);
+  assert.equal(recRes.truncated, true);
+  await ctrl.flush();
+  assert.equal(asyncTruncated, true);
+  // Both peer and local write-ahead logs MUST be preserved (NOT swept) when merge truncated!
+  assert.ok(storage.getItem(peerKey) !== null, 'unmerged peer write-ahead log must not be deleted on truncation');
+  assert.ok(storage.getItem(ctrl.tabKey) !== null, 'unmerged local write-ahead log must not be deleted on truncation');
+
+  // External clear + reloadFromStorage(true) must prevent resurrection even with a pending deferred lock
+  const clearStorage = makeMockStorage();
+  const pending = [];
+  const deferredLocks = {
+    request(_name, cb) {
+      return new Promise((resolve, reject) => {
+        pending.push(() => Promise.resolve().then(cb).then(resolve, reject));
+      });
+    },
+  };
+  const tabA = createGuideController({ storage: clearStorage, locks: deferredLocks, storageKey, tabLogPrefix, lockName });
+  tabA.recordPath([{ key: 'old_branch', label: '清空前旧分支' }]);
+  await Promise.resolve();
+  // Tab B clears storage before Tab A's lock runs, and Tab A handles storage event
+  clearStorage.clear();
+  tabA.reloadFromStorage(true);
+  // Now drain the stale pre-clear lock callback -> MUST be a no-op!
+  for (const run of pending) await run();
+  assert.equal(clearStorage.getItem(storageKey), null, 'stale pre-clear lock must not resurrect deleted guide');
+  // Next new action in Tab A writes ONLY the new action, never the deleted old branch
+  tabA.recordPath([{ key: 'fresh_branch', label: '清空后新分支' }]);
+  for (const run of pending.slice(1)) await run();
+  const after = loadMergedGuide(clearStorage, storageKey, tabLogPrefix);
+  const rootLabels = after.nodes.root.children.map((id) => after.nodes[id].label);
+  assert.deepEqual(rootLabels, ['清空后新分支']);
+});
+
 process.exitCode = failures ? 1 : 0;

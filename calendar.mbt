@@ -1,7 +1,10 @@
 ///|
 /// Pure Gregorian calendar date with strict validation.
+/// Fields are publicly readable and pattern-matchable, while external construction
+/// and mutation are forbidden at compile time — use `CalendarDate::new`, `parse`,
+/// or `try_*` arithmetic helpers.
 #derive(Eq, Compare, Debug)
-pub(all) struct CalendarDate {
+pub struct CalendarDate {
   year : Int32
   month : Int32
   day : Int32
@@ -9,13 +12,29 @@ pub(all) struct CalendarDate {
 
 ///|
 /// Pure in-game timestamp down to minute precision.
+/// Fields are publicly readable and pattern-matchable, while external construction
+/// and mutation are forbidden at compile time — use `GameTime::new`, `parse`,
+/// or `try_*` arithmetic helpers.
 #derive(Eq, Compare, Debug)
-pub(all) struct GameTime {
+pub struct GameTime {
   year : Int32
   month : Int32
   day : Int32
   hour : Int32
   minute : Int32
+}
+
+///|
+/// Day of week in the proleptic Gregorian calendar (`Mon` .. `Sun`).
+#derive(Eq, Debug)
+pub(all) enum Weekday {
+  Mon
+  Tue
+  Wed
+  Thu
+  Fri
+  Sat
+  Sun
 }
 
 ///|
@@ -57,13 +76,13 @@ pub fn CalendarDate::new(
 }
 
 ///|
-/// Re-validate a CalendarDate struct (guards against invalid struct literals such as Feb 30).
+/// Re-validate a CalendarDate struct (internal defense-in-depth against invalid values).
 pub fn CalendarDate::is_valid(self : CalendarDate) -> Bool {
   CalendarDate::new(self.year, self.month, self.day) is Some(_)
 }
 
 ///|
-/// Re-validate a GameTime struct (guards against invalid calendar dates or out-of-range hour/minute).
+/// Re-validate a GameTime struct (internal defense-in-depth against invalid values).
 pub fn GameTime::is_valid(self : GameTime) -> Bool {
   GameTime::new(self.year, self.month, self.day, self.hour, self.minute)
   is Some(_)
@@ -100,14 +119,6 @@ fn from_epoch_days_unchecked(z_in : Int64) -> CalendarDate {
 }
 
 ///|
-/// Unchecked conversion from days since 1970-01-01 back into a Gregorian CalendarDate.
-/// Prefer `CalendarDate::try_from_epoch_days` for strict range validation.
-#deprecated("Unchecked low-level helper; use CalendarDate::try_from_epoch_days instead.")
-pub fn CalendarDate::from_epoch_days(z_in : Int64) -> CalendarDate {
-  from_epoch_days_unchecked(z_in)
-}
-
-///|
 /// Minimum supported epoch day count (`0001-01-01`, relative to `1970-01-01`).
 pub let min_epoch_days : Int64 = -719162L // 0001-01-01
 
@@ -134,17 +145,6 @@ pub fn CalendarDate::try_from_epoch_days(z_in : Int64) -> CalendarDate? {
 }
 
 ///|
-/// Unchecked date addition assuming `self` is valid and the result stays in range.
-/// Prefer `CalendarDate::try_add_days`.
-#deprecated("Unchecked low-level helper; use CalendarDate::try_add_days instead.")
-pub fn CalendarDate::add_days(
-  self : CalendarDate,
-  delta_days : Int32,
-) -> CalendarDate {
-  from_epoch_days_unchecked(self.to_epoch_days() + delta_days.to_int64())
-}
-
-///|
 /// Checked date addition: returns None if `self` is invalid or result falls outside 0001-01-01..9999-12-31.
 pub fn CalendarDate::try_add_days(
   self : CalendarDate,
@@ -156,6 +156,37 @@ pub fn CalendarDate::try_add_days(
   CalendarDate::try_from_epoch_days(
     self.to_epoch_days() + delta_days.to_int64(),
   )
+}
+
+///|
+fn weekday_from_epoch_days(epoch_days : Int64) -> Weekday {
+  // 1970-01-01 (epoch_days = 0) was Thursday (index 3 when Mon = 0 .. Sun = 6).
+  let rem = ((epoch_days + 3L) % 7L + 7L) % 7L
+  match rem.to_int() {
+    0 => Mon
+    1 => Tue
+    2 => Wed
+    3 => Thu
+    4 => Fri
+    5 => Sat
+    _ => Sun
+  }
+}
+
+///|
+/// Compute the day of week (`Mon` .. `Sun`) for a validated `CalendarDate` in O(1) time.
+pub fn CalendarDate::weekday(self : CalendarDate) -> Weekday {
+  weekday_from_epoch_days(self.to_epoch_days())
+}
+
+///|
+/// Checked day-of-week helper returning `None` if `self` is not a valid calendar date.
+pub fn CalendarDate::try_weekday(self : CalendarDate) -> Weekday? {
+  if !self.is_valid() {
+    None
+  } else {
+    Some(self.weekday())
+  }
 }
 
 ///|
@@ -186,17 +217,9 @@ pub fn GameTime::date(self : GameTime) -> CalendarDate {
 }
 
 ///|
-/// Unchecked calendar-date replacement assuming both `self` and `target` are valid.
-/// Prefer `GameTime::try_with_date`.
-#deprecated("Unchecked low-level helper; use GameTime::try_with_date instead.")
-pub fn GameTime::with_date(self : GameTime, target : CalendarDate) -> GameTime {
-  {
-    year: target.year,
-    month: target.month,
-    day: target.day,
-    hour: self.hour,
-    minute: self.minute,
-  }
+/// Compute the day of week (`Mon` .. `Sun`) for a validated `GameTime` in O(1) time.
+pub fn GameTime::weekday(self : GameTime) -> Weekday {
+  self.date().weekday()
 }
 
 ///|
@@ -239,14 +262,6 @@ fn from_epoch_minutes_unchecked(total_minutes : Int64) -> GameTime {
 }
 
 ///|
-/// Unchecked conversion from epoch minutes into a GameTime.
-/// Prefer `GameTime::try_from_epoch_minutes`.
-#deprecated("Unchecked low-level helper; use GameTime::try_from_epoch_minutes instead.")
-pub fn GameTime::from_epoch_minutes(total_minutes : Int64) -> GameTime {
-  from_epoch_minutes_unchecked(total_minutes)
-}
-
-///|
 /// Checked conversion from epoch minutes into a validated GameTime (0001-01-01 00:00..9999-12-31 23:59).
 pub fn GameTime::try_from_epoch_minutes(total_minutes : Int64) -> GameTime? {
   if total_minutes < min_epoch_minutes || total_minutes > max_epoch_minutes {
@@ -254,17 +269,6 @@ pub fn GameTime::try_from_epoch_minutes(total_minutes : Int64) -> GameTime? {
   } else {
     Some(from_epoch_minutes_unchecked(total_minutes))
   }
-}
-
-///|
-/// Unchecked minute addition assuming `self` is valid and the result stays in range.
-/// Prefer `GameTime::try_add_minutes`.
-#deprecated("Unchecked low-level helper; use GameTime::try_add_minutes instead.")
-pub fn GameTime::add_minutes(
-  self : GameTime,
-  delta_minutes : Int64,
-) -> GameTime {
-  from_epoch_minutes_unchecked(self.to_epoch_minutes() + delta_minutes)
 }
 
 ///|
@@ -287,13 +291,12 @@ pub fn GameTime::try_add_minutes(
 }
 
 ///|
-/// Unchecked day addition assuming `self` is valid and the result stays in range.
-/// Prefer `GameTime::try_add_minutes(delta_days.to_int64() * 1440L)`.
-#deprecated("Unchecked low-level helper; use GameTime::try_add_minutes instead.")
-pub fn GameTime::add_days(self : GameTime, delta_days : Int32) -> GameTime {
-  from_epoch_minutes_unchecked(
-    self.to_epoch_minutes() + delta_days.to_int64() * 1440L,
-  )
+/// Checked day addition preserving `HH:MM`: guards against invalid `self` and years outside 0001..9999.
+pub fn GameTime::try_add_days(self : GameTime, delta_days : Int32) -> GameTime? {
+  if !self.is_valid() {
+    return None
+  }
+  self.try_add_minutes(delta_days.to_int64() * 1440L)
 }
 
 ///|

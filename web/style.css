@@ -531,6 +531,40 @@ body {
 .guide-tree {
   font-size: 13px;
   color: var(--ink);
+  max-height: 460px;
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+.guide-flat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.guide-flat-row {
+  margin: 4px 0;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.guide-branch-prefix {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #6b8163;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.guide-depth-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: #46613e;
+  background: #e6f0e2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
 }
 
 .guide-ul {
@@ -839,4 +873,392 @@ body {
 
 .hidden {
   display: none !important;
+}
+
+/* v0.3 高自由度微沙盒增强样式 */
+.clock-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.weekday-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #e7eef4;
+  border: 1px solid #bfd1e0;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.btn-chip-future {
+  background: #fff5ec;
+  border-color: #dfae87;
+  color: #8f3e14;
+}
+
+.panel-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.contact-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.contact-tab {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-muted);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.contact-tab:hover {
+  background: #ebe4d5;
+}
+
+.contact-tab.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.contact-tab-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.chat-item {
+  border: 1px solid #e4ddd0;
+  background: #fff;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-item.is-me {
+  background: #eef5fa;
+  border-color: #c7dceb;
+}
+
+.chat-item.is-sys {
+  background: #faf6eb;
+  border-color: #e4d8b8;
+}
+
+.chat-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.chat-sender {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.chat-fwd-tag {
+  font-size: 11px;
+  color: #7c4d19;
+  background: #fef3dc;
+  border: 1px solid #ecd39f;
+  border-radius: 4px;
+  padding: 1px 6px;
+  align-self: flex-start;
+}
+
+.chat-text {
+  font-size: 13px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.btn-mini-fwd {
+  border: 1px solid #cfc6b4;
+  background: #faf7f0;
+  color: var(--primary);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-mini-fwd:hover {
+  background: #e9f0f6;
+}
+
+.fwd-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed #ddd5c6;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.btn-fwd-target {
+  border: 1px solid #b6c8d8;
+  background: #f2f7fb;
+  color: #1f4663;
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-fwd-target:hover {
+  background: #dcebf7;
+}
+
+.qq-verb-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.btn-poke {
+  background: #fff3e6;
+  border-color: #d99b66;
+  color: #8f3e14;
+}
+
+.btn-poke:hover:not(:disabled) {
+  background: #fce4cc;
+}
+
+.memory-drop-bar {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8f5ec;
+  border: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.drop-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.drop-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.drop-empty {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.btn-mem-chip {
+  border: 1px solid #9db495;
+  background: #eef6eb;
+  color: #274c1f;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-mem-chip:hover {
+  background: #dff0d9;
+}
+
+.right-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.countdown-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #fff4e5;
+  border: 1px solid #e6b87c;
+  color: #7d4209;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.prophecy-box {
+  background: #faf7f0;
+  border: 1px solid #dfd7c7;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prophecy-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.secret-checkboxes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.secret-check-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.public-wall {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wall-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wall-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef4f9;
+  border: 1px solid #bdd0e0;
+  color: #204968;
+}
+
+.wall-tag.is-hot {
+  background: #fff1e6;
+  border-color: #e4a97d;
+  color: #8f3b0e;
+}
+
+.public-cards-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.wall-card {
+  border: 1px solid #dfd7c8;
+  background: #fff;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wall-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.wall-card-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.wall-card-text {
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+/* 2026 桌面黄色便条（零弹窗呈现因果） */
+.memo-card {
+  background: #fff9d6;
+  border: 1px solid #e2d18c;
+  border-radius: 8px;
+  padding: 10px 12px;
+  box-shadow: 0 1px 3px rgba(96, 79, 20, 0.08);
+}
+
+.memo-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.memo-header h3 {
+  margin: 0;
+  font-size: 13px;
+  color: #6b530e;
+}
+
+.memo-hint {
+  font-size: 11px;
+  color: #8a7229;
+}
+
+.memo-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: #4f3e0d;
+}
+
+.accel-metrics-7 {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+@media (max-width: 1020px) {
+  .accel-metrics-7 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.accel-pill.is-err {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.48);
+  color: #fca5a5;
 }

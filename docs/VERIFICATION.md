@@ -11,9 +11,9 @@
 ```mermaid
 flowchart TD
   A["1. 静态门禁<br/>moon check --deny-warn"] --> B["2. 格式化与接口纯净度<br/>moon fmt & moon info<br/>git status --porcelain --untracked-files=all"]
-  B --> C["3. 全后端单元测试（55/55）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
+  B --> C["3. 全后端单元测试（76/76）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
   C --> D["4. CLI 端到端冒烟<br/>moon run cmd/main --target js"]
-  D --> E["5. Web 桥接与存储对抗探针（29/29）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
+  D --> E["5. Web 桥接与存储对抗探针（40/40）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
   E --> F["6. 发包清单校验 & 性能基准<br/>moon package --list<br/>moon run cmd/bench --target js --release<br/>node scripts/bench.mjs"]
 ```
 
@@ -35,15 +35,15 @@ moon package --list
 ### 远端 CI 实测记录
 
 - 工作流配置：[`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml)
-- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI 以及 debug/release 双模式 29 项桥接探针；`v0.2.0` 对应 CI [Run #51672397068](https://github.com/linbei566/timeline_engine/actions/runs/51672397068) 全绿）。
-- `v0.1.0` 与 `v0.2.0` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Release [`v0.2.0`](https://github.com/linbei566/timeline_engine/releases/tag/v0.2.0)），并在全新空白工程通过 `moon add linbei566/timeline_engine` 完成 `js --release` / `wasm-gc --release` / `wasm` 三后端安装实测。
+- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI 以及 debug/release 双模式 40 项桥接探针；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿）。
+- `v0.1.0`～`v0.2.2` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Releases），并在全新空白工程通过 `moon add linbei566/timeline_engine` 完成 `native` / `js` / `wasm-gc` / `wasm` 四后端验装。
 - **明确未自动化项**：`macos-latest` 因免费 runner 队列频繁超时被设为 `workflow_dispatch` 手动触发，未随每次 push 自动执行。
 
 ---
 
 ## 2. 多轮独立 AI 红队审计与实际防错效果
 
-本项目没有停留在“AI 生成即提交”，而是建立了 **“开发 → 外部独立 AI 克隆只读副本红队攻击 → 可执行复现探针 → 根治修复 → 固化为永久回归门禁”** 的闭环，累计经历 **6 轮独立只读红队审计 / 三方联合审计**（跨不同模型与黑盒/白盒视角），共发现并永久封堵 **30+ 真实缺陷**：
+本项目没有停留在“AI 生成即提交”，而是建立了 **“开发 → 外部独立 AI 克隆只读副本红队攻击 → 可执行复现探针 → 根治修复 → 固化为永久回归门禁”** 的闭环，累计经历 **12 轮独立只读红队审计 / 多模型双路终审**（跨不同模型、Windows/Linux 原生 GCC 与黑白盒形式化推演视角），共发现并永久封堵 **65+ 真实缺陷**：
 
 | 轮次 | 审计来源与目标基线 | 发现的典型真实缺陷（摘录） | 根治提交 | 固化后的永久防回归检查 |
 |---|---|---|---|---|
@@ -53,7 +53,12 @@ moon package --list
 | **第 4 轮** | 三次只读复验（基线 `09fd53e`，0 P0 / 0 P1，捕获最后 3 个收尾 P2） | 1. v1 攻略迁移把 `label` 当 `stepKey`，与新 `action_key` 不一致导致重复分支；超 10,000 节点静默删旧备份<br>2. `WriteAnswer` 与导出未执行 2MB/4096 上限，live 可写出自己读不回的存档<br>3. 每次刷新新建随机 tab 日志 key 且不回收导致 `localStorage` 增长 | `449e06d` | 单元测试扩至 **45/45** + `check-bridge.mjs` 扩至 **20/20**（Probe #18–#20 全覆盖） |
 | **第 5 轮** | 外部独立消费者工程 + 16 策略全组合 960 步模糊测试与极限历法边界探针 | 1. `9999-12-31 23:59` 动作动态生成同分钟事件时，旧 `GameTime` 水位触顶钳位导致 `view()` / `load()` 倒灌触发<br>2. `save_codec` 显式 `Int32` 边界保护与前端重置占位符/`btnDevWrongVer` 导出空值防御 | `7a7ccb9` | 内部水位升级为无钳位 `Int64` epoch 分钟，单元测试扩至 **47/47**（含 16 策略随机一致模糊测试与 `9999-12-31 23:59` 回归） |
 | **第 6 轮（v0.1.0 三方联合审计 + 终审）** | 独立黑盒 10,240 组随机差分测试（532,466 次操作）+ 白盒深度审计 + 独立外部终审 | 1. 同分钟密集事件 `O(E³)` 线性查重导致 `E=1000` 耗时 `6,458 ms`<br>2. **P1**：导入合法 4096 记忆或近 2MB 存档后，单次合法 `act`/`observe` 可永久打崩 `tc_export_save()`<br>3. **P1**：多标签页攻略在锁外提前删除 `tabKey` 及复制标签页共享 `sessionStorage` 撞车同一 `tabId`<br>4. `load()` 漏验规范化 `committed_payload`、缺少 `try_start`、`bridge` 多余一次 `view()` 重放、`guide_store` 宽分支 `O(K²)` 与 `truncated` 标记被覆盖、空胶囊哨兵碰撞 | `cf10a5c`<br>`e1028c5`<br>`88683b1`<br>`dd16504` | 单元测试扩至 **50/50** + `check-bridge.mjs` 扩至 **27/27**；核心库 `0.1.0` 发布至 `mooncakes.io` 并通过空项目 `moon add` 验装、`10,240` 组差分 0 失败，`E=1000` 降至 **107 ms（60× 提速）** |
-| **第 7 轮（v0.2.0 三方架构 RFC + 跨版本黄金裁判 + 双独立终审）** | 多视角架构评审收敛方案 B（活前沿 + 冻结 Checkpoint）+ 方向 E（轻量只读 API）+ 肥鱼独立黑盒 30,720 组随机差分复审 + 阿吉独立基准与源码终审（100/100） | 预先堵死四大架构陷阱并在独立复审中清零最后 2 个 `memory_budget` P2 边界：<br>1. `ApplyAtStart` 中段回溯与未提交失败事务保护<br>2. `actions_since` 引入 `history_epoch` + `FullResync`<br>3. 无 `estimate_world_size` 时 `memory_budget` 兜底按每张 1 单位生效<br>4. `Int64.MAX` 估算求和改用防溢出比较与饱和加法，杜绝负总和绕过预算 | `b55240b`<br>`1e79e1c`<br>`29411c8`<br>`185a777` | 单元测试扩至 **55/55**（含 4 引擎 16 策略**随机销毁缓存**与预算溢出回归）+ 桥接探针 **28/28**（`v0.2.2` 扩至 **29/29**）+ 独立冻结 `v0.1.0 (dd16504)` 10,240 组全量对拍一致 + 加速开启下 **10,240 组（266,264 步）0 失败**；独立复测 10,000 步核心加速 **271.33×–272.84×** |
+| **第 7 轮（v0.2.0–v0.2.2 三方架构 RFC + 跨版本黄金裁判 + 双独立终审）** | 多视角架构评审收敛方案 B（活前沿 + 冻结 Checkpoint）+ 方向 E（轻量只读 API）+ DeepSeek（Deepseek Harness）独立黑盒 30,720 组随机差分复审 + ChatGPT（Codex）独立基准与源码终审（100/100）+ v0.2.2 五文件无损拆分审计 | 预先堵死四大架构陷阱并在独立复审中清零最后 2 个 `memory_budget` P2 边界：<br>1. `ApplyAtStart` 中段回溯与未提交失败事务保护<br>2. `actions_since` 引入 `history_epoch` + `FullResync`<br>3. 无 `estimate_world_size` 时 `memory_budget` 兜底按每张 1 单位生效<br>4. `Int64.MAX` 估算求和改用防溢出比较与饱和加法，杜绝负总和绕过预算 | `b55240b`<br>`1e79e1c`<br>`29411c8`<br>`185a777`<br>`a54ed04` | 单元测试扩至 **55/55**（含 4 引擎 16 策略**随机销毁缓存**与预算溢出回归）+ 桥接探针当时 28 项（`v0.2.2` 扩至 29 项）+ 独立冻结 `v0.1.0 (dd16504)` 10,240 组全量对拍一致 + 加速开启下 **10,240 组（266,264 步）0 失败**；独立复测 10,000 步核心加速 **271.33×–272.84×**；Colab 陌生云电脑四后端（含 `native`）验装全绿 |
+| **第 8 轮（v0.3.0 封装收紧 + 静态事件索引 + 周期模块 + 首轮黑盒审计）** | 冻结 `v0.2.2` (`a54ed04`) 真实源码黄金裁判对拍 + DeepSeek（Deepseek Harness）267 项 `sb_*` 参数破坏性攻击 + 真实浏览器 11 项 E2E | 捕获并闭环：<br>1. **P2**：原始存档字符串含孤立低代理项（`\uDE00` / `\uDE00\uD83D`）时 `@json.parse` panic 穿出 JS 边界——已在 `decode_sandbox_save_json`、`decode_save_json`（覆盖 `tc_import_save` / `tc_migrate_slot_save`）与 `sb_write_capsule` / `sb_forward` 前置 `is_well_formed_utf16`<br>2. **P3**：`sb_err_response` 不再调用 `view()`，前端遥测异常显式降级为“遥测不可用” | `f70615e`<br>`1a24c7e` | 单元测试扩至 68/68 + 桥接探针 35/35 + 冻结 `v0.2.2` 跨版本 SHA-256 一致（`15F4A92F...33A5`） |
+| **第 9 轮（v0.3.0 零先入为主双路大考：黑盒极限压测 + 独立白盒逐行终审）** | DeepSeek（Deepseek Harness）4,096 场景（262,144 步）随机事件源迁移 + 0001～9999 全量 **3,652,059 天**公历对拍 + 41 桥接 11,417 次轰炸 + 真实 Edge XSS 检查；Gemini（Antigravity）独立会话 6 维度只读白盒逐行终审（基线 `1a24c7e`） | 双路联手捕获 3 个真 P1 + 3 个 P2 + 5 个 P3 并全部一次性根治：<br>1. **P1-1**：`start` / `try_start` / `act()` 提交前补齐最终世界静动态 ID 冲突预检，彻底消除加速 vs 非加速因果分叉；`snapshot_current_world` 兜底绝不漏出裸 `self.world` 给 E2 接管<br>2. **P1-2**：新增 `load_sandbox_preserving_save_config` 锚定宿主 `max_jumps` 与 `ClampToOrigin` 策略，单次解析并封堵配额/策略劫持<br>3. **P1-3**：私有化裸 `encode_sandbox_save_json`，统一 `try_encode_sandbox_save_json` 与按需 2,000,000 字符 / 4096 条回滚守卫，杜绝导出不可自读死档<br>4. **P2/P3 全清**：`StepReport` 落库克隆隔离、`sb_use_memory`/`sb_write_capsule` 校验 Layer 2 已习得情报、旧 `tc_*` 错参不再虚增 `frontier_hits`、前端独立 `v3` 攻略键与内联 `favicon` 及读档/改额度清局部草稿、`sb_actions_since` 参数名对齐 `after_seq`、`validate_static_events` 空表也校 `origin <= max_date` | `03236e3`<br>`743b86c` | 单元测试扩至 **69/69**（Colab Ubuntu GCC 13.3 + Debian 12 GCC 12.2 四后端含 `native` debug/release 276/276 全绿）+ 桥接探针扩至 **38/38**；4,096 场景 26 万步 & 365 万天全公历 & 4,096 步沙盒随机双引擎全 0 失败 |
+| **第 10 轮（PR #1 多环境联合盲区审计：盲区红队 + Linux 云端沙盒 + Colab Native）** | 独立盲区审计（PR #1 基线 `743b86c`：120 例近 2MB 非规范 JSON、12 标签并发、4,320 步核心交叉 fuzz、5×5 业务矩阵）+ Linux Debian 12 / Node 18.20 LTS / GCC 12.2 第三方 PR 审查 | 捕获 3 个真 P1 + 6 个 P2 + 4 个 P3 并一次性闭环：<br>1. **P1-1**：`replay_and_validate_to` 补齐初始世界与每次 `apply_action` 后的静动态 ID 冲突检查，封死 `load()` 在起点与 `after_minute_events` 末动作短路的 E2 加速分叉；`start` 对齐 `validate_story_rules`<br>2. **P1-2**：`sb_import_save` 对齐 `sb_stricter_opt(host, active)`，彻底封堵“先导 0 额度档、再导无限档”的两步配额放宽<br>3. **P1-3**：前端补回 `storage` 跨标签事件监听 + `guide_store` 清理世代号，杜绝跨标签清空后攻略复活<br>4. **P2/P3 全清**：新增 `web/package.json` (`"type":"module"`) 修复 Node 18 LTS 开箱 ESM 报错；攻略树改迭代栈 + `try/catch` 消除 4,050 深链爆栈；超 10,000 节点截断保留未合并写前日志并前端显式预警；2012 截止/2026 公开后举报不再倒改 `bf_confession_cancelled`；封存后套话同样拒绝无风险打赌；回溯/封存/读档彻底同步输入框、复选框与未来对照表；`sanitize_utf16` 规范合成 Unicode 标量值 | `d46de4b` | 单元测试扩至 **71/71**（Ubuntu + Windows CI 四后端含 `native` 全绿）+ 桥接探针扩至 **40/40**（含两步零额度防放宽 #39、截断日志保全与防复活 #40） |
+| **第 11 轮（纯核心 8 文件极限红队攻击）** | DeepSeek（Deepseek Harness）独立只读核心红队（在 `743b86c` 上新增 32 个攻击测试，覆盖 0001→9999 四策略、5006 同分钟静态 + 2560 混合 shortlex 压测、12 组极端加速与 24 组 E2 震荡、50+ 伪造存档、白盒非法日历注入） | 确认 0 P0，10 类极限压力全未击穿；针对 P1-3（已在 `d46de4b` 提前堵死）之外额外挖出的 2 P1 + 2 P2 + 2 P3 全部零破坏根治：<br>1. **P1-1**：`start`/`try_start`/`load` 新增可选 `clone_action` / `clone_event` / `clone_memory` 深拷钩子（默认 `None` 零开销、100% 向后兼容），全边界深隔离含 `Array/Map/Ref` 的可变 `A/E/M`，并同步接入 `class_sandbox`<br>2. **P1-2**：`estimate_units_for` 改在临时深拷贝上调用 `estimate_world_size`，彻底杜绝带副作用的估算器污染冻结 Checkpoint<br>3. **P2-1**：`act()` 完成时刻二次 `prepare_action` 同步校验 `committed_payload == record.payload`，与 `load()` 100% 同口径<br>4. **P2-2**：`pick_next_event_unified` 与 `check_dynamic_event_conflicts` 运行期显式拦截同批重复动态事件 ID（`<=2` 零分配快路径）<br>5. **P3-1 / P3-2**：负数 `estimate_world_size` 保守按 `1L` fail-closed（封死 `budget=0` 放行）；`Weekly([])` 与反向窗口统一 `Err(InvalidStaticEvent)` | `471bfe4` | 单元测试扩至 **74/74**（Ubuntu + Windows CI 四后端含 `native` 全绿）+ 桥接探针 **40/40** 双模式全绿 |
+| **第 12 轮（多模型纯静态形式化白盒复审 + 最终收口实测）** | ChatGPT（Codex）纯静态形式化推演 + Gemini 客户端二次盲区核验 + DeepSeek（Deepseek Harness）`2a83f00` 终审全量复跑（14/14 核心对抗 4 配置全绿 + 9/9 沙盒/持久层全绿 + 真实 Edge 4,600 层展开压测） | 核心 8 文件在 14 项极限对抗下实现 **0 P0 / 0 P1 / 0 P2 / 0 P3 满分清零**；连同白盒复审与终审实测一次性收口全部边界：<br>1. **核心 11 项（3 P1 + 6 P2 + 2 P3）**：`act()` 起点规范化 payload 与 `duration_minutes` 双幂等复验；`load()` 补齐 `ApplyAtStart` 最小回溯下界 `min_rewinds <= jumps_used`、`jumps_used == 0` 连续 `seq`/`next_seq` 与 `M: Eq` / 可选桶化 O(n) `memory_key` 记忆去重；失败写事务零遥测变更；5 类非高频只读 `W` 回调加速态深拷贝隔离且重放失败不置有效前沿；可组合 `max_events_per_minute` 单分钟预算护栏（加速/非加速/`load()` 三路严格等价）；`advance_seconds` 未满 1 分钟保留 `last_step_report()`；补齐 `history_epoch >= max_i32` 守卫<br>2. **前端与微沙盒最终收口（1 P1 + 1 P2 + 1 P3）**：`renderGuideTree()` 改为 O(1) 嵌套深度的扁平 `<ul class="guide-flat-list">` + 限幅缩进与深度徽标，彻底消除 Chromium Blink C++ 布局 4,600 层递归 `STATUS_STACK_OVERFLOW`（真 Edge 5,000 层展开实测 0 崩溃/0 报错）；`class_sandbox` 4 处截止判定收紧为 `w.capsule_status == Expired \|\| rec.completed_at >= deadline_seal_at`，封堵 `23:59` 同分钟 `DeadlineSeal` 后仍取消表白；全仓跟踪文件清零残留代称 | `27e1a1c`<br>`2a83f00`<br>`v0.3.0` 封板提交 | 单元测试 **76/76**（4 配置全绿，0 警告）+ 桥接探针 **40/40**（含 `23:59` 同分钟截止回归）+ 14/14 独立核心对抗全绿 + 真 Edge 5,000 层攻略面板可见展开实测 0 崩溃/0 异常 |
 
 **闭环实效总结**：每一类被 AI 红队揭露的真实缺陷，都没有停留在“口头修复”，而是全部转化为自动化单元测试或 `check-bridge.mjs` 探针进入 CI 门禁，确保后续任何改动都不会让已修漏洞复发。
 
@@ -68,26 +73,33 @@ moon package --list
 - **Node.js**：`v24.16.0`
 - **复现命令**：`node scripts/build-web.mjs --release && node scripts/bench.mjs`
 
-### 3.1 多后端发布产物体积（零外部依赖）
+### 3.1 多后端发布产物体积（零外部依赖，`v0.3.0` 实测）
 
 | 构建目标 | 产物路径 | Release 体积 | 说明 |
 |---|---|---:|---|
-| `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **31.0 KiB** (`31,707 B`) | 完整引擎（含 v0.2.0 加速层）+ 时间胶囊 CLI |
-| `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **43.6 KiB** (`44,674 B`) | 线性内存 Wasm 完整引擎 + CLI |
-| `js --release` | `_build/js/release/build/cmd/main/main.js` | **180.3 KiB** (`184,613 B`) | JS CLI 完整演示 |
-| `js --release` (ESM Bridge) | `web/gen/web_bridge.js` | **650.7 KiB** (`666,350 B`) | 含完整 JSON 存档编解码、事务容量保护、版本迁移器、加速遥测开关与 Web 桥接导出 |
+| `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **44.6 KiB** (`45,683 B`) | 完整引擎（含 v0.2 加速层 + v0.3 静态索引/周期模块/可选深拷隔离与单分钟预算护栏）+ CLI |
+| `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **62.7 KiB** (`64,197 B`) | 线性内存 Wasm 完整引擎 + CLI |
+| `js --release` | `_build/js/release/build/cmd/main/main.js` | **271.4 KiB** (`277,903 B`) | JS CLI 完整演示 |
+| `js --release` (Dual ESM Bridge) | `web/gen/web_bridge.js` | **1,340.1 KiB** (`1,372,216 B`) | 同时打包旧版 `time_capsule` (`tc_*`) 与新版高自由度 `class_sandbox` (`sb_*`) 双场景、完整宿主锚定 JSON 编解码与回滚守卫 |
 
-### 3.2 `v0.1.0`（全量重放）vs `v0.2.0`（Frontier + Checkpoint 加速）核心实测对比（JS Release）
+### 3.2 `v0.3.0` 核心基准实测对比（`moon run cmd/bench --target js --release`，JS Release）
 
-#### A. 一键可复现紧凑世界核心压测（`moon run cmd/bench --target js --release`，3 轮交替中位数 `U-A / A-U / U-A`）
+#### A. 高密度静态事件索引对比（`v0.3.0`，3 轮交替中位数 `Dynamic O(E²)` vs `StaticEventIndex O(log E + K)`，均开启 Frontier 加速）
 
-| 规模 `N` | 指标 | 未加速（全量重放） | `v0.2.0` 开启加速 | 实测提速 / 命中 |
+| 固定事件数 `E` | 指标 | 动态源线性扫描 | `v0.3.0` 静态事件索引 | 实测提速 / 建表耗时 |
 |---:|---|---:|---:|---|
-| **500 步** | 连续 `N` 次 `act()` 中位数<br>100 次 `world_snapshot()`<br>100 次完整 `view()` | `4.37 ms`<br>`1.24 ms`<br>`1.73 ms` | **`1.18 ms`**<br>**`0.01 ms`**<br>**`0.40 ms`** | **3.70×**<br>**85.7×**<br>**4.34×**（`full_replays=0`） |
-| **2,000 步** | 连续 `N` 次 `act()` 中位数<br>100 次 `world_snapshot()`<br>100 次完整 `view()` | `53.46 ms`<br>`4.60 ms`<br>`5.73 ms` | **`4.52 ms`**<br>**`0.01 ms`**<br>**`1.40 ms`** | **11.84×**<br>**511×**<br>**4.09×**（`full_replays=0`） |
-| **10,000 步** | 连续 `N` 次 `act()` 中位数<br>100 次 `world_snapshot()`<br>100 次完整 `view()`<br>回溯 90% + 50% + 25% 合计 | `1,208.68 ms`<br>`23.29 ms`<br>`34.29 ms`<br>`0.70 ms` | **`6.80 ms`**（`0.0007 ms/步`）<br>**`0.01 ms`**<br>**`13.10 ms`**<br>**`0.40 ms`** | **177.7×**<br>**2,708×**<br>**2.62×**<br>`cps=5, f_hits=10201, cp_hits=3, full=0` |
+| **1,000 条** | 单次跨日全扫（全触发）<br>100 步增量 `act()` 推进 | `60.95 ms`<br>`69.80 ms` | **`0.59 ms`**<br>**`5.07 ms`** | **102.58×**<br>**13.78×**（索引构建 `0.61 ms`） |
+| **5,000 条** | 单次跨日全扫（全触发）<br>100 步增量 `act()` 推进 | `1,544.90 ms`<br>`1,620.24 ms` | **`1.98 ms`**<br>**`26.91 ms`** | **780.53×**<br>**60.21×**（索引构建 `1.18 ms`） |
 
-#### B. 真实 `time_capsule` 网页桥接与全维度基准（`node scripts/bench.mjs`）
+#### B. 长历史行动扩展压测（3 轮交替中位数 `U-A / A-U / U-A`）
+
+| 规模 `N` | 指标 | 未加速（全量重放） | 开启 Frontier + Checkpoints | 实测提速 / 命中 |
+|---:|---|---:|---:|---|
+| **500 步** | 连续 `N` 次 `act()` 中位数<br>100 次 `world_snapshot()`<br>100 次完整 `view()` | `5.39 ms`<br>`1.55 ms`<br>`1.99 ms` | **`1.13 ms`**<br>**`0.01 ms`**<br>**`0.32 ms`** | **4.76×**<br>**109.2×**<br>**6.19×**（`full_replays=0`） |
+| **2,000 步** | 连续 `N` 次 `act()` 中位数<br>100 次 `world_snapshot()`<br>100 次完整 `view()` | `67.51 ms`<br>`5.86 ms`<br>`7.51 ms` | **`4.49 ms`**<br>**`0.01 ms`**<br>**`1.49 ms`** | **15.04×**<br>**636.4×**<br>**5.03×**（`full_replays=0`） |
+| **10,000 步** | 连续 `N` 次 `act()` 中位数<br>100 次 `world_snapshot()`<br>100 次完整 `view()`<br>回溯 90% + 50% + 25% 合计 | `1,731.06 ms`<br>`38.91 ms`<br>`51.30 ms`<br>`0.97 ms` | **`7.78 ms`**（`0.0008 ms/步`）<br>**`0.01 ms`**<br>**`11.79 ms`**<br>**`0.40 ms`** | **222.36×**<br>**4,803×**<br>**4.35×**<br>`cps=5, f_hits=10201, cp_hits=3, full=0` |
+
+#### C. 真实 `time_capsule` 网页桥接、跨版本黄金裁判与全套探针
 
 | 基准项 | 测试规模 | 实测结果 | 工程解读 |
 |---|---|---|---|
@@ -96,5 +108,5 @@ moon package --list
 | **同分钟密集定时事件** | `E = 100` / `500` / `1,000` | `E=1000`：`6,458 ms` → **`107 ms`**（`view` `6,437 ms` → **`102 ms`**） | `Map[String, Bool]` 查重提速 **60×** |
 | **真实 `time_capsule` 动作历史扩展（每步全量 JSON 视图 + 膨胀 `chat_log`）** | 10 步 / 50 步 / 200 步 / 500 步 | 空载单次：`0.056` / `0.186` / `0.505` / **`1.250 ms/步`**（500 步总耗时 `625.1 ms`）；<br>独立同负载 3 轮交替 A/B 中位数：500 步总耗时 **`3,833 ms` → `1,779 ms`（约 2.15×）** | 桥接层每步全量序列化 1,000 条聊天 + 500 条行动 JSON 本身占大头，因此在 v0.2.0 同步提供 `clock_status` / `world_snapshot` / `actions_since` 轻量读取接口 |
 | **O(n) 记忆去重与存档解码** | 100 / 500 / 2,000 / 4,000 条 | `0.38` / `1.35` / `4.51` / **`8.90 ms`** p50（4,000 条 175 KiB） | 严格线性扩展，消除主线程卡顿 |
-| **独立参考模型 + 跨版本黄金裁判** | 加速开启下 **10,240 组**（**532,466 次**操作，16 策略）+ 冻结 **`v0.1.0 (dd16504)`** 对拍 300 步 | **10,240 / 10,240 全部通过（0 失败，耗时 25s）**；跨版本对拍 **300/300 逐字节一致** | 数学级验证缓存层绝不改变任何因果语义 |
-| **全套 29 项桥接与存储探针** | `node scripts/check-bridge.mjs`（debug & release 双构建） | **29/29 PASS**（双模式全绿） | 覆盖 Frontier/Checkpoint 命中、运行期加速开关与布尔类型守卫、`actions_since` 回溯重同步、容量回滚、多标签竞态、v1 迁移与目录穿越 |
+| **独立参考模型 + 跨版本黄金裁判** | 加速开启下 **10,240 组**（**532,466 次**操作，16 策略）+ 冻结 **`v0.2.2 (a54ed04)`** 对拍 `v0.3.0`（1000/0、500/500、随机拆分 + 随机删缓存，16 策略 × 1,002 事件） | **10,240 / 10,240 全部通过（0 失败）**；`v0.2.2` vs `v0.3.0` 跨版本 497 行转录 SHA-256 **逐字节一致**（`15F4A92F...33A5`） | 数学级验证静态索引与缓存层绝不改变任何因果语义 |
+| **全套 40 项桥接与存储探针** | `node scripts/check-bridge.mjs`（debug & release 双构建） | **40/40 PASS**（双模式全绿） | 覆盖 29 项旧版回归 + 11 项 `v0.3.0` 专项（转发取消动态事件、抖动触发/回溯撤回、预言书+赌约叠加、E2 零重放读档、FFI/UTF-16 守卫、宿主限额/策略防劫持、近 2MB 体积回滚对称性、Layer 2 已习得情报校验、两步零额度防放宽、截断日志保全与跨标签防复活） |

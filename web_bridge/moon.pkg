@@ -1,6 +1,7 @@
 import {
   "linbei566/timeline_engine" @engine,
   "linbei566/timeline_engine/examples/time_capsule" @tc,
+  "linbei566/timeline_engine/examples/class_sandbox" @sb,
 }
 
 pkgtype(kind: "foreign_library")

@@ -27,6 +27,8 @@ type BenchSample
 #derive(Eq, @debug.Debug)
 type BenchWorld
 
+type EventBenchSample
+
 // Type aliases
 
 // Traits

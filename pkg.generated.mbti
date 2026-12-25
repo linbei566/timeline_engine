@@ -10,6 +10,10 @@ pub let current_save_format_version : Int32
 
 pub fn days_in_month(Int32, Int32) -> Int32
 
+pub fn[E] generate_recurring_events(RecurringRule[E], max_events? : Int32) -> Result[Array[ScheduledEvent[E]], EngineError]
+
+pub fn[E] generate_recurring_events_in_window(RecurringRule[E], CalendarDate, CalendarDate, max_events? : Int32) -> Result[Array[ScheduledEvent[E]], EngineError]
+
 pub fn is_leap_year(Int32) -> Bool
 
 pub let max_epoch_days : Int64
@@ -19,6 +23,10 @@ pub let max_epoch_minutes : Int64
 pub let min_epoch_days : Int64
 
 pub let min_epoch_minutes : Int64
+
+pub fn[W, A, E, M, O] validate_rules_and_events(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]]) -> Result[Unit, EngineError]
+
+pub fn[E] validate_static_events(GameTime, CalendarDate, Array[ScheduledEvent[E]]) -> Result[Unit, EngineError]
 
 // Errors
 
@@ -78,22 +86,20 @@ pub(all) enum BeforeOriginPolicy {
 }
 
 #derive(Compare, Eq, @debug.Debug)
-pub(all) struct CalendarDate {
+pub struct CalendarDate {
   year : Int32
   month : Int32
   day : Int32
 }
-#deprecated
-pub fn CalendarDate::add_days(Self, Int32) -> Self
 pub fn CalendarDate::format(Self) -> String
-#deprecated
-pub fn CalendarDate::from_epoch_days(Int64) -> Self
 pub fn CalendarDate::is_valid(Self) -> Bool
 pub fn CalendarDate::new(Int32, Int32, Int32) -> Self?
 pub fn CalendarDate::parse(String) -> Self?
 pub fn CalendarDate::to_epoch_days(Self) -> Int64
 pub fn CalendarDate::try_add_days(Self, Int32) -> Self?
 pub fn CalendarDate::try_from_epoch_days(Int64) -> Self?
+pub fn CalendarDate::try_weekday(Self) -> Weekday?
+pub fn CalendarDate::weekday(Self) -> Weekday
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ClockStatus {
@@ -122,6 +128,9 @@ pub(all) enum EngineError {
   SaveVersionMismatch(String)
   SaveStoryMismatch(String)
   CorruptedSave(String)
+  EventIdConflict(String)
+  InvalidStaticEvent(String)
+  RecurrenceBudgetExceeded(String)
 }
 pub fn EngineError::to_message(Self) -> String
 
@@ -156,36 +165,36 @@ pub(all) struct EventOutcome[W] {
 }
 
 #derive(Compare, Eq, @debug.Debug)
-pub(all) struct GameTime {
+pub struct GameTime {
   year : Int32
   month : Int32
   day : Int32
   hour : Int32
   minute : Int32
 }
-#deprecated
-pub fn GameTime::add_days(Self, Int32) -> Self
-#deprecated
-pub fn GameTime::add_minutes(Self, Int64) -> Self
 pub fn GameTime::date(Self) -> CalendarDate
 pub fn GameTime::format(Self) -> String
-#deprecated
-pub fn GameTime::from_epoch_minutes(Int64) -> Self
 pub fn GameTime::is_valid(Self) -> Bool
 pub fn GameTime::new(Int32, Int32, Int32, Int32, Int32) -> Self?
 pub fn GameTime::parse(String) -> Self?
 pub fn GameTime::to_epoch_minutes(Self) -> Int64
+pub fn GameTime::try_add_days(Self, Int32) -> Self?
 pub fn GameTime::try_add_minutes(Self, Int64) -> Self?
 pub fn GameTime::try_from_epoch_minutes(Int64) -> Self?
 pub fn GameTime::try_with_date(Self, CalendarDate) -> Self?
-#deprecated
-pub fn GameTime::with_date(Self, CalendarDate) -> Self
+pub fn GameTime::weekday(Self) -> Weekday
 
 #derive(Eq, @debug.Debug)
 pub(all) enum JumpDirection {
   NoChange
   Forward
   Backward
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MonthEndPolicy {
+  Skip
+  ClampToMonthEnd
 }
 
 #derive(Eq, @debug.Debug)
@@ -207,6 +216,34 @@ pub(all) struct ObservationReport[M] {
 pub(all) struct PreparedAction[A] {
   duration_minutes : Int32
   committed_payload : A
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RecurrencePattern {
+  Daily
+  EveryNDays(Int32)
+  Weekly(Array[Weekday])
+  Monthly(Int32, MonthEndPolicy)
+}
+
+pub(all) struct RecurringRule[E] {
+  rule_id : String
+  pattern : RecurrencePattern
+  start_date : CalendarDate
+  end_date : CalendarDate
+  hour : Int32
+  minute : Int32
+  payload : (GameTime) -> E
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RulesMeta {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  max_date : CalendarDate
+  max_jumps : Int32?
+  policy : EnginePolicy
 }
 
 #derive(Eq, @debug.Debug)
@@ -273,21 +310,9 @@ pub(all) struct StoryRules[W, A, E, M, O] {
   can_arrive : (W, GameTime) -> Result[Unit, String]
 }
 
-pub struct TimelineEngine[W, A, E, M, O] {
-  rules : StoryRules[W, A, E, M, O]
-  mut current_time : GameTime
-  mut carry_seconds : Int32
-  mut world : W
-  mut next_seq : Int32
-  mut active_actions : Array[ActionRecord[A]]
-  mut fired_event_ids : Array[String]
-  memories : Array[M]
-  mut jumps_used : Int32
-  mut last_report : StepReport[A, M]?
-  // private fields
-}
+type TimelineEngine[W, A, E, M, O]
 pub fn[W, A, E, M, O] TimelineEngine::acceleration_stats(Self[W, A, E, M, O]) -> AccelerationStats
-pub fn[W, A, E, M : Eq, O] TimelineEngine::act(Self[W, A, E, M, O], A) -> Result[StepReport[A, M], EngineError]
+pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(Self[W, A, E, M, O], A) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::actions_since(Self[W, A, E, M, O], Int32, Int32) -> ActionDelta[A]
 pub fn[W, A, E, M, O] TimelineEngine::active_action_count(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(Self[W, A, E, M, O], Int32) -> Result[StepReport[A, M], EngineError]
@@ -300,13 +325,16 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(Self[W, A, E, M, O], A
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(Self[W, A, E, M, O], CalendarDate) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_ymd(Self[W, A, E, M, O], Int32, Int32, Int32) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::last_step_report(Self[W, A, E, M, O]) -> StepReport[A, M]?
-pub fn[W, A : Eq, E, M, O] TimelineEngine::load(StoryRules[W, A, E, M, O], SaveData[A, M]) -> Result[Self[W, A, E, M, O], EngineError]
+pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(StoryRules[W, A, E, M, O], SaveData[A, M], static_events? : Array[ScheduledEvent[E]], clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?, memory_key? : ((M) -> String)?, max_events_per_minute? : Int32?) -> Result[Self[W, A, E, M, O], EngineError]
+pub fn[W, A, E, M, O] TimelineEngine::memories_snapshot(Self[W, A, E, M, O]) -> Array[M]
 pub fn[W, A, E, M, O] TimelineEngine::memory_count(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(Self[W, A, E, M, O], O) -> Result[ObservationReport[M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::recent_actions(Self[W, A, E, M, O], Int32) -> Array[ActionRecord[A]]
+pub fn[W, A, E, M, O] TimelineEngine::rules_meta(Self[W, A, E, M, O]) -> RulesMeta
 pub fn[W, A, E, M, O] TimelineEngine::save(Self[W, A, E, M, O]) -> SaveData[A, M]
-pub fn[W, A, E, M, O] TimelineEngine::start(StoryRules[W, A, E, M, O]) -> Self[W, A, E, M, O]
-pub fn[W, A, E, M, O] TimelineEngine::try_start(StoryRules[W, A, E, M, O]) -> Result[Self[W, A, E, M, O], EngineError]
+pub fn[W, A, E, M, O] TimelineEngine::start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]], clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?, max_events_per_minute? : Int32?) -> Self[W, A, E, M, O]
+pub fn[W, A, E, M, O] TimelineEngine::static_event_count(Self[W, A, E, M, O]) -> Int32
+pub fn[W, A, E, M, O] TimelineEngine::try_start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]], clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?, max_events_per_minute? : Int32?) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::view(Self[W, A, E, M, O]) -> EngineView[W, A, M]
 pub fn[W, A, E, M, O] TimelineEngine::world_snapshot(Self[W, A, E, M, O]) -> W
 
@@ -315,6 +343,17 @@ pub(all) struct TriggeredEventLog {
   id : String
   at : GameTime
   summary : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Weekday {
+  Mon
+  Tue
+  Wed
+  Thu
+  Fri
+  Sat
+  Sun
 }
 
 // Type aliases

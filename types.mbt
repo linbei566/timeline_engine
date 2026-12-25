@@ -114,6 +114,9 @@ pub(all) enum EngineError {
   SaveVersionMismatch(String)
   SaveStoryMismatch(String)
   CorruptedSave(String)
+  EventIdConflict(String)
+  InvalidStaticEvent(String)
+  RecurrenceBudgetExceeded(String)
 }
 
 ///|
@@ -131,6 +134,9 @@ pub fn EngineError::to_message(self : EngineError) -> String {
     SaveVersionMismatch(r) => "Save version mismatch: " + r
     SaveStoryMismatch(r) => "Save story mismatch: " + r
     CorruptedSave(r) => "Corrupted save: " + r
+    EventIdConflict(r) => "Event ID conflict: " + r
+    InvalidStaticEvent(r) => "Invalid static event: " + r
+    RecurrenceBudgetExceeded(r) => "Recurrence budget exceeded: " + r
   }
 }
 
@@ -191,7 +197,18 @@ pub(all) struct ObservationReport[M] {
 ///   Events with `at <= origin` or invalid timestamps are never triggered.
 /// - `prepare_action`: must be deterministic; `committed_payload` must be canonical
 ///   and idempotent (re-preparing `committed_payload` must return an equal payload).
-/// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W`.
+/// - `prepare_action`: must be deterministic, read-only on `W`, and idempotent on `committed_payload`
+///   (re-running on `committed_payload` at the same `(world, time)` must yield the same payload AND duration).
+/// - `scheduled_events`: must be deterministic, read-only on `W`, emit unique IDs per world state, and have
+///   finitely many reachable dynamic events in any finite time window (pass `max_events_per_minute=Some(n)`
+///   to `start`/`try_start`/`load` for a compositional per-minute runtime event cap).
+/// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W` (when acceleration is
+///   enabled, `prepare_action`, `collect_live_memories`, `observe_world`, `can_arrive`, and
+///   `estimate_world_size` additionally receive isolated deep clones via `clone_world_deep`).
+/// - By default, action (`A`), event (`E`), and memory (`M`) payloads should be immutable value types.
+///   If your domain embeds mutable containers (`Array`, `Map`, `Ref`) inside `A`, `E`, or `M`, supply
+///   `clone_action=Some(...)`, `clone_event=Some(...)`, and/or `clone_memory=Some(...)` to
+///   `start` / `try_start` / `load` for complete deep-clone isolation across all engine boundaries.
 pub(all) struct StoryRules[W, A, E, M, O] {
   story_id : String
   rules_version : String
@@ -284,6 +301,8 @@ let max_i32 : Int32 = 2147483647
 /// Runtime-only acceleration options enabling Incremental Frontier + Bounded Checkpoints.
 /// Purely an execution-speed optimization: never serialized into `SaveData` and guaranteed
 /// to match uncached full replay provided `clone_world_deep` isolates all mutable state in `W`.
+/// `estimate_world_size` should be pure/read-only (the engine also isolates it on a throwaway
+/// deep clone and treats negative return values conservatively as `1L`).
 pub(all) struct AccelerationOptions[W] {
   clone_world_deep : (W) -> W
   checkpoint_interval : Int32
@@ -322,6 +341,8 @@ pub fn[W] AccelerationOptions::new(
 
 ///|
 /// Lightweight fixed-size clock and metadata snapshot (`O(1)`, zero replay, zero world/history clone).
+/// Note: `history_epoch` is session-scoped starting at `0`; host layers using `actions_since`
+/// must reset their cached `(known_epoch, after_seq)` cursor whenever creating or loading a new session.
 #derive(Eq, Debug)
 pub(all) struct ClockStatus {
   story_id : String
@@ -348,6 +369,9 @@ pub(all) enum ActionDelta[A] {
 
 ///|
 /// Runtime telemetry for acceleration cache hits, checkpoint count, and fallback replays.
+/// Read-only cache hits (`view()`, `world_snapshot()`, `observe()`) record diagnostic `frontier_hits`
+/// without mutating timeline, world, history, or memory state; failed mutating transactions (`act`,
+/// `advance_minutes`, `advance_seconds`, `jump_to_date`) leave ALL counters unchanged.
 #derive(Eq, Debug)
 pub(all) struct AccelerationStats {
   enabled : Bool
@@ -357,6 +381,14 @@ pub(all) struct AccelerationStats {
   frontier_hits : Int32
   checkpoint_hits : Int32
   full_replays : Int32
+}
+
+///|
+priv enum CacheStepKind {
+  NoCache
+  HitFrontier
+  HitCheckpoint
+  RanFullReplay
 }
 
 ///|
@@ -393,18 +425,49 @@ priv struct AccelCache[W] {
 }
 
 ///|
+/// Read-only metadata snapshot describing the immutable rule configuration of a session.
+#derive(Eq, Debug)
+pub(all) struct RulesMeta {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  max_date : CalendarDate
+  max_jumps : Int32?
+  policy : EnginePolicy
+}
+
+///|
+/// Immutable sorted index of static scheduled events bound at session start or load.
+priv struct StaticEventIndex[E] {
+  entries : Array[ScheduledEvent[E]]
+  entry_minutes : Array[Int64]
+  id_set : Map[String, Bool]
+}
+
+///|
 /// Generic deterministic timeline causality engine.
-pub struct TimelineEngine[W, A, E, M, O] {
+/// Declared as an abstract struct (`struct TimelineEngine`) so all internal state fields
+/// are completely private at compile time; inspect state via `clock_status()`, `rules_meta()`,
+/// `world_snapshot()`, `memories_snapshot()`, `recent_actions()`, `actions_since()`, `view()`,
+/// `last_step_report()`, `static_event_count()`, and `acceleration_stats()`.
+struct TimelineEngine[W, A, E, M, O] {
   rules : StoryRules[W, A, E, M, O]
+  static_index : StaticEventIndex[E]
+  clone_action : ((A) -> A)?
+  clone_event : ((E) -> E)?
+  clone_memory : ((M) -> M)?
+  max_events_per_minute : Int32?
   mut current_time : GameTime
   mut carry_seconds : Int32
   mut world : W
+  mut world_watermark_min : Int64
+  mut world_trusted_for_frontier : Bool
   mut next_seq : Int32
   mut active_actions : Array[ActionRecord[A]]
   mut fired_event_ids : Array[String]
   memories : Array[M]
   mut jumps_used : Int32
   mut last_report : StepReport[A, M]?
-  priv mut history_epoch : Int32
-  priv mut accel : AccelCache[W]?
+  mut history_epoch : Int32
+  mut accel : AccelCache[W]?
 }

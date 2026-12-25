@@ -2,6 +2,50 @@
 package "linbei566/timeline_engine/web_bridge"
 
 // Values
+pub fn sb_accel_stats() -> String
+
+pub fn sb_actions_since(Int32, Int32) -> String
+
+pub fn sb_add_seconds(Int32) -> String
+
+pub fn sb_advance_minutes(Int32) -> String
+
+pub fn sb_clock_status() -> String
+
+pub fn sb_export_save() -> String
+
+pub fn sb_forward(String, String) -> String
+
+pub fn sb_import_save(String) -> String
+
+pub fn sb_inspect_capsule(String) -> String
+
+pub fn sb_jump_date(String) -> String
+
+pub fn sb_make_bet() -> String
+
+pub fn sb_poke(String) -> String
+
+pub fn sb_read_memo() -> String
+
+pub fn sb_reset(Int32) -> String
+
+pub fn sb_seal_capsule() -> String
+
+pub fn sb_set_acceleration(Bool) -> String
+
+pub fn sb_sleep_days(Int32) -> String
+
+pub fn sb_sleep_minutes(Int32) -> String
+
+pub fn sb_talk(String, String) -> String
+
+pub fn sb_use_memory(String, String) -> String
+
+pub fn sb_view() -> String
+
+pub fn sb_write_capsule(String, String) -> String
+
 pub fn smoke_jump_date(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> String
 
 pub fn tc_accel_stats() -> String

@@ -9,6 +9,8 @@ import {
 // Values
 pub fn clone_greenhouse_world(GreenhouseWorld) -> GreenhouseWorld
 
+pub fn greenhouse_static_events() -> Array[@timeline_engine.ScheduledEvent[GreenhouseEvent]]
+
 pub fn greenhouse_story_rules() -> @timeline_engine.StoryRules[GreenhouseWorld, GreenhouseAction, GreenhouseEvent, GreenhouseMemory, GreenhouseObservation]
 
 pub fn start_greenhouse_session() -> @timeline_engine.TimelineEngine[GreenhouseWorld, GreenhouseAction, GreenhouseEvent, GreenhouseMemory, GreenhouseObservation]

@@ -50,6 +50,32 @@ fn clone_ledger(src : Array[String]) -> Array[String] {
 }
 
 ///|
+/// Build the immutable static event schedule for the Shop Ledger scenario using
+/// `v0.3.0`'s `generate_recurring_events` helper plus fixed rent due dates.
+pub fn shop_static_events() -> Array[@engine.ScheduledEvent[ShopEvent]] {
+  let events = @engine.generate_recurring_events({
+    rule_id: "sales_daily",
+    pattern: Daily,
+    start_date: @engine.CalendarDate::new(2026, 6, 1).unwrap(),
+    end_date: @engine.CalendarDate::new(2026, 6, 10).unwrap(),
+    hour: 18,
+    minute: 0,
+    payload: fn(_) { DailySales(8) },
+  }).unwrap()
+  events.push({
+    id: "rent_day_05",
+    at: @engine.GameTime::new(2026, 6, 5, 20, 0).unwrap(),
+    payload: RentDue(250),
+  })
+  events.push({
+    id: "rent_day_10",
+    at: @engine.GameTime::new(2026, 6, 10, 20, 0).unwrap(),
+    payload: RentDue(350),
+  })
+  events
+}
+
+///|
 pub fn shop_story_rules() -> @engine.StoryRules[
   ShopWorld,
   ShopAction,
@@ -69,29 +95,7 @@ pub fn shop_story_rules() -> @engine.StoryRules[
     initial_world: fn() {
       { cash: 200L, stock: 10, unit_price: 15, bankrupt: false, ledger: [], }
     },
-    scheduled_events: fn(_w) {
-      let events : Array[@engine.ScheduledEvent[ShopEvent]] = []
-      for d = 1; d <= 10; d = d + 1 {
-        let day_t = @engine.GameTime::new(2026, 6, d, 18, 0).unwrap()
-        let id_prefix = if d < 10 { "0" + d.to_string() } else { d.to_string() }
-        events.push({
-          id: "sales_day_" + id_prefix,
-          at: day_t,
-          payload: DailySales(8),
-        })
-      }
-      events.push({
-        id: "rent_day_05",
-        at: @engine.GameTime::new(2026, 6, 5, 20, 0).unwrap(),
-        payload: RentDue(250),
-      })
-      events.push({
-        id: "rent_day_10",
-        at: @engine.GameTime::new(2026, 6, 10, 20, 0).unwrap(),
-        payload: RentDue(350),
-      })
-      events
-    },
+    scheduled_events: fn(_w) { [] },
     apply_event: fn(w, ev) {
       let ledger = clone_ledger(w.ledger)
       match ev.payload {
@@ -249,7 +253,10 @@ pub fn start_shop_session() -> @engine.TimelineEngine[
   ShopMemory,
   ShopObservation,
 ] {
-  let eng = @engine.TimelineEngine::start(shop_story_rules())
+  let eng = @engine.TimelineEngine::start(
+    shop_story_rules(),
+    static_events=shop_static_events(),
+  )
   eng.enable_acceleration(
     @engine.AccelerationOptions::new(
       clone_shop_world,

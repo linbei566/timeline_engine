@@ -21,7 +21,7 @@
 
 ### 2.1 泛型规则契约 `StoryRules[W, A, E, M, O]`
 
-根包由 [calendar.mbt](../calendar.mbt) 与 5 个职责清晰的核心模块（[types.mbt](../types.mbt)、[replay.mbt](../replay.mbt)、[acceleration.mbt](../acceleration.mbt)、[engine.mbt](../engine.mbt)、[save_load.mbt](../save_load.mbt)）组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
+根包由 [calendar.mbt](../calendar.mbt) 与 7 个职责清晰的核心模块（[types.mbt](../types.mbt)、[static_events.mbt](../static_events.mbt)、[recurrence.mbt](../recurrence.mbt)、[replay.mbt](../replay.mbt)、[acceleration.mbt](../acceleration.mbt)、[engine.mbt](../engine.mbt)、[save_load.mbt](../save_load.mbt)）组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
 
 - `W`（World）：当前时间线世界状态（可由 `origin` 起点 + 有效行动列表完全确定性重建）
 - `A`（Action）：玩家行动载荷（作为不可变值冻结进 `ActionRecord[A]`）
@@ -38,9 +38,10 @@ flowchart LR
   end
 
   subgraph Rules["Pluggable StoryRules[W, A, E, M, O]"]
-    S1["examples/time_capsule<br/>时间穿越叙事 + JSON 存档"]
-    S2["examples/greenhouse<br/>跨日生活模拟"]
-    S3["examples/shop_ledger<br/>经营现金流复盘"]
+    S1["examples/class_sandbox<br/>2012 班级高自由度微沙盒"]
+    S2["examples/time_capsule<br/>时间穿越叙事 + JSON 存档"]
+    S3["examples/greenhouse<br/>跨日生活模拟"]
+    S4["examples/shop_ledger<br/>经营现金流复盘"]
   end
 
   subgraph Hosts["Multi-Target Hosts"]
@@ -51,8 +52,10 @@ flowchart LR
   Core --> S1
   Core --> S2
   Core --> S3
-  S1 --> CLI
+  Core --> S4
+  S2 --> CLI
   S1 --> Bridge
+  S2 --> Bridge
 ```
 
 **复用证明**：在提交 [`02dd97b`](https://github.com/linbei566/timeline_engine/commit/02dd97b) 接入温室浇水与小卖部账本两个全新领域时，核心源码 `engine.mbt` / `calendar.mbt` **零行修改**。
@@ -73,7 +76,7 @@ flowchart LR
 
 - 采用 Howard Hinnant 公历与 epoch days 双向 O(1) 换算算法，跳 14 年与跳 1 天算力完全等价（实测 **365 万次/秒**，`0.27 µs/op`），绝不逐分钟空跑循环。
 - 严格校检公历闰年（2000/2024 闰年合法，2100/2026 非闰年 `02-29` 拒绝）及 `0001-01-01 .. 9999-12-31` 全范围。
-- 针对 MoonBit 公开 struct 字段可被绕过构造函数直接字面量构造（如 `{ year: 2020, month: 2, day: 30 }`）的问题，引擎入口与 `try_*` 方法一律调用 `is_valid()` 复核，并将旧未校验算术标记 `#deprecated` 引导统一迁移到 `try_add_days` / `try_add_minutes` / `try_with_date` / `try_from_epoch_*`。
+- 针对旧版公开 `pub(all)` struct 字段可被绕过构造函数直接字面量构造（如 `{ year: 2020, month: 2, day: 30 }`）的问题，`v0.3.0` 将 `CalendarDate` 与 `GameTime` 升级为 MoonBit 只读 `pub struct`（允许外部直接读字段与模式匹配，但在编译期禁止外部手写非法字面量与修改），补齐 `GameTime::try_add_days` 与 O(1) `CalendarDate::weekday()` / `GameTime::weekday()`，并彻底移除 6 个旧未校验方法；包内入口与读档仍保留 `is_valid()` 纵深防御（见 `calendar_wbtest.mbt`）。
 - 亚分钟时间推进采用 `Int64` 累计 `carry_seconds` 并统一进位，彻底避免大秒数输入触发 `Int32` 回绕误报 `NegativeDuration`。
 
 ### 3.2 单调事件水位与 `after_minute_events` 派生不变量（`engine.mbt`）
@@ -133,6 +136,19 @@ sequenceDiagram
 - **双层淘汰 + 可选内存预算**：支持 `max_checkpoints` 近密远疏自动抽稀，以及可选 `estimate_world_size` + `memory_budget` 按估算体积淘汰。
 - **方向 E 轻量只读 API**：新增 O(1) `clock_status()`、`world_snapshot()`、`recent_actions(limit)`，以及带 `history_epoch` 修订号的 `actions_since(known_epoch, after_seq)`（回溯失效时自动返回 `FullResync` 避免前端残留过期历史）。
 
+### 3.7 封装收紧、静态事件索引二路归并、周期辅助与 E2 免重复重放（v0.3.0）
+
+针对高事件密度长篇游戏（数千固定日程叠加可取消动态事件）以及外部直接读写引擎内部字段绕过隔离的隐患，`v0.3.0` 落地四项架构升级并坚守 `SaveData format_version = 2` 不变：
+
+- **编译期封装收紧（方向 A）**：`TimelineEngine` 转为完全不透明类型（外部零可见字段，彻底封堵绕过 `view()` 篡改内部容器的后门），补充只读 `memories_snapshot()`、`rules_meta()`、`static_event_count()`；`CalendarDate` / `GameTime` 转为只读 `pub struct`，移除 6 个旧未校验方法。
+- **静态事件索引与三条因果铁律（方向 B，`static_events.mbt` + `replay.mbt`）**：
+  - `start` / `try_start` / `load` 接收可选 `static_events` 参数，初始化时严格校验（拒绝非法时间、`at <= origin`、`at.date() > max_date` 及内部重复 ID），深拷贝脱离调用方数组并按 `(epoch_min, id)` 一次排序构建不可变 `StaticEventIndex[E]`（建表 `O(E log E)`，窗口定位 `O(log E + K)`）。
+  - **铁律一（禁止分批预排）**：每执行完一条事件后立即重新调用 `rules.scheduled_events(world)` 并与静态索引当前最早未触发项按 `(epoch_min, id)` 二路归并，确保同分钟静态事件可以取消或催生动态事件。（注：同分钟平局比较 `a.id < b.id` 沿用 MoonBit 标准 `String::compare` 短字典序 shortlex——先比长度再比 UTF-16 码元，静态表排序与动态挑选 100% 一致并与 `v0.2.2` 行为完全兼容；若需纯字母序，建议同组事件使用定长前缀 ID。）
+  - **铁律二（禁止静动态 ID 碰撞）**：`start` / `try_start` 初始化、`act()` 提交前以及事件窗口推进的任意时刻，只要动态源出现与静态索引同名 ID 即立即返回 `Err(EventIdConflict(_))` 并原子回滚，确保加速前沿与未加速重放 100% 等价且绝不泄漏未克隆私有引用。
+  - **铁律三（游标不入档 & 空操作 ≠ 取消）**：静态索引游标仅作内存临时加速，绝不写入 `SaveData`；可被玩家阻止的事件继续由动态源驱动，被取消后绝不在 `fired_event_ids` 留幽灵记录。
+- **独立纯周期生成模块（方向 C，`recurrence.mbt`）**：提供 `Daily`（复用 `EveryNDays(1)`）、相位锚定的 `EveryNDays(n)`、`Weekly(days)` 及无漂移 `Monthly(day, Skip | ClampToMonthEnd)`（1 月 31 日跨 2 月后 3 月精准回归 31 日），内置显式 `max_events` 预算上限防爆（超限报 `RecurrenceBudgetExceeded`，绝不静默截断）。
+- **借封装收紧消除读档重复重放（方向 E2）**：`load()` 严格校验重放后的 `self.world` 由引擎独占且状态可信，`enable_acceleration()` 直接深拷贝接管该世界建立活前沿，彻底省去第二趟从 `origin` 开始的全量重放。
+
 ---
 
 ## 4. 明确的设计边界与演进路线（不夸大承诺）
@@ -140,7 +156,7 @@ sequenceDiagram
 | 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
 |---|---|---|
 | **存档安全边界** | 纯客户端存档校验承诺**结构、策略与因果自洽**（杜绝损坏、非法时间、越权策略与不可达状态），不承诺无服务端密钥场景下的防本地修改器作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
-| **泛型载荷与深拷贝契约** | 引擎跨 API 边界克隆顶层数组/报告容器；泛型 `A`（Action）与 `M`（Memory）约定为不可变值类型；启用加速时调用方必须确保 `clone_world_deep` 为真深拷贝；`scheduled_events` / `observe_world` / `can_arrive` / `collect_live_memories` 必须对 `W` 只读且事件 `id` 唯一 | 若未来引入可变载荷可追加 `Clone` trait 约束 |
-| **长历史重放复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（仅取决于 `O(|W|)` 深拷贝，10,000 步核心推进 `6.80 ms` / **177.7×**，独立复测达 **271×–273×**，`world_snapshot` 提速 **2,708×**）；未启用时保留纯全量重放兜底。首次 `load()` 仍需一次完整校验重放（`SaveData` 不存缓存快照） | 业务层如遇超长聊天记录可配合分块/持久化数组降低 `|W|` 拷贝成本 |
-| **事件调度表达力** | 支持静态与动态状态驱动的 `scheduled_events(world)`；`time_capsule` 的 `death_at` 明确约定为穿越到达边界 | v0.3 可增补显式静态事件源索引、内置 `RecurringRule` 周期事件生成器与核心级 Timeline Diff 辅助器 |
+| **泛型载荷与深拷贝契约** | `TimelineEngine` 内部全封闭；跨 API 边界克隆顶层数组/报告容器；默认约定 `A`/`E`/`M` 为不可变值类型，含可变容器时通过可选 `clone_action`/`clone_event`/`clone_memory` 实现全边界深隔离；只读回调（`prepare_action`/`scheduled_events`/`collect_live_memories`/`observe_world`/`can_arrive`/`estimate_world_size`）不得原地篡改 `W`（启用加速时前 5 类非高频只读回调额外传入 `clone_world_deep` 隔离副本） | 未来若语言层出现通用深拷 trait 可进一步简化接入 |
+| **长历史与高事件密度复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（10,000 步 `7.78 ms` / **222.4×**，`world_snapshot` **4,803×**）；固定日程接入 `static_events` 后调度从 `O(E²)` 降至 `O(log E + K)`（`E=5,000` 全扫 `1,544.90 ms` → **`1.98 ms` / 780.5×**）；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `|W|` 深拷贝成本 |
+| **事件调度表达力与终止性** | 固定/周期日程走 `generate_recurring_events` + `static_events`，可取消/世界依赖事件走 `scheduled_events(world)`，二路归并逐事件重算并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | v0.4 视真实游戏需求演进通用 JSON 编解码工具、窗口感知惰性周期事件源与可选 TimelineDiff |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |

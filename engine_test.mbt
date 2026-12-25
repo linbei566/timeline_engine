@@ -425,13 +425,12 @@ test "load rejects mismatched max_jumps quota and mismatched policy" {
 }
 
 ///|
-test "review: public date API rejects Feb 30" {
+test "review: public date API rejects Feb 30 via jump_to_ymd and CalendarDate::new" {
   let t = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
   let max = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
   let e = @timeline_engine.TimelineEngine::start(make_toy_rules(t, max, []))
-  assert_true(
-    e.jump_to_date({ year: 2020, month: 2, day: 30, }) is Err(InvalidDate(_)),
-  )
+  assert_true(@timeline_engine.CalendarDate::new(2020, 2, 30) is None)
+  assert_true(e.jump_to_ymd(2020, 2, 30) is Err(InvalidDate(_)))
 }
 
 ///|
@@ -479,7 +478,14 @@ test "audit: next_seq max Int32 guard prevents overflow and poisoned save" {
   let rules = make_toy_rules(origin, max, [])
   let eng = @timeline_engine.TimelineEngine::start(rules)
   assert_true(eng.act(DoWork("a", 0)) is Ok(_))
-  let maxed = { ..eng.save(), next_seq: 2147483647, }
+  // With jumps_used=0, forging next_seq=Int32::MAX is unreachable and rejected at load()
+  let forged_zero = { ..eng.save(), next_seq: 2147483647, }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(rules, forged_zero)
+    is Err(CorruptedSave(_)),
+  )
+  // With jumps_used>=1, a sequence gap up to Int32::MAX is reachable; act() must still refuse overflow
+  let maxed = { ..eng.save(), jumps_used: 1, next_seq: 2147483647, }
   let loaded = @timeline_engine.TimelineEngine::load(rules, maxed).unwrap()
   assert_true(loaded.act(DoWork("b", 0)) is Err(ActionRejected(_)))
   // Save remains reloadable and clean
@@ -536,9 +542,7 @@ test "audit: rejected prepare_action cannot mutate live engine world" {
 }
 
 ///|
-test "audit: checked calendar arithmetic guards invalid structs and extreme epoch boundaries" {
-  let bad_d : @timeline_engine.CalendarDate = { year: 2020, month: 2, day: 30, }
-  assert_true(bad_d.try_add_days(1) is None)
+test "audit: checked calendar arithmetic guards extreme epoch boundaries and try_add_days" {
   assert_true(
     @timeline_engine.CalendarDate::try_from_epoch_days(9223372036854775807L)
     is None,
@@ -547,12 +551,15 @@ test "audit: checked calendar arithmetic guards invalid structs and extreme epoc
     @timeline_engine.GameTime::try_from_epoch_minutes(9223372036854775807L)
     is None,
   )
-  let g0 = @timeline_engine.GameTime::new(2020, 1, 1, 10, 0).unwrap()
-  assert_true(g0.try_with_date(bad_d) is None)
   let min_t = @timeline_engine.GameTime::new(1, 1, 1, 0, 0).unwrap()
   assert_true(min_t.try_add_minutes(-1L) is None)
+  assert_true(min_t.try_add_days(-1) is None)
   let max_t = @timeline_engine.GameTime::new(9999, 12, 31, 23, 59).unwrap()
   assert_true(max_t.try_add_minutes(1L) is None)
+  assert_true(max_t.try_add_days(1) is None)
+  let leap_before = @timeline_engine.GameTime::new(2024, 2, 28, 14, 35).unwrap()
+  assert_eq(leap_before.try_add_days(1).unwrap().format(), "2024-02-29 14:35")
+  assert_eq(leap_before.try_add_days(2).unwrap().format(), "2024-03-01 14:35")
 }
 
 ///|
@@ -715,20 +722,7 @@ test "fuzz: all 16 EnginePolicy combinations maintain exact live vs save/load re
 test "final_audit: try_start rejects invalid StoryRules, load rejects uncanonical committed_payload, and O(1) counts match" {
   let valid_origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
   let valid_max = @timeline_engine.CalendarDate::new(2025, 12, 31).unwrap()
-  let bad_origin : @timeline_engine.GameTime = {
-    year: 2020,
-    month: 2,
-    day: 30,
-    hour: 10,
-    minute: 0,
-  }
-  // 1. try_start rejects invalid origin, origin > max_date, and negative max_jumps
-  assert_true(
-    @timeline_engine.TimelineEngine::try_start(
-      make_toy_rules(bad_origin, valid_max, []),
-    )
-    is Err(CorruptedSave(_)),
-  )
+  // 1. try_start rejects origin > max_date and negative max_jumps (invalid CalendarDate/GameTime is now impossible externally!)
   assert_true(
     @timeline_engine.TimelineEngine::try_start(
       make_toy_rules(
@@ -787,12 +781,10 @@ test "final_audit: try_start rejects invalid StoryRules, load rejects uncanonica
   // Valid canonical save reloads cleanly
   assert_true(@timeline_engine.TimelineEngine::load(norm_rules, saved) is Ok(_))
 
-  // 3. EngineError::to_message and calendar negative pad2 sanity
+  // 3. EngineError::to_message sanity (negative raw CalendarDate moved to calendar_wbtest.mbt)
   assert_true(
     @timeline_engine.EngineError::AfterMaxDate.to_message().length() > 0,
   )
-  let neg_d : @timeline_engine.CalendarDate = { year: -5, month: -1, day: -2, }
-  assert_eq(neg_d.format(), "-5--1--2")
 }
 
 ///|
