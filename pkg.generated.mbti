@@ -312,7 +312,7 @@ pub(all) struct StoryRules[W, A, E, M, O] {
 
 type TimelineEngine[W, A, E, M, O]
 pub fn[W, A, E, M, O] TimelineEngine::acceleration_stats(Self[W, A, E, M, O]) -> AccelerationStats
-pub fn[W, A, E, M : Eq, O] TimelineEngine::act(Self[W, A, E, M, O], A) -> Result[StepReport[A, M], EngineError]
+pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(Self[W, A, E, M, O], A) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::actions_since(Self[W, A, E, M, O], Int32, Int32) -> ActionDelta[A]
 pub fn[W, A, E, M, O] TimelineEngine::active_action_count(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(Self[W, A, E, M, O], Int32) -> Result[StepReport[A, M], EngineError]
@@ -325,16 +325,16 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(Self[W, A, E, M, O], A
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(Self[W, A, E, M, O], CalendarDate) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_ymd(Self[W, A, E, M, O], Int32, Int32, Int32) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::last_step_report(Self[W, A, E, M, O]) -> StepReport[A, M]?
-pub fn[W, A : Eq, E, M, O] TimelineEngine::load(StoryRules[W, A, E, M, O], SaveData[A, M], static_events? : Array[ScheduledEvent[E]]) -> Result[Self[W, A, E, M, O], EngineError]
+pub fn[W, A : Eq, E, M, O] TimelineEngine::load(StoryRules[W, A, E, M, O], SaveData[A, M], static_events? : Array[ScheduledEvent[E]], clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::memories_snapshot(Self[W, A, E, M, O]) -> Array[M]
 pub fn[W, A, E, M, O] TimelineEngine::memory_count(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(Self[W, A, E, M, O], O) -> Result[ObservationReport[M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::recent_actions(Self[W, A, E, M, O], Int32) -> Array[ActionRecord[A]]
 pub fn[W, A, E, M, O] TimelineEngine::rules_meta(Self[W, A, E, M, O]) -> RulesMeta
 pub fn[W, A, E, M, O] TimelineEngine::save(Self[W, A, E, M, O]) -> SaveData[A, M]
-pub fn[W, A, E, M, O] TimelineEngine::start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]]) -> Self[W, A, E, M, O]
+pub fn[W, A, E, M, O] TimelineEngine::start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]], clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?) -> Self[W, A, E, M, O]
 pub fn[W, A, E, M, O] TimelineEngine::static_event_count(Self[W, A, E, M, O]) -> Int32
-pub fn[W, A, E, M, O] TimelineEngine::try_start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]]) -> Result[Self[W, A, E, M, O], EngineError]
+pub fn[W, A, E, M, O] TimelineEngine::try_start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]], clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::view(Self[W, A, E, M, O]) -> EngineView[W, A, M]
 pub fn[W, A, E, M, O] TimelineEngine::world_snapshot(Self[W, A, E, M, O]) -> W
 

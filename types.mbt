@@ -198,6 +198,10 @@ pub(all) struct ObservationReport[M] {
 /// - `prepare_action`: must be deterministic; `committed_payload` must be canonical
 ///   and idempotent (re-preparing `committed_payload` must return an equal payload).
 /// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W`.
+/// - By default, action (`A`), event (`E`), and memory (`M`) payloads should be immutable value types.
+///   If your domain embeds mutable containers (`Array`, `Map`, `Ref`) inside `A`, `E`, or `M`, supply
+///   `clone_action=Some(...)`, `clone_event=Some(...)`, and/or `clone_memory=Some(...)` to
+///   `start` / `try_start` / `load` for complete deep-clone isolation across all engine boundaries.
 pub(all) struct StoryRules[W, A, E, M, O] {
   story_id : String
   rules_version : String
@@ -290,6 +294,8 @@ let max_i32 : Int32 = 2147483647
 /// Runtime-only acceleration options enabling Incremental Frontier + Bounded Checkpoints.
 /// Purely an execution-speed optimization: never serialized into `SaveData` and guaranteed
 /// to match uncached full replay provided `clone_world_deep` isolates all mutable state in `W`.
+/// `estimate_world_size` should be pure/read-only (the engine also isolates it on a throwaway
+/// deep clone and treats negative return values conservatively as `1L`).
 pub(all) struct AccelerationOptions[W] {
   clone_world_deep : (W) -> W
   checkpoint_interval : Int32
@@ -427,6 +433,9 @@ priv struct StaticEventIndex[E] {
 struct TimelineEngine[W, A, E, M, O] {
   rules : StoryRules[W, A, E, M, O]
   static_index : StaticEventIndex[E]
+  clone_action : ((A) -> A)?
+  clone_event : ((E) -> E)?
+  clone_memory : ((M) -> M)?
   mut current_time : GameTime
   mut carry_seconds : Int32
   mut world : W

@@ -1702,6 +1702,15 @@ pub fn sandbox_story_rules(
 }
 
 ///|
+/// Deep-clone `SandboxAction` so `WriteCapsule`'s `Array[SecretKind]` never aliases across engine boundaries.
+pub fn clone_sandbox_action(a : SandboxAction) -> SandboxAction {
+  match a {
+    WriteCapsule(text, secrets) => WriteCapsule(text, clone_secrets(secrets))
+    other => other
+  }
+}
+
+///|
 /// Deep-clone `SandboxWorld` with complete isolation of nested arrays for Frontier & Checkpoints.
 pub fn clone_sandbox_world(w : SandboxWorld) -> SandboxWorld {
   {
@@ -1734,6 +1743,7 @@ pub fn start_sandbox_session(
   let eng = @engine.TimelineEngine::start(
     sandbox_story_rules(config~),
     static_events=sandbox_static_events(),
+    clone_action=Some(clone_sandbox_action),
   )
   if enable_accel {
     eng.enable_acceleration(

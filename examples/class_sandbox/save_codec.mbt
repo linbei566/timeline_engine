@@ -718,6 +718,7 @@ pub fn load_sandbox_from_json(
       sandbox_story_rules(config~),
       save,
       static_events=sandbox_static_events(),
+      clone_action=Some(clone_sandbox_action),
     ) {
     Ok(e) => e
     Err(e) => return Err(e)
@@ -801,6 +802,7 @@ pub fn load_sandbox_preserving_save_config(
       sandbox_story_rules(config=cfg),
       tightened,
       static_events=sandbox_static_events(),
+      clone_action=Some(clone_sandbox_action),
     ) {
     Ok(e) => e
     Err(e) => return Err(e)

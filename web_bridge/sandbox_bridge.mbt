@@ -488,6 +488,7 @@ fn sb_rollback_or_err(
       @sb.sandbox_story_rules(config=sb_active_config()),
       backup,
       static_events=@sb.sandbox_static_events(),
+      clone_action=Some(@sb.clone_sandbox_action),
     ) {
     Ok(restored) => {
       if sb_accel_enabled_ref.val {

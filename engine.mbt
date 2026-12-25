@@ -5,30 +5,39 @@
 pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  clone_action~ : ((A) -> A)? = None,
+  clone_event~ : ((E) -> E)? = None,
+  clone_memory~ : ((M) -> M)? = None,
 ) -> TimelineEngine[W, A, E, M, O] {
   match validate_story_rules(rules) {
     Ok(_) => ()
     Err(e) => abort(e.to_message())
   }
   let static_index = match
-    build_static_event_index(rules.origin, rules.max_date, static_events) {
+    build_static_event_index(
+      rules.origin,
+      rules.max_date,
+      static_events,
+      clone_event~,
+    ) {
     Ok(idx) => idx
     Err(e) => abort(e.to_message())
   }
   let init_world = (rules.initial_world)()
-  if !static_index.entries.is_empty() {
-    match
-      check_dynamic_static_conflicts(
-        static_index,
-        (rules.scheduled_events)(init_world),
-      ) {
-      Ok(_) => ()
-      Err(e) => abort(e.to_message())
-    }
+  match
+    check_dynamic_event_conflicts(
+      static_index,
+      (rules.scheduled_events)(init_world),
+    ) {
+    Ok(_) => ()
+    Err(e) => abort(e.to_message())
   }
   {
     rules,
     static_index,
+    clone_action,
+    clone_event,
+    clone_memory,
     current_time: rules.origin,
     carry_seconds: 0,
     world: init_world,
@@ -48,33 +57,44 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 ///|
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
 /// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
+/// Pass optional `clone_action` / `clone_event` / `clone_memory` hooks if your domain embeds
+/// mutable containers inside `A`, `E`, or `M`.
 pub fn[W, A, E, M, O] TimelineEngine::try_start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  clone_action~ : ((A) -> A)? = None,
+  clone_event~ : ((E) -> E)? = None,
+  clone_memory~ : ((M) -> M)? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
   let static_index = match
-    build_static_event_index(rules.origin, rules.max_date, static_events) {
+    build_static_event_index(
+      rules.origin,
+      rules.max_date,
+      static_events,
+      clone_event~,
+    ) {
     Err(e) => return Err(e)
     Ok(idx) => idx
   }
   let init_world = (rules.initial_world)()
-  if !static_index.entries.is_empty() {
-    match
-      check_dynamic_static_conflicts(
-        static_index,
-        (rules.scheduled_events)(init_world),
-      ) {
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
+  match
+    check_dynamic_event_conflicts(
+      static_index,
+      (rules.scheduled_events)(init_world),
+    ) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
   }
   Ok({
     rules,
     static_index,
+    clone_action,
+    clone_event,
+    clone_memory,
     current_time: rules.origin,
     carry_seconds: 0,
     world: init_world,
@@ -92,15 +112,19 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
 }
 
 ///|
-fn[A, M] clone_step_report(rep : StepReport[A, M]) -> StepReport[A, M] {
+fn[A, M] clone_step_report_with(
+  rep : StepReport[A, M],
+  clone_action : ((A) -> A)?,
+  clone_memory : ((M) -> M)?,
+) -> StepReport[A, M] {
   {
     direction: rep.direction,
     from_time: rep.from_time,
     to_time: rep.to_time,
     triggered_events: clone_array(rep.triggered_events),
     invalidated_event_ids: clone_strings(rep.invalidated_event_ids),
-    pruned_actions: clone_array(rep.pruned_actions),
-    added_memories: clone_array(rep.added_memories),
+    pruned_actions: clone_action_records(clone_action, rep.pruned_actions),
+    added_memories: clone_memories_with(clone_memory, rep.added_memories),
     action_summary: rep.action_summary,
     jump_consumed: rep.jump_consumed,
   }
@@ -126,7 +150,7 @@ pub fn[W, A, E, M, O] TimelineEngine::rules_meta(
 pub fn[W, A, E, M, O] TimelineEngine::memories_snapshot(
   self : TimelineEngine[W, A, E, M, O],
 ) -> Array[M] {
-  clone_array(self.memories)
+  clone_memories_with(self.clone_memory, self.memories)
 }
 
 ///|
@@ -195,7 +219,7 @@ pub fn[W, A, E, M, O] TimelineEngine::recent_actions(
   let n = self.active_actions.length()
   let start = if n > limit { n - limit } else { 0 }
   for i = start; i < n; i = i + 1 {
-    out.push(self.active_actions[i])
+    out.push(clone_action_record(self.clone_action, self.active_actions[i]))
   }
   out
 }
@@ -211,10 +235,16 @@ pub fn[W, A, E, M, O] TimelineEngine::actions_since(
   after_seq : Int32,
 ) -> ActionDelta[A] {
   if known_epoch != self.history_epoch || after_seq < 0 {
-    return FullResync(self.history_epoch, clone_array(self.active_actions))
+    return FullResync(
+      self.history_epoch,
+      clone_action_records(self.clone_action, self.active_actions),
+    )
   }
   if after_seq == 0 {
-    return Appended(self.history_epoch, clone_array(self.active_actions))
+    return Appended(
+      self.history_epoch,
+      clone_action_records(self.clone_action, self.active_actions),
+    )
   }
   let n = self.active_actions.length()
   let mut found_idx = -1
@@ -229,11 +259,14 @@ pub fn[W, A, E, M, O] TimelineEngine::actions_since(
     }
   }
   if found_idx < 0 {
-    return FullResync(self.history_epoch, clone_array(self.active_actions))
+    return FullResync(
+      self.history_epoch,
+      clone_action_records(self.clone_action, self.active_actions),
+    )
   }
   let delta : Array[ActionRecord[A]] = []
   for i = found_idx + 1; i < n; i = i + 1 {
-    delta.push(self.active_actions[i])
+    delta.push(clone_action_record(self.clone_action, self.active_actions[i]))
   }
   Appended(self.history_epoch, delta)
 }
@@ -253,9 +286,9 @@ pub fn[W, A, E, M, O] TimelineEngine::view(
     current_time: self.current_time,
     carry_seconds: self.carry_seconds,
     world: isolated_world,
-    active_actions: clone_array(self.active_actions),
+    active_actions: clone_action_records(self.clone_action, self.active_actions),
     fired_event_ids: isolated_fired,
-    memories: clone_array(self.memories),
+    memories: clone_memories_with(self.clone_memory, self.memories),
     jumps_used: self.jumps_used,
     max_jumps: self.rules.max_jumps,
   }
@@ -270,17 +303,7 @@ pub fn[W, A, E, M, O] TimelineEngine::last_step_report(
   match self.last_report {
     None => None
     Some(r) =>
-      Some({
-        direction: r.direction,
-        from_time: r.from_time,
-        to_time: r.to_time,
-        triggered_events: clone_array(r.triggered_events),
-        invalidated_event_ids: clone_strings(r.invalidated_event_ids),
-        pruned_actions: clone_array(r.pruned_actions),
-        added_memories: clone_array(r.added_memories),
-        action_summary: r.action_summary,
-        jump_consumed: r.jump_consumed,
-      })
+      Some(clone_step_report_with(r, self.clone_action, self.clone_memory))
   }
 }
 
@@ -296,7 +319,11 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
     (self.rules.observe_world)(isolated_world, self.current_time, observation) {
     Err(reason) => Err(ActionRejected(reason))
     Ok(outcome) => {
-      let added_memories = append_unique(self.memories, outcome.memories)
+      let added_memories = append_unique_with(
+        self.memories,
+        outcome.memories,
+        self.clone_memory,
+      )
       Ok({
         at: self.current_time,
         fact_id: outcome.fact_id,
@@ -328,7 +355,9 @@ fn[W, A, E, M, O] advance_minutes_i64(
       action_summary: None,
       jump_consumed: false,
     }
-    self.last_report = Some(clone_step_report(report))
+    self.last_report = Some(
+      clone_step_report_with(report, self.clone_action, self.clone_memory),
+    )
     return Ok(report)
   }
   let to_time = match from_time.try_add_minutes(minutes) {
@@ -348,6 +377,7 @@ fn[W, A, E, M, O] advance_minutes_i64(
     run_forward_window_in_place(
       self.rules,
       self.static_index,
+      self.clone_event,
       shadow_world,
       shadow_fired,
       shadow_fired_set,
@@ -375,7 +405,9 @@ fn[W, A, E, M, O] advance_minutes_i64(
     action_summary: None,
     jump_consumed: false,
   }
-  self.last_report = Some(clone_step_report(report))
+  self.last_report = Some(
+    clone_step_report_with(report, self.clone_action, self.clone_memory),
+  )
   Ok(report)
 }
 
@@ -425,7 +457,7 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
 /// Execute a player action on the live timeline.
 /// Builds an isolated shadow world BEFORE calling `prepare_action` so rejected actions
 /// can never leak in-place mutations into `self.world`.
-pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
+pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   self : TimelineEngine[W, A, E, M, O],
   action : A,
 ) -> Result[StepReport[A, M], EngineError] {
@@ -439,7 +471,11 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     Ok(res) => res
   }
   let prepared = match
-    (self.rules.prepare_action)(shadow_world, from_time, action) {
+    (self.rules.prepare_action)(
+      shadow_world,
+      from_time,
+      clone_val(self.clone_action, action),
+    ) {
     Err(reason) => return Err(ActionRejected(reason))
     Ok(p) => p
   }
@@ -463,7 +499,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     seq: self.next_seq,
     started_at: from_time,
     completed_at,
-    payload: prepared.committed_payload,
+    payload: clone_val(self.clone_action, prepared.committed_payload),
     after_minute_events,
   }
   let mut w = shadow_world
@@ -475,7 +511,10 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
   let comp_min = completed_at.to_epoch_minutes()
   match self.rules.policy.action_completion {
     ApplyAtStart => {
-      let act_out = (self.rules.apply_action)(w, record)
+      let act_out = (self.rules.apply_action)(
+        w,
+        clone_action_record(self.clone_action, record),
+      )
       w = act_out.world
       action_summary = act_out.summary
       if comp_min > from_min {
@@ -483,6 +522,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
           run_forward_window_in_place(
             self.rules,
             self.static_index,
+            self.clone_event,
             w,
             fired,
             fired_set,
@@ -503,6 +543,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
               run_forward_window_in_place(
                 self.rules,
                 self.static_index,
+                self.clone_event,
                 w,
                 fired,
                 fired_set,
@@ -513,14 +554,29 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
               Err(e) => return Err(e)
               Ok(nw) => nw
             }
-            // Re-validate preconditions on the candidate world at completion time
-            // so actions overlapping a cutoff event (e.g. deadline/publication) cannot corrupt settled state.
-            match (self.rules.prepare_action)(w, completed_at, record.payload) {
+            // Re-validate preconditions and canonical payload idempotency at completion time
+            // so live `act()` and `load()` enforce identical rules.
+            match
+              (self.rules.prepare_action)(
+                w,
+                completed_at,
+                clone_val(self.clone_action, record.payload),
+              ) {
               Err(reason) => return Err(ActionRejected(reason))
-              Ok(_) => ()
+              Ok(p_end) =>
+                if p_end.committed_payload != record.payload {
+                  return Err(
+                    ActionRejected(
+                      "completion-time prepare_action returned non-canonical committed_payload",
+                    ),
+                  )
+                }
             }
           }
-          let act_out = (self.rules.apply_action)(w, record)
+          let act_out = (self.rules.apply_action)(
+            w,
+            clone_action_record(self.clone_action, record),
+          )
           w = act_out.world
           action_summary = act_out.summary
         }
@@ -532,6 +588,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
                 run_forward_window_in_place(
                   self.rules,
                   self.static_index,
+                  self.clone_event,
                   w,
                   fired,
                   fired_set,
@@ -543,12 +600,27 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
                 Ok(nw) => nw
               }
             }
-            match (self.rules.prepare_action)(w, completed_at, record.payload) {
+            match
+              (self.rules.prepare_action)(
+                w,
+                completed_at,
+                clone_val(self.clone_action, record.payload),
+              ) {
               Err(reason) => return Err(ActionRejected(reason))
-              Ok(_) => ()
+              Ok(p_end) =>
+                if p_end.committed_payload != record.payload {
+                  return Err(
+                    ActionRejected(
+                      "completion-time prepare_action returned non-canonical committed_payload",
+                    ),
+                  )
+                }
             }
           }
-          let act_out = (self.rules.apply_action)(w, record)
+          let act_out = (self.rules.apply_action)(
+            w,
+            clone_action_record(self.clone_action, record),
+          )
           w = act_out.world
           action_summary = act_out.summary
           if comp_min > from_min {
@@ -556,6 +628,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
               run_forward_window_in_place(
                 self.rules,
                 self.static_index,
+                self.clone_event,
                 w,
                 fired,
                 fired_set,
@@ -570,21 +643,26 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
         }
       }
   }
-  // Verify the final candidate world introduces no static/dynamic event ID collision
-  // BEFORE committing (guarantees 100% parity between accelerated Frontier and uncached replay).
-  if !self.static_index.entries.is_empty() {
-    match
-      check_dynamic_static_conflicts(
-        self.static_index,
-        (self.rules.scheduled_events)(w),
-      ) {
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
+  // Verify the final candidate world introduces no duplicate dynamic IDs or static/dynamic
+  // collisions BEFORE committing (guarantees 100% parity between Frontier and replay).
+  match
+    check_dynamic_event_conflicts(
+      self.static_index,
+      (self.rules.scheduled_events)(w),
+    ) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
   }
   // Collect new persistent memories ONLY during live execution (never during replay).
-  let candidate_memories = (self.rules.collect_live_memories)(w, record)
-  let added_memories = append_unique(self.memories, candidate_memories)
+  let candidate_memories = (self.rules.collect_live_memories)(
+    w,
+    clone_action_record(self.clone_action, record),
+  )
+  let added_memories = append_unique_with(
+    self.memories,
+    candidate_memories,
+    self.clone_memory,
+  )
   // Commit atomically.
   self.world = w
   self.fired_event_ids = fired
@@ -606,7 +684,9 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     action_summary: Some(action_summary),
     jump_consumed: false,
   }
-  self.last_report = Some(clone_step_report(report))
+  self.last_report = Some(
+    clone_step_report_with(report, self.clone_action, self.clone_memory),
+  )
   Ok(report)
 }
 
@@ -636,7 +716,9 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
           action_summary: None,
           jump_consumed: false,
         }
-        self.last_report = Some(clone_step_report(report))
+        self.last_report = Some(
+          clone_step_report_with(report, self.clone_action, self.clone_memory),
+        )
         return Ok(report)
       }
       Reject => return Err(SameDayRejected)
@@ -667,7 +749,9 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       action_summary: None,
       jump_consumed: false,
     }
-    self.last_report = Some(clone_step_report(report))
+    self.last_report = Some(
+      clone_step_report_with(report, self.clone_action, self.clone_memory),
+    )
     return Ok(report)
   }
   if self.jumps_used >= max_i32 {
@@ -694,6 +778,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             run_forward_window_in_place(
               self.rules,
               self.static_index,
+              self.clone_event,
               start_w,
               start_fired,
               start_fired_set,
@@ -711,6 +796,8 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             replay_world_to_internal(
               self.rules,
               self.static_index,
+              self.clone_action,
+              self.clone_event,
               self.active_actions,
               target_time,
             ) {
@@ -732,6 +819,8 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
           replay_world_to_internal(
             self.rules,
             self.static_index,
+            self.clone_action,
+            self.clone_event,
             self.active_actions,
             target_time,
           ) {
@@ -773,7 +862,9 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       action_summary: None,
       jump_consumed: true,
     }
-    self.last_report = Some(clone_step_report(report))
+    self.last_report = Some(
+      clone_step_report_with(report, self.clone_action, self.clone_memory),
+    )
     Ok(report)
   } else {
     // Backward jump: partition active_actions into retained vs pruned.
@@ -798,6 +889,8 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
               replay_world_from_state(
                 self.rules,
                 self.static_index,
+                self.clone_action,
+                self.clone_event,
                 start_w,
                 cp.fired_event_ids,
                 cp.watermark_min,
@@ -815,6 +908,8 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
               replay_world_to_internal(
                 self.rules,
                 self.static_index,
+                self.clone_action,
+                self.clone_event,
                 kept,
                 target_time,
               ) {
@@ -828,6 +923,8 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
           replay_world_to_internal(
             self.rules,
             self.static_index,
+            self.clone_action,
+            self.clone_event,
             kept,
             target_time,
           ) {
@@ -885,7 +982,9 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       action_summary: None,
       jump_consumed: true,
     }
-    self.last_report = Some(clone_step_report(report))
+    self.last_report = Some(
+      clone_step_report_with(report, self.clone_action, self.clone_memory),
+    )
     Ok(report)
   }
 }

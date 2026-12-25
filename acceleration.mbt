@@ -31,9 +31,14 @@ fn[W] estimate_units_for(options : AccelerationOptions[W], world : W) -> Int64 {
         None => 0L
       }
     Some(f) => {
-      let u = f(world)
+      // Run estimator on a throwaway deep clone so even a stateful/mutating callback
+      // can NEVER corrupt the frozen Checkpoint world stored in cache.
+      let probe_world = (options.clone_world_deep)(world)
+      let u = f(probe_world)
+      // Fail-closed: treat invalid negative estimates conservatively as 1 unit
+      // so `memory_budget=Some(0L)` never fails open.
       if u < 0L {
-        0L
+        1L
       } else {
         u
       }
@@ -160,6 +165,8 @@ fn[W, A, E, M, O] snapshot_current_world(
           replay_world_to_internal(
             self.rules,
             self.static_index,
+            self.clone_action,
+            self.clone_event,
             self.active_actions,
             self.current_time,
           ) {
@@ -176,6 +183,8 @@ fn[W, A, E, M, O] snapshot_current_world(
         replay_world_to_internal(
           self.rules,
           self.static_index,
+          self.clone_action,
+          self.clone_event,
           self.active_actions,
           self.current_time,
         ) {
@@ -212,6 +221,8 @@ fn[W, A, E, M, O] scratch_current_for_mutation(
           replay_world_to_internal(
             self.rules,
             self.static_index,
+            self.clone_action,
+            self.clone_event,
             self.active_actions,
             self.current_time,
           ) {
@@ -225,6 +236,8 @@ fn[W, A, E, M, O] scratch_current_for_mutation(
         replay_world_to_internal(
           self.rules,
           self.static_index,
+          self.clone_action,
+          self.clone_event,
           self.active_actions,
           self.current_time,
         ) {
@@ -348,6 +361,8 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
       replay_world_to_internal(
         self.rules,
         self.static_index,
+        self.clone_action,
+        self.clone_event,
         self.active_actions,
         self.current_time,
       ) {

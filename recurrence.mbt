@@ -84,7 +84,12 @@ fn[E] validate_recurring_rule(
       } else {
         Ok(())
       }
-    Weekly(_) => Ok(())
+    Weekly(days) =>
+      if days.is_empty() {
+        Err(InvalidStaticEvent("Weekly weekday set must not be empty"))
+      } else {
+        Ok(())
+      }
     Monthly(dom, _) =>
       if dom < 1 || dom > 31 {
         Err(InvalidStaticEvent("Monthly day_of_month must be in 1..31"))
@@ -293,7 +298,7 @@ pub fn[E] generate_recurring_events_in_window(
     )
   }
   if window_start > window_end {
-    return Ok([])
+    return Err(InvalidStaticEvent("recurrence window_start exceeds window_end"))
   }
   let eff_start = if window_start > rule.start_date {
     window_start

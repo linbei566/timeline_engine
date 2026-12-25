@@ -13,15 +13,16 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
     current_time: self.current_time,
     carry_seconds: self.carry_seconds,
     next_seq: self.next_seq,
-    active_actions: clone_array(self.active_actions),
-    memories: clone_array(self.memories),
+    active_actions: clone_action_records(self.clone_action, self.active_actions),
+    memories: clone_memories_with(self.clone_memory, self.memories),
     jumps_used: self.jumps_used,
   }
 }
 
 ///|
 /// Restore a session cleanly from a SaveData envelope, optionally binding an immutable
-/// `static_events` table (must match the static events used by the story).
+/// `static_events` table (must match the static events used by the story) and optional
+/// deep-clone hooks (`clone_action`, `clone_event`, `clone_memory`) for mutable payloads.
 /// Validates format_version, story_id, rules_version, quota/policy binding, static events,
 /// bounds, and re-validates every historical action against its contemporaneous world state.
 /// On failure, returns Err without corrupting any existing session.
@@ -29,13 +30,21 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
   data : SaveData[A, M],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  clone_action~ : ((A) -> A)? = None,
+  clone_event~ : ((E) -> E)? = None,
+  clone_memory~ : ((M) -> M)? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
   let static_index = match
-    build_static_event_index(rules.origin, rules.max_date, static_events) {
+    build_static_event_index(
+      rules.origin,
+      rules.max_date,
+      static_events,
+      clone_event~,
+    ) {
     Err(e) => return Err(e)
     Ok(idx) => idx
   }
@@ -104,7 +113,7 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
     None => ()
   }
   // Verify actions are chronologically valid, consistent with policy, and within [origin, current_time].
-  let kept = clone_array(data.active_actions)
+  let kept = clone_action_records(clone_action, data.active_actions)
   let mut last_seq = 0
   let mut last_completed : GameTime? = None
   let mut last_eff : GameTime? = None
@@ -167,13 +176,23 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
     last_eff = Some(eff)
   }
   let (rebuilt_world, rebuilt_fired, _, fin_wm) = match
-    replay_and_validate_to(rules, static_index, kept, data.current_time) {
+    replay_and_validate_to(
+      rules,
+      static_index,
+      clone_action,
+      clone_event,
+      kept,
+      data.current_time,
+    ) {
     Err(e) => return Err(e)
     Ok(res) => res
   }
   Ok({
     rules,
     static_index,
+    clone_action,
+    clone_event,
+    clone_memory,
     current_time: data.current_time,
     carry_seconds: data.carry_seconds,
     world: rebuilt_world,
@@ -182,7 +201,7 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
     next_seq: data.next_seq,
     active_actions: kept,
     fired_event_ids: rebuilt_fired,
-    memories: clone_array(data.memories),
+    memories: clone_memories_with(clone_memory, data.memories),
     jumps_used: data.jumps_used,
     last_report: None,
     history_epoch: 0,

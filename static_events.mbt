@@ -13,6 +13,7 @@ fn[E] build_static_event_index(
   origin : GameTime,
   max_date : CalendarDate,
   events : Array[ScheduledEvent[E]],
+  clone_event~ : ((E) -> E)? = None,
 ) -> Result[StaticEventIndex[E], EngineError] {
   if !origin.is_valid() {
     return Err(CorruptedSave("story rules origin is not a valid calendar time"))
@@ -59,7 +60,7 @@ fn[E] build_static_event_index(
       return Err(EventIdConflict("duplicate static event id: " + ev.id))
     }
     id_set[ev.id] = true
-    cloned.push(ev)
+    cloned.push(clone_scheduled_event(clone_event, ev))
   }
   cloned.sort_by(fn(a, b) {
     let ma = a.at.to_epoch_minutes()
@@ -135,24 +136,65 @@ pub fn[W, A, E, M, O] validate_rules_and_events(
 }
 
 ///|
-/// Verify that none of the dynamic events emitted for a candidate world collide with
-/// the immutable `StaticEventIndex`. O(1) no-op when `static_index` is empty.
-fn[E] check_dynamic_static_conflicts(
+/// Verify that dynamic events emitted for a candidate world have no duplicate IDs and
+/// do not collide with the immutable `StaticEventIndex`.
+/// Uses a zero-allocation fast path when `dynamic_events.length() <= 2`.
+fn[E] check_dynamic_event_conflicts(
   static_index : StaticEventIndex[E],
   dynamic_events : Array[ScheduledEvent[E]],
 ) -> Result[Unit, EngineError] {
-  if static_index.entries.is_empty() {
+  let has_static = !static_index.entries.is_empty()
+  let n = dynamic_events.length()
+  if n == 0 {
     return Ok(())
   }
-  for i = 0; i < dynamic_events.length(); i = i + 1 {
-    let ev = dynamic_events[i]
-    if static_index.id_set.contains(ev.id) {
+  if n == 1 {
+    let ev = dynamic_events[0]
+    if has_static && static_index.id_set.contains(ev.id) {
       return Err(
         EventIdConflict(
           "dynamic event id '" + ev.id + "' collides with static event index",
         ),
       )
     }
+    return Ok(())
+  }
+  if n == 2 {
+    let e0 = dynamic_events[0]
+    let e1 = dynamic_events[1]
+    if has_static && static_index.id_set.contains(e0.id) {
+      return Err(
+        EventIdConflict(
+          "dynamic event id '" + e0.id + "' collides with static event index",
+        ),
+      )
+    }
+    if has_static && static_index.id_set.contains(e1.id) {
+      return Err(
+        EventIdConflict(
+          "dynamic event id '" + e1.id + "' collides with static event index",
+        ),
+      )
+    }
+    if e0.id == e1.id {
+      return Err(EventIdConflict("duplicate dynamic event id: " + e1.id))
+    }
+    return Ok(())
+  }
+  let seen : Map[String, Bool] = Map([])
+  for i = 0; i < n; i = i + 1 {
+    let ev = dynamic_events[i]
+    if has_static && static_index.id_set.contains(ev.id) {
+      return Err(
+        EventIdConflict(
+          "dynamic event id '" + ev.id + "' collides with static event index",
+        ),
+      )
+    }
+    if seen.contains(ev.id) {
+      return Err(EventIdConflict("duplicate dynamic event id: " + ev.id))
+    }
+    seen[ev.id] = true
   }
   Ok(())
 }

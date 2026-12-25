@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub fn clone_sandbox_action(SandboxAction) -> SandboxAction
+
 pub fn clone_sandbox_world(SandboxWorld) -> SandboxWorld
 
 pub fn contact_code(ContactId) -> String
