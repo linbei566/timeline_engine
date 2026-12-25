@@ -3,109 +3,163 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MoonBit 时间线引擎 · 时间胶囊验证台</title>
+  <title>MoonBit 时间线引擎 v0.3 · 2012 班级时间胶囊高自由度微沙盒</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- 顶部时间栏 -->
+    <!-- 顶部时间栏（展示 v0.3 CalendarDate::weekday() 星期 + 自由日期穿越） -->
     <header class="topbar">
       <div class="clock-block">
-        <span class="clock-label">当前游戏时间</span>
-        <div id="game-clock" class="clock-value">加载中...</div>
+        <span class="clock-label">当前系统时钟 · 2012 高二暑假微沙盒</span>
+        <div class="clock-row">
+          <div id="game-clock" class="clock-value">加载中...</div>
+          <span id="game-weekday" class="weekday-pill">星期六</span>
+        </div>
       </div>
 
       <div class="date-controls">
         <label class="date-field" for="date-input">
-          <span>修改系统日期</span>
-          <input id="date-input" type="date" value="2012-07-27" min="2012-07-27" max="2079-12-31" />
+          <span>修改右下角系统日期</span>
+          <input id="date-input" type="date" value="2012-07-28" min="2012-07-27" max="2035-12-31" />
         </label>
-        <button id="btn-jump" class="btn btn-primary" type="button">确定</button>
+        <button id="btn-jump" class="btn btn-primary" type="button">确定穿越</button>
         <div class="quick-dates" aria-label="快捷日期">
-          <button class="btn btn-chip" type="button" data-quick-date="2012-07-27">2012-07-27</button>
+          <button class="btn btn-chip" type="button" data-quick-date="2012-07-27" title="ClampToOrigin：一键回溯到 2012-07-28 14:00 起跑点（保留记忆）">回 7/28 14:00</button>
           <button class="btn btn-chip" type="button" data-quick-date="2012-07-28">2012-07-28</button>
-          <button class="btn btn-chip" type="button" data-quick-date="2026-07-28">2026-07-28</button>
+          <button class="btn btn-chip" type="button" data-quick-date="2012-07-29">2012-07-29</button>
+          <button class="btn btn-chip btn-chip-future" type="button" data-quick-date="2026-07-28">2026-07-28</button>
+          <button class="btn btn-chip" type="button" data-quick-date="2035-07-28">2035-07-28</button>
         </div>
       </div>
 
       <div class="time-actions">
+        <button id="btn-pass-10m" class="btn" type="button">摸鱼 10 分钟</button>
+        <button id="btn-pass-30m" class="btn" type="button">摸鱼 30 分钟</button>
         <button id="btn-sleep-day" class="btn" type="button">睡一天</button>
-        <button id="btn-pass-10m" class="btn" type="button">度过 10 分钟</button>
       </div>
     </header>
 
-    <!-- 反馈横幅（系统提示 / 校验错误） -->
+    <!-- 反馈横幅（仅提示操作结果与校验信息，零说教弹窗） -->
     <div id="feedback-bar" class="feedback-bar" role="status" aria-live="polite">
-      引擎初始化中...
+      正在启动 MoonBit v0.3.0 确定性时间线引擎...
     </div>
 
-    <!-- 主体双栏：同桌聊天 + 时间胶囊 -->
+    <!-- 主体双栏：左 2012 班级 QQ（5 联系人 × 转发/抖动/聊/记忆情报）｜右 时间胶囊 / 2026 公开墙 + 桌面便条 -->
     <main class="workspace">
-      <section class="panel" aria-labelledby="chat-heading">
+      <section class="panel qq-panel" aria-labelledby="chat-heading">
         <div class="panel-header">
-          <h2 id="chat-heading">同桌聊天</h2>
+          <div>
+            <h2 id="chat-heading">班级 QQ · 自由联络台</h2>
+            <span class="panel-sub">任意切换 5 个窗口，任意消息皆可转发、任意对象皆可抖动或亮出未来情报</span>
+          </div>
           <span id="chat-count" class="badge">0 条消息</span>
         </div>
+
+        <!-- 5 联系人标签页（第 0 秒全部开放） -->
+        <div id="contact-tabs" class="contact-tabs" role="tablist" aria-label="联系人窗口">
+          <button class="contact-tab is-active" type="button" role="tab" data-room="group">高二(3)班群</button>
+          <button class="contact-tab" type="button" role="tab" data-room="monitor">班长·陈序</button>
+          <button class="contact-tab" type="button" role="tab" data-room="best_friend">死党·赵小胖</button>
+          <button class="contact-tab" type="button" role="tab" data-room="desk_mate">同桌·林小雨</button>
+          <button class="contact-tab" type="button" role="tab" data-room="teacher">班主任·王老师</button>
+        </div>
+
+        <!-- 当前窗口消息流（每条支持就地「转发 →」） -->
         <div id="chat-log" class="chat-log"></div>
-        <div class="panel-actions">
-          <button id="btn-ask" class="btn" type="button">问最爱吃什么（10分钟）</button>
-          <button id="btn-bet" class="btn" type="button">打赌一瓶可乐（10分钟）</button>
+
+        <!-- 当前窗口正交动词区：搭话 / 套话 / 调侃 / 窗口抖动 -->
+        <div class="qq-verb-bar">
+          <button id="btn-talk-hi" class="btn" type="button">闲聊搭话（5分钟）</button>
+          <button id="btn-talk-probe" class="btn" type="button">顺口套话（5分钟）</button>
+          <button id="btn-talk-tease" class="btn" type="button">嘴贫调侃（5分钟）</button>
+          <button id="btn-poke" class="btn btn-poke" type="button">⚡ 窗口抖动（2分钟）</button>
+        </div>
+
+        <!-- Layer 2 记忆情报快速甩出区 -->
+        <div id="memory-drop-bar" class="memory-drop-bar">
+          <span class="drop-label">亮出记忆情报（4分钟）：</span>
+          <div id="memory-drop-chips" class="drop-chips">
+            <span class="drop-empty">暂未掌握秘密情报——可去套话，或直接跳到 2026 偷看公开墙再回来</span>
+          </div>
         </div>
       </section>
 
-      <section class="panel" aria-labelledby="capsule-heading">
+      <section class="panel right-column" aria-labelledby="capsule-heading">
         <div class="panel-header">
-          <h2 id="capsule-heading">时间胶囊</h2>
-          <span id="capsule-status-badge" class="badge">未开放</span>
+          <div>
+            <h2 id="capsule-heading">高二(3)班时间胶囊</h2>
+            <span class="panel-sub">2012-07-28 23:59 锁死 · 2026-07-28 14:30 同学聚会公开</span>
+          </div>
+          <span id="capsule-status-badge" class="badge">填写中</span>
         </div>
 
-        <div class="capsule-body">
+        <!-- 2026 未到 14:30 时的自然倒计时条 -->
+        <div id="countdown-banner" class="countdown-banner hidden"></div>
+
+        <!-- 2012 编辑态（或 2026 公开前） -->
+        <div id="capsule-editor-view" class="capsule-body">
           <div class="capsule-meta">
             <div class="meta-row">
-              <span class="meta-key">活动状态</span>
-              <span id="meta-activity" class="meta-val">次日 14:00 开放</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-key">当前内容</span>
+              <span class="meta-key">我的草稿</span>
               <span id="meta-answer" class="meta-val">（空白）</span>
             </div>
             <div class="meta-row">
-              <span class="meta-key">可乐赌约</span>
+              <span class="meta-key">附带预言条目</span>
+              <span id="meta-secrets-count" class="meta-val">0 条</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-key">林小雨可乐赌约</span>
               <span id="meta-bet" class="meta-val">未立约</span>
             </div>
           </div>
 
           <div class="answer-editor">
-            <label for="answer-input">写下你猜的答案</label>
+            <label for="capsule-text-input">写给 2026 年的话（可写「芒果干」赌可乐，或随便整活）</label>
             <div class="answer-input-row">
-              <input id="answer-input" type="text" placeholder="例如：苹果、梨..." maxlength="24" />
-              <button id="btn-write" class="btn" type="button">写下答案（10分钟）</button>
+              <input id="capsule-text-input" type="text" placeholder="例如：林小雨最爱吃芒果干！ / 2026 的我发财了吗" maxlength="240" />
             </div>
           </div>
 
-          <div class="panel-actions">
-            <button id="btn-seal" class="btn" type="button">封存（10分钟）</button>
-            <button id="btn-open" class="btn btn-accent" type="button">打开胶囊</button>
+          <div class="prophecy-box">
+            <div class="prophecy-title">把已知未来秘密抄进胶囊（勾选 ≥ 2 条可写成《2026 预言书》）</div>
+            <div id="secret-checkboxes" class="secret-checkboxes"></div>
           </div>
 
-          <div id="public-result-card" class="result-card hidden">
-            <div class="result-title">2026 年胶囊开启结果</div>
-            <div id="public-result-text" class="result-text"></div>
+          <div class="panel-actions">
+            <button id="btn-write-capsule" class="btn btn-primary" type="button">保存草稿（5分钟）</button>
+            <button id="btn-seal" class="btn" type="button">封存胶囊（5分钟）</button>
+            <button id="btn-bet" class="btn btn-accent" type="button">和同桌打赌冰可乐（5分钟）</button>
           </div>
+        </div>
+
+        <!-- 2026 公开墙（>= 2026-07-28 14:30 自动切换，展示全班 5 张卡片） -->
+        <div id="public-wall-view" class="public-wall hidden">
+          <div id="wall-badges" class="wall-badges"></div>
+          <div id="public-cards-grid" class="public-cards-grid"></div>
+        </div>
+
+        <!-- 电脑桌面黄色便条（零弹窗因果呈现：随时间线与穿越次数自然增删行） -->
+        <div id="desktop-memo-card" class="memo-card" aria-labelledby="memo-heading">
+          <div class="memo-header">
+            <h3 id="memo-heading">📌 电脑桌面便条</h3>
+            <span class="memo-hint">随当前时间线自然变化，无弹窗提示</span>
+          </div>
+          <ul id="desktop-memo-list" class="memo-list"></ul>
         </div>
       </section>
     </main>
 
-    <!-- 主角记忆层（第二层寿命：回溯不清空，读档随存档恢复） -->
+    <!-- Layer 2 主角记忆层（回溯不清空，读档随存档恢复） -->
     <section class="memory-strip" aria-labelledby="memory-heading">
       <div class="memory-header">
-        <h3 id="memory-heading">主角记忆</h3>
-        <span class="memory-sub">随本次人生保留，不会随日期回溯消失；读取旧档时恢复到该档时刻</span>
+        <h3 id="memory-heading">主角记忆抽屉（Layer 2）</h3>
+        <span class="memory-sub">穿越回 2012 时记忆不丢失，但世界状态彻底重算；读档时恢复至该档记忆</span>
       </div>
       <ul id="memory-list" class="memory-list"></ul>
     </section>
 
-    <!-- 底部操作栏：A/B 存档 + 玩家攻略 + 重置 + 开发者视图 -->
+    <!-- 底部栏：A/B 存档 + Layer 3 玩家攻略 + 重置 + 开发者视图 -->
     <footer class="bottombar">
       <div class="bottom-left">
         <div class="slot-group" aria-label="存档位 A">
@@ -134,23 +188,23 @@
       </div>
     </footer>
 
-    <!-- 独立跨档「玩家攻略」（第三层寿命：宿主独立保存，只记亲历路径及父子关系，引擎不读取） -->
+    <!-- Layer 3 跨存档「玩家攻略」（只记录亲历节点，不剧透未发现分支） -->
     <section id="guide-panel" class="guide-panel hidden" aria-labelledby="guide-heading">
       <div class="guide-header">
         <div>
-          <h3 id="guide-heading">玩家攻略（跨存档亲历路线）</h3>
-          <span class="guide-sub">由宿主独立保存，读档、回溯或刷新网页均不丢失；仅记录你亲历过的节点，不改变剧情条件。</span>
+          <h3 id="guide-heading">玩家攻略（Layer 3 跨档亲历树）</h3>
+          <span class="guide-sub">由宿主独立持久化，只生长你亲手走出的分支与结局，绝不剧透未探索路线。</span>
         </div>
         <button id="btn-close-guide" class="btn btn-ghost" type="button">收起</button>
       </div>
       <div id="guide-tree" class="guide-tree"></div>
     </section>
 
-    <!-- 开发者视图（默认折叠，不污染正式玩家界面） -->
+    <!-- 开发者视图（默认折叠，实时展示 v0.2 Frontier/Checkpoints + v0.3 StaticEventIndex 遥测） -->
     <section id="dev-panel" class="dev-panel hidden" aria-label="开发者视图">
       <div class="dev-header">
         <div>
-          <h3>开发者视图（MoonBit 引擎内部状态）</h3>
+          <h3>开发者视图（MoonBit v0.3.0 引擎内核状态）</h3>
           <span id="dev-engine-meta" class="dev-meta"></span>
         </div>
         <div class="dev-controls">
@@ -164,10 +218,10 @@
 
       <div class="dev-tools-bar">
         <div class="dev-tool-group">
-          <span class="dev-tool-label">时长与读消息验证：</span>
-          <button id="btn-dev-minigame-22m" class="btn btn-dev-small" type="button">模拟小游戏 +22 分钟</button>
+          <span class="dev-tool-label">时长与只读观测验证：</span>
+          <button id="btn-dev-minigame-22m" class="btn btn-dev-small" type="button">小游戏 +22 分钟</button>
           <button id="btn-dev-add-35s" class="btn btn-dev-small" type="button">分段输入 +35 秒</button>
-          <button id="btn-dev-read-chat" class="btn btn-dev-small" type="button">读消息（验证不推进）</button>
+          <button id="btn-dev-read-memo" class="btn btn-dev-small" type="button">读桌面便条（不推进）</button>
         </div>
         <div class="dev-tool-group">
           <span class="dev-tool-label">存档安全校验：</span>
@@ -180,12 +234,16 @@
       <div class="dev-card dev-accel-card">
         <div class="dev-accel-header">
           <div class="dev-accel-title-row">
-            <h4>v0.2 增量前沿与快照遥测（Frontier + Checkpoints）</h4>
+            <h4>v0.2 增量前沿 + v0.3 静态事件索引实时遥测</h4>
             <span id="dev-accel-badge" class="accel-pill is-on">已启用加速</span>
           </div>
           <button id="btn-dev-toggle-accel" class="btn btn-dev-small" type="button">关闭加速（对比全量重放）</button>
         </div>
-        <div class="accel-metrics">
+        <div class="accel-metrics accel-metrics-7">
+          <div class="accel-metric">
+            <span class="accel-label">v0.3 静态事件索引</span>
+            <span id="dev-accel-static" class="accel-val is-good">0 条</span>
+          </div>
           <div class="accel-metric">
             <span class="accel-label">活前沿状态</span>
             <span id="dev-accel-frontier" class="accel-val">-</span>
@@ -236,9 +294,9 @@
       </div>
 
       <div class="dev-card dev-diff-card">
-        <h4>两次未来因果对照（每次打开 2026 公开胶囊自动快照）</h4>
+        <h4>两次 2026 未来因果对照（每次细看公开墙自动记录快照）</h4>
         <div id="dev-future-diff" class="dev-diff-body">
-          尚未在 2026 年打开过时间胶囊。打开两次不同时间线的未来结果后，这里会自动标出改变结果的关键前提。
+          尚未在 2026 公开墙观察结果。跳到 2026-07-28 14:30+ 并细看不同时间线的公开墙后，这里会自动对比因果变化。
         </div>
       </div>
     </section>

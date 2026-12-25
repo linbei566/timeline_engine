@@ -79,7 +79,19 @@ test "audit: excessive price rejected and 64-bit revenue never wraps negative" {
   // Older rules_version 0.1.0 is rejected with SaveVersionMismatch rather than silently failing preconditions
   let legacy_save = { ..e.save(), rules_version: "0.1.0", }
   assert_true(
-    @engine.TimelineEngine::load(@shop_ledger.shop_story_rules(), legacy_save)
+    @engine.TimelineEngine::load(
+      @shop_ledger.shop_story_rules(),
+      legacy_save,
+      static_events=@shop_ledger.shop_static_events(),
+    )
     is Err(SaveVersionMismatch(_)),
   )
+  // Valid v0.3.0 static-indexed session count & save/load roundtrip
+  assert_eq(e.static_event_count(), 12)
+  let reloaded = @engine.TimelineEngine::load(
+    @shop_ledger.shop_story_rules(),
+    e.save(),
+    static_events=@shop_ledger.shop_static_events(),
+  ).unwrap()
+  assert_eq(reloaded.view().world, e.view().world)
 }

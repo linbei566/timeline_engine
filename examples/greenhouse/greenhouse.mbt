@@ -56,6 +56,25 @@ fn clone_notes(src : Array[String]) -> Array[String] {
 }
 
 ///|
+/// Build the immutable static schedule for the Greenhouse Watering scenario.
+pub fn greenhouse_static_events() -> Array[
+  @engine.ScheduledEvent[GreenhouseEvent],
+] {
+  [
+    {
+      id: "day2_check",
+      at: @engine.GameTime::new(2026, 4, 2, 12, 0).unwrap(),
+      payload: Day2Check,
+    },
+    {
+      id: "day3_settlement",
+      at: @engine.GameTime::new(2026, 4, 3, 12, 0).unwrap(),
+      payload: Day3Settlement,
+    },
+  ]
+}
+
+///|
 pub fn greenhouse_story_rules() -> @engine.StoryRules[
   GreenhouseWorld,
   GreenhouseAction,
@@ -65,8 +84,6 @@ pub fn greenhouse_story_rules() -> @engine.StoryRules[
 ] {
   let origin = @engine.GameTime::new(2026, 4, 1, 8, 0).unwrap()
   let max_date = @engine.CalendarDate::new(2026, 12, 31).unwrap()
-  let day2_at = @engine.GameTime::new(2026, 4, 2, 12, 0).unwrap()
-  let day3_at = @engine.GameTime::new(2026, 4, 3, 12, 0).unwrap()
   {
     story_id: "demo.greenhouse",
     rules_version: "0.2.0",
@@ -77,12 +94,7 @@ pub fn greenhouse_story_rules() -> @engine.StoryRules[
     initial_world: fn() {
       { valve_open: false, moisture: 30, plant: Seedling, notes: [], }
     },
-    scheduled_events: fn(_w) {
-      [
-        { id: "day2_check", at: day2_at, payload: Day2Check, },
-        { id: "day3_settlement", at: day3_at, payload: Day3Settlement, },
-      ]
-    },
+    scheduled_events: fn(_w) { [] },
     apply_event: fn(w, ev) {
       match ev.payload {
         Day2Check => {
@@ -199,7 +211,10 @@ pub fn start_greenhouse_session() -> @engine.TimelineEngine[
   GreenhouseMemory,
   GreenhouseObservation,
 ] {
-  let eng = @engine.TimelineEngine::start(greenhouse_story_rules())
+  let eng = @engine.TimelineEngine::start(
+    greenhouse_story_rules(),
+    static_events=greenhouse_static_events(),
+  )
   eng.enable_acceleration(
     @engine.AccelerationOptions::new(
       clone_greenhouse_world,

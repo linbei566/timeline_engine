@@ -1,15 +1,24 @@
 ///|
-/// Start a brand-new timeline session at `rules.origin`.
-/// Assumes valid `StoryRules`; prefer `TimelineEngine::try_start` when bounds or quotas
-/// come from external/untrusted configuration.
+/// Start a brand-new timeline session at `rules.origin`, optionally binding an immutable
+/// `static_events` table. Assumes valid `StoryRules` and valid `static_events`; prefer
+/// `TimelineEngine::try_start` when bounds, quotas, or static events come from external input.
 pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
+  static_events~ : Array[ScheduledEvent[E]] = [],
 ) -> TimelineEngine[W, A, E, M, O] {
+  let static_index = match
+    build_static_event_index(rules.origin, rules.max_date, static_events) {
+    Ok(idx) => idx
+    Err(e) => abort(e.to_message())
+  }
   {
     rules,
+    static_index,
     current_time: rules.origin,
     carry_seconds: 0,
     world: (rules.initial_world)(),
+    world_watermark_min: rules.origin.to_epoch_minutes() + 1L,
+    world_trusted_for_frontier: true,
     next_seq: 1,
     active_actions: [],
     fired_event_ids: [],
@@ -23,14 +32,68 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 
 ///|
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
-/// and non-negative `rules.max_jumps` before starting a new timeline session.
+/// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
 pub fn[W, A, E, M, O] TimelineEngine::try_start(
   rules : StoryRules[W, A, E, M, O],
+  static_events~ : Array[ScheduledEvent[E]] = [],
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
-    Err(e) => Err(e)
-    Ok(_) => Ok(TimelineEngine::start(rules))
+    Err(e) => return Err(e)
+    Ok(_) => ()
   }
+  let static_index = match
+    build_static_event_index(rules.origin, rules.max_date, static_events) {
+    Err(e) => return Err(e)
+    Ok(idx) => idx
+  }
+  Ok({
+    rules,
+    static_index,
+    current_time: rules.origin,
+    carry_seconds: 0,
+    world: (rules.initial_world)(),
+    world_watermark_min: rules.origin.to_epoch_minutes() + 1L,
+    world_trusted_for_frontier: true,
+    next_seq: 1,
+    active_actions: [],
+    fired_event_ids: [],
+    memories: [],
+    jumps_used: 0,
+    last_report: None,
+    history_epoch: 0,
+    accel: None,
+  })
+}
+
+///|
+/// O(1) read-only metadata snapshot describing the immutable rule configuration of this session.
+pub fn[W, A, E, M, O] TimelineEngine::rules_meta(
+  self : TimelineEngine[W, A, E, M, O],
+) -> RulesMeta {
+  {
+    story_id: self.rules.story_id,
+    rules_version: self.rules.rules_version,
+    origin: self.rules.origin,
+    max_date: self.rules.max_date,
+    max_jumps: self.rules.max_jumps,
+    policy: self.rules.policy,
+  }
+}
+
+///|
+/// Isolated snapshot of persistent Layer-2 memories without cloning world or action history.
+pub fn[W, A, E, M, O] TimelineEngine::memories_snapshot(
+  self : TimelineEngine[W, A, E, M, O],
+) -> Array[M] {
+  clone_array(self.memories)
+}
+
+///|
+/// O(1) count of immutable static events bound to this session's `StaticEventIndex`.
+pub fn[W, A, E, M, O] TimelineEngine::static_event_count(
+  self : TimelineEngine[W, A, E, M, O],
+) -> Int32 {
+  self.static_index.entries.length()
 }
 
 ///|
@@ -234,22 +297,31 @@ fn[W, A, E, M, O] advance_minutes_i64(
   if to_time.date() > self.rules.max_date {
     return Err(AfterMaxDate)
   }
-  let (shadow_world, shadow_fired, shadow_fired_set, start_wm) = scratch_current_for_mutation(
-    self,
-  )
+  let (shadow_world, shadow_fired, shadow_fired_set, start_wm) = match
+    scratch_current_for_mutation(self) {
+    Err(e) => return Err(e)
+    Ok(res) => res
+  }
   let logs : Array[TriggeredEventLog] = []
-  let next_world = run_forward_window_in_place(
-    self.rules,
-    shadow_world,
-    shadow_fired,
-    shadow_fired_set,
-    logs,
-    start_wm,
-    to_time.to_epoch_minutes(),
-  )
+  let next_world = match
+    run_forward_window_in_place(
+      self.rules,
+      self.static_index,
+      shadow_world,
+      shadow_fired,
+      shadow_fired_set,
+      logs,
+      start_wm,
+      to_time.to_epoch_minutes(),
+    ) {
+    Err(e) => return Err(e)
+    Ok(nw) => nw
+  }
   self.world = next_world
   self.fired_event_ids = shadow_fired
   self.current_time = to_time
+  self.world_watermark_min = to_time.to_epoch_minutes() + 1L
+  self.world_trusted_for_frontier = true
   commit_frontier_after_step(self, next_world, shadow_fired, to_time, false)
   let report : StepReport[A, M] = {
     direction: Forward,
@@ -320,9 +392,11 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     return Err(ActionRejected("action sequence counter reached maximum limit"))
   }
   let from_time = self.current_time
-  let (shadow_world, shadow_fired, shadow_fired_set, _) = scratch_current_for_mutation(
-    self,
-  )
+  let (shadow_world, shadow_fired, shadow_fired_set, _) = match
+    scratch_current_for_mutation(self) {
+    Err(e) => return Err(e)
+    Ok(res) => res
+  }
   let prepared = match
     (self.rules.prepare_action)(shadow_world, from_time, action) {
     Err(reason) => return Err(ActionRejected(reason))
@@ -364,30 +438,40 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
       w = act_out.world
       action_summary = act_out.summary
       if comp_min > from_min {
-        w = run_forward_window_in_place(
-          self.rules,
-          w,
-          fired,
-          fired_set,
-          logs,
-          from_min + 1L,
-          comp_min,
-        )
+        w = match
+          run_forward_window_in_place(
+            self.rules,
+            self.static_index,
+            w,
+            fired,
+            fired_set,
+            logs,
+            from_min + 1L,
+            comp_min,
+          ) {
+          Err(e) => return Err(e)
+          Ok(nw) => nw
+        }
       }
     }
     ApplyAtCompletion =>
       match self.rules.policy.same_minute_order {
         AutoEventsFirst => {
           if comp_min > from_min {
-            w = run_forward_window_in_place(
-              self.rules,
-              w,
-              fired,
-              fired_set,
-              logs,
-              from_min + 1L,
-              comp_min,
-            )
+            w = match
+              run_forward_window_in_place(
+                self.rules,
+                self.static_index,
+                w,
+                fired,
+                fired_set,
+                logs,
+                from_min + 1L,
+                comp_min,
+              ) {
+              Err(e) => return Err(e)
+              Ok(nw) => nw
+            }
             // Re-validate preconditions on the candidate world at completion time
             // so actions overlapping a cutoff event (e.g. deadline/publication) cannot corrupt settled state.
             match (self.rules.prepare_action)(w, completed_at, record.payload) {
@@ -403,15 +487,20 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
           if comp_min > from_min {
             let before_end_min = comp_min - 1L
             if before_end_min > from_min {
-              w = run_forward_window_in_place(
-                self.rules,
-                w,
-                fired,
-                fired_set,
-                logs,
-                from_min + 1L,
-                before_end_min,
-              )
+              w = match
+                run_forward_window_in_place(
+                  self.rules,
+                  self.static_index,
+                  w,
+                  fired,
+                  fired_set,
+                  logs,
+                  from_min + 1L,
+                  before_end_min,
+                ) {
+                Err(e) => return Err(e)
+                Ok(nw) => nw
+              }
             }
             match (self.rules.prepare_action)(w, completed_at, record.payload) {
               Err(reason) => return Err(ActionRejected(reason))
@@ -422,15 +511,20 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
           w = act_out.world
           action_summary = act_out.summary
           if comp_min > from_min {
-            w = run_forward_window_in_place(
-              self.rules,
-              w,
-              fired,
-              fired_set,
-              logs,
-              comp_min,
-              comp_min,
-            )
+            w = match
+              run_forward_window_in_place(
+                self.rules,
+                self.static_index,
+                w,
+                fired,
+                fired_set,
+                logs,
+                comp_min,
+                comp_min,
+              ) {
+              Err(e) => return Err(e)
+              Ok(nw) => nw
+            }
           }
         }
       }
@@ -442,6 +536,8 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
   self.world = w
   self.fired_event_ids = fired
   self.current_time = completed_at
+  self.world_watermark_min = completed_at.to_epoch_minutes() + 1L
+  self.world_trusted_for_frontier = true
   self.next_seq = self.next_seq + 1
   self.active_actions.push(record)
   commit_frontier_after_step(self, w, fired, completed_at, true)
@@ -541,23 +637,33 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             cache.frontier.fired_event_ids,
           )
           let delta_logs : Array[TriggeredEventLog] = []
-          let next_w = run_forward_window_in_place(
-            self.rules,
-            start_w,
-            start_fired,
-            start_fired_set,
-            delta_logs,
-            cache.frontier.watermark_min,
-            target_time.to_epoch_minutes(),
-          )
+          let next_w = match
+            run_forward_window_in_place(
+              self.rules,
+              self.static_index,
+              start_w,
+              start_fired,
+              start_fired_set,
+              delta_logs,
+              cache.frontier.watermark_min,
+              target_time.to_epoch_minutes(),
+            ) {
+            Err(e) => return Err(e)
+            Ok(nw) => nw
+          }
           (next_w, start_fired, delta_logs)
         } else {
           cache.full_replays = cache.full_replays + 1
-          let (cw, cf, _, all_logs, _) = replay_world_to_internal(
-            self.rules,
-            self.active_actions,
-            target_time,
-          )
+          let (cw, cf, _, all_logs, _) = match
+            replay_world_to_internal(
+              self.rules,
+              self.static_index,
+              self.active_actions,
+              target_time,
+            ) {
+            Err(e) => return Err(e)
+            Ok(res) => res
+          }
           let prev_fired_set = fired_map_from_array(self.fired_event_ids)
           let delta_logs : Array[TriggeredEventLog] = []
           for i = 0; i < all_logs.length(); i = i + 1 {
@@ -569,11 +675,16 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
           (cw, cf, delta_logs)
         }
       None => {
-        let (cw, cf, _, all_logs, _) = replay_world_to_internal(
-          self.rules,
-          self.active_actions,
-          target_time,
-        )
+        let (cw, cf, _, all_logs, _) = match
+          replay_world_to_internal(
+            self.rules,
+            self.static_index,
+            self.active_actions,
+            target_time,
+          ) {
+          Err(e) => return Err(e)
+          Ok(res) => res
+        }
         let prev_fired_set = fired_map_from_array(self.fired_event_ids)
         let delta_logs : Array[TriggeredEventLog] = []
         for i = 0; i < all_logs.length(); i = i + 1 {
@@ -593,6 +704,8 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     self.world = cand_world
     self.fired_event_ids = cand_fired
     self.current_time = target_time
+    self.world_watermark_min = target_time.to_epoch_minutes() + 1L
+    self.world_trusted_for_frontier = true
     self.carry_seconds = 0
     self.jumps_used = self.jumps_used + 1
     commit_frontier_after_step(self, cand_world, cand_fired, target_time, false)
@@ -628,22 +741,46 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
           Some(cp) => {
             cache.checkpoint_hits = cache.checkpoint_hits + 1
             let start_w = (cache.options.clone_world_deep)(cp.world)
-            replay_world_from_state(
-              self.rules,
-              start_w,
-              cp.fired_event_ids,
-              cp.watermark_min,
-              kept,
-              cp.prefix_len,
-              target_time,
-            )
+            match
+              replay_world_from_state(
+                self.rules,
+                self.static_index,
+                start_w,
+                cp.fired_event_ids,
+                cp.watermark_min,
+                kept,
+                cp.prefix_len,
+                target_time,
+              ) {
+              Err(e) => return Err(e)
+              Ok(res) => res
+            }
           }
           None => {
             cache.full_replays = cache.full_replays + 1
-            replay_world_to_internal(self.rules, kept, target_time)
+            match
+              replay_world_to_internal(
+                self.rules,
+                self.static_index,
+                kept,
+                target_time,
+              ) {
+              Err(e) => return Err(e)
+              Ok(res) => res
+            }
           }
         }
-      None => replay_world_to_internal(self.rules, kept, target_time)
+      None =>
+        match
+          replay_world_to_internal(
+            self.rules,
+            self.static_index,
+            kept,
+            target_time,
+          ) {
+          Err(e) => return Err(e)
+          Ok(res) => res
+        }
     }
     match (self.rules.can_arrive)(cand_world, target_time) {
       Err(reason) => return Err(ArrivalBlocked(reason))
@@ -664,6 +801,8 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     self.fired_event_ids = cand_fired
     self.active_actions = kept
     self.current_time = target_time
+    self.world_watermark_min = target_time.to_epoch_minutes() + 1L
+    self.world_trusted_for_frontier = true
     self.carry_seconds = 0
     self.jumps_used = self.jumps_used + 1
     self.history_epoch = self.history_epoch + 1

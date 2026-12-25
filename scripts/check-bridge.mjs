@@ -853,4 +853,127 @@ probe('29. tc_set_acceleration toggles runtime acceleration cleanly and enforces
   assert.equal(afterStats.full_replays, 0);
 });
 
+probe('30. v0.3 class_sandbox initial state: weekday Sat, 20 static events, and 2026 pre-unlock countdown', () => {
+  const s0 = ok(b.sb_reset(0));
+  assert.equal(s0.current_time, '2012-07-28 14:00');
+  assert.equal(s0.current_weekday, '星期六');
+  assert.equal(s0.static_event_count, 20);
+  assert.equal(s0.world.public_wall_open, false);
+
+  // Jump straight to 2026-07-28 at 14:00 -> Tuesday, BEFORE 14:30 reveal!
+  const s26 = ok(b.sb_jump_date('2026-07-28'));
+  assert.equal(s26.current_time, '2026-07-28 14:00');
+  assert.equal(s26.current_weekday, '星期二');
+  assert.equal(s26.world.public_wall_open, false);
+  assert.equal(JSON.parse(b.sb_inspect_capsule('best_friend')).ok, false);
+
+  // Wait 40 minutes -> crosses 14:30 public reveal and 14:35 BestFriend confession
+  const sOpen = ok(b.sb_sleep_minutes(40));
+  assert.equal(sOpen.world.public_wall_open, true);
+  assert.equal(sOpen.world.bf_confession_revealed, true);
+  assert.ok(sOpen.fired_event_ids.includes('dyn_bf_confession_reveal'));
+});
+
+probe('31. v0.3 class_sandbox forward verb: forwarding BestFriend confession to Teacher genuinely cancels 2026 event', () => {
+  ok(b.sb_reset(0));
+  const fwd = ok(b.sb_forward('m_bf_1', 'teacher'));
+  assert.equal(fwd.world.bf_exposed_to_teacher, true);
+  assert.equal(fwd.world.bf_confession_cancelled, true);
+
+  ok(b.sb_jump_date('2026-07-28'));
+  const after = ok(b.sb_sleep_minutes(45));
+  assert.equal(after.world.public_wall_open, true);
+  assert.equal(after.world.bf_confession_revealed, false);
+  assert.equal(
+    after.fired_event_ids.includes('dyn_bf_confession_reveal'),
+    false,
+    'cancelled dynamic event must NEVER appear in fired_event_ids',
+  );
+});
+
+probe('32. v0.3 class_sandbox poke verb: nudging Teacher 3x schedules dynamic homework raid; rewind cancels it', () => {
+  ok(b.sb_reset(0));
+  ok(b.sb_poke('teacher'));
+  ok(b.sb_poke('teacher'));
+  const p3 = ok(b.sb_poke('teacher'));
+  assert.equal(p3.world.poke_counts.teacher, 3);
+  const after = ok(b.sb_sleep_minutes(20));
+  assert.equal(after.world.teacher_raid_fired, true);
+  assert.ok(after.fired_event_ids.includes('dyn_teacher_homework_raid'));
+
+  // Rewind via ClampToOrigin to 2012-07-28 14:00 -> raid cleanly undone
+  const rew = ok(b.sb_jump_date('2012-07-27'));
+  assert.equal(rew.current_time, '2012-07-28 14:00');
+  assert.equal(rew.world.teacher_raid_fired, false);
+  assert.equal(rew.world.poke_counts.teacher, 0);
+});
+
+probe('33. v0.3 class_sandbox prophecy book + cola bet + self-echo + Layer 2 memory persistence + 2026 desktop memo', () => {
+  ok(b.sb_reset(0));
+  // Visit 2026 first to witness secrets into Layer 2 memory drawer
+  ok(b.sb_jump_date('2026-07-28'));
+  ok(b.sb_sleep_minutes(40));
+  ok(b.sb_inspect_capsule('desk_mate'));
+  ok(b.sb_inspect_capsule('monitor'));
+  ok(b.sb_inspect_capsule('teacher'));
+
+  // Rewind to 2012-07-28 14:00 -> memories persist!
+  const rew = ok(b.sb_jump_date('2012-07-27'));
+  assert.ok(rew.known_secrets.length >= 3);
+
+  // Stack multiple orthogonal verbs in one timeline
+  ok(b.sb_forward('m_dm_1', 'desk_mate')); // self-echo
+  ok(b.sb_use_memory('teacher_warmth', 'teacher'));
+  ok(b.sb_write_capsule('2026 芒果干预言书', 'desk_mate_fruit,monitor_dream,teacher_warmth'));
+  ok(b.sb_seal_capsule());
+  ok(b.sb_make_bet());
+
+  ok(b.sb_jump_date('2026-07-28')); // arrives at 14:22 (8 min before 14:30 public reveal)
+  const fut = ok(b.sb_sleep_minutes(20)); // crosses 14:30 reveal, 14:32 cola bet, 14:40 prophet uproar
+  const w = fut.world;
+  assert.equal(w.public_wall_open, true);
+  assert.equal(w.cola_debt, 'desk_mate_owes');
+  assert.equal(w.prophet_uproar_fired, true);
+  assert.equal(w.teacher_touched, true);
+  assert.equal(w.forwarded_echo, true);
+  assert.ok(w.desktop_memo.length >= 4, '2026 desktop memo should reflect stacked consequences');
+});
+
+probe('34. v0.3 class_sandbox save/load roundtrip preserves E2 zero double replay and rejects corrupted saves', () => {
+  ok(b.sb_reset(0));
+  ok(b.sb_talk('desk_mate', 'probe_secret'));
+  ok(b.sb_jump_date('2012-07-27'));
+  ok(b.sb_write_capsule('芒果干', 'desk_mate_fruit'));
+  ok(b.sb_seal_capsule());
+  ok(b.sb_make_bet());
+  const exp = JSON.parse(b.sb_export_save());
+  assert.equal(exp.ok, true);
+
+  const imp = JSON.parse(b.sb_import_save(exp.save_json));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.state.world.bet_placed, true);
+  const stats = JSON.parse(b.sb_accel_stats()).stats;
+  assert.equal(stats.enabled, true);
+  assert.equal(stats.full_replays, 0, 'E2: loading sandbox save must not trigger redundant full replay');
+  assert.equal(stats.static_event_count, 20);
+
+  assert.equal(JSON.parse(b.sb_import_save('{broken')).ok, false);
+});
+
+probe('35. v0.3 sb_* strict JS FFI guards reject malformed inputs without inflating frontier_hits on sb_set_acceleration', () => {
+  ok(b.sb_reset(0));
+  const beforeHits = JSON.parse(b.sb_accel_stats()).stats.frontier_hits;
+  for (const bad of ['true', 1, 0, null, undefined, {}, []]) {
+    const r = JSON.parse(b.sb_set_acceleration(bad));
+    assert.equal(r.ok, false);
+  }
+  const afterHits = JSON.parse(b.sb_accel_stats()).stats.frontier_hits;
+  assert.equal(afterHits, beforeHits, 'rejected sb_set_acceleration must NOT inflate frontier_hits');
+
+  assert.equal(JSON.parse(b.sb_reset(1.5)).ok, false);
+  assert.equal(JSON.parse(b.sb_sleep_minutes(null)).ok, false);
+  assert.equal(JSON.parse(b.sb_forward(123, 'teacher')).ok, false);
+  assert.equal(JSON.parse(b.sb_actions_since('0', 0)).ok, false);
+});
+
 process.exitCode = failures ? 1 : 0;

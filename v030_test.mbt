@@ -1,0 +1,1030 @@
+///|
+/// Comprehensive black-box & adversarial test suite for v0.3.0:
+/// - Direction A: opaque TimelineEngine, read-only CalendarDate/GameTime, RulesMeta, memories_snapshot, try_add_days
+/// - Direction B: StaticEventIndex validation, O(log E + K) merge, no-batching iron law, ID collision rejection
+/// - Direction C: Weekday O(1) parity, Daily/EveryNDays/Weekly/Monthly(Skip|ClampToMonthEnd), budget guard
+/// - Direction E2: zero redundant full replay on enable_acceleration() after load()
+/// - Random Event-Source Migration Differential Test (1,000 fixed events + dynamic events across 4 splits & 16 policies)
+
+///|
+struct V3World {
+  log : Array[String]
+  cancel_b : Bool
+  spawn_b : Bool
+  tick_sum : Int32
+}
+
+///|
+#derive(Eq, Debug)
+enum V3Action {
+  Step(String, Int32)
+  FlipCancel(Bool)
+  FlipSpawn(Bool)
+}
+
+///|
+#derive(Eq, Debug)
+enum V3Event {
+  Fixed(String, Int32)
+  CancelB
+  SpawnB
+  DynB
+}
+
+///|
+#derive(Eq, Debug)
+enum V3Mem {
+  Saw(Int32)
+}
+
+///|
+enum V3Obs {
+  ReadSum
+}
+
+///|
+fn clone_v3_world(w : V3World) -> V3World {
+  let log_copy : Array[String] = []
+  for i = 0; i < w.log.length(); i = i + 1 {
+    log_copy.push(w.log[i])
+  }
+  {
+    log: log_copy,
+    cancel_b: w.cancel_b,
+    spawn_b: w.spawn_b,
+    tick_sum: w.tick_sum,
+  }
+}
+
+///|
+fn v3_equal(a : V3World, b : V3World) -> Bool {
+  a.log == b.log &&
+  a.cancel_b == b.cancel_b &&
+  a.spawn_b == b.spawn_b &&
+  a.tick_sum == b.tick_sum
+}
+
+///|
+test "v0.3 Direction A: rules_meta, memories_snapshot isolation, read-only date pattern match, and try_add_days" {
+  let origin = @timeline_engine.GameTime::new(2024, 2, 28, 10, 15).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2030, 12, 31).unwrap()
+  // Read-only pub struct supports field reading and pattern matching externally
+  let { year, month, day, hour, minute, } = origin
+  assert_eq(year, 2024)
+  assert_eq(month, 2)
+  assert_eq(day, 28)
+  assert_eq(hour, 10)
+  assert_eq(minute, 15)
+  assert_eq(origin.try_add_days(1).unwrap().format(), "2024-02-29 10:15")
+  assert_eq(origin.try_add_days(-28).unwrap().format(), "2024-01-31 10:15")
+
+  let rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v03.meta",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: Some(5),
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(_) { [] },
+    apply_event: fn(w, _ev) { { world: w, summary: "", } },
+    prepare_action: fn(_w, _at, a) {
+      Ok({ duration_minutes: 0, committed_payload: a, })
+    },
+    apply_action: fn(w, _rec) { { world: w, summary: "ok", } },
+    collect_live_memories: fn(_w, _rec) { [Saw(7)] },
+    observe_world: fn(w, _at, _o) {
+      Ok({ summary: "sum", fact_id: "s", memories: [Saw(w.tick_sum)], })
+    },
+    can_arrive: fn(_w, _at) { Ok(()) },
+  }
+  let eng = @timeline_engine.TimelineEngine::try_start(rules).unwrap()
+  let meta = eng.rules_meta()
+  assert_eq(meta.story_id, "v03.meta")
+  assert_eq(meta.rules_version, "1.0.0")
+  assert_eq(meta.origin, origin)
+  assert_eq(meta.max_date, max_d)
+  assert_eq(meta.max_jumps, Some(5))
+  assert_eq(eng.static_event_count(), 0)
+
+  let _ = eng.act(Step("a", 0)).unwrap()
+  let mems = eng.memories_snapshot()
+  assert_eq(mems, [Saw(7)])
+  // Mutating returned memories_snapshot must NOT pollute engine internals
+  mems.push(Saw(999))
+  assert_eq(eng.memories_snapshot(), [Saw(7)])
+}
+
+///|
+test "v0.3 Direction E2: enable_acceleration after load avoids redundant full replay" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 8, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 12, 31).unwrap()
+  let init_calls : Ref[Int32] = Ref(0)
+  let apply_calls : Ref[Int32] = Ref(0)
+  let ev1_at = origin.try_add_minutes(5L).unwrap()
+  let static_evs : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
+    { id: "st_1", at: ev1_at, payload: Fixed("st_1", 10), },
+  ]
+  let rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v03.e2",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: None,
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() {
+      init_calls.val = init_calls.val + 1
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(_) { [] },
+    apply_event: fn(w, ev) {
+      let nw = clone_v3_world(w)
+      match ev.payload {
+        Fixed(id, v) => {
+          nw.log.push("ev:" + id)
+          { world: { ..nw, tick_sum: nw.tick_sum + v, }, summary: id, }
+        }
+        _ => { world: nw, summary: "", }
+      }
+    },
+    prepare_action: fn(_w, _at, a) {
+      match a {
+        Step(_, d) => Ok({ duration_minutes: d, committed_payload: a, })
+        _ => Ok({ duration_minutes: 0, committed_payload: a, })
+      }
+    },
+    apply_action: fn(w, rec) {
+      apply_calls.val = apply_calls.val + 1
+      let nw = clone_v3_world(w)
+      match rec.payload {
+        Step(tag, _) => {
+          nw.log.push("act:" + tag)
+          { world: { ..nw, tick_sum: nw.tick_sum + 1, }, summary: tag, }
+        }
+        _ => { world: nw, summary: "", }
+      }
+    },
+    collect_live_memories: fn(_w, _rec) { [] },
+    observe_world: fn(w, _at, _o) {
+      Ok({ summary: "ok", fact_id: "o", memories: [Saw(w.tick_sum)], })
+    },
+    can_arrive: fn(_w, _at) { Ok(()) },
+  }
+  let src = @timeline_engine.TimelineEngine::try_start(
+    rules,
+    static_events=static_evs,
+  ).unwrap()
+  let _ = src.act(Step("s1", 10)).unwrap()
+  let _ = src.act(Step("s2", 10)).unwrap()
+  let _ = src.act(Step("s3", 10)).unwrap()
+  let saved = src.save()
+  let expected_world = src.world_snapshot()
+
+  // Reset counters right before load() + enable_acceleration()
+  init_calls.val = 0
+  apply_calls.val = 0
+  let restored = @timeline_engine.TimelineEngine::load(
+    rules,
+    saved,
+    static_events=static_evs,
+  ).unwrap()
+  assert_eq(init_calls.val, 1)
+  assert_eq(apply_calls.val, 3)
+
+  // Calling enable_acceleration immediately after load MUST NOT re-run initial_world or apply_action!
+  restored.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_v3_world),
+  )
+  assert_eq(init_calls.val, 1)
+  assert_eq(apply_calls.val, 3)
+  assert_eq(restored.acceleration_stats().full_replays, 0)
+  assert_true(restored.acceleration_stats().frontier_valid)
+  assert_true(v3_equal(restored.world_snapshot(), expected_world))
+  assert_eq(init_calls.val, 1)
+  assert_eq(apply_calls.val, 3)
+
+  // Subsequent act advances directly from adopted Frontier (only +1 apply_action, 0 initial_world!)
+  let _ = restored.act(Step("s4", 5)).unwrap()
+  assert_eq(init_calls.val, 1)
+  assert_eq(apply_calls.val, 4)
+  assert_eq(restored.world_snapshot().tick_sum, 14)
+}
+
+///|
+test "v0.3 Direction B: static validation, no-batching iron law, caller-array isolation, and ID collision rollback" {
+  let origin = @timeline_engine.GameTime::new(2025, 5, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 5, 31).unwrap()
+  let t10 = origin.try_add_minutes(10L).unwrap()
+  let before_origin = origin.try_add_minutes(-1L).unwrap()
+  let after_max = @timeline_engine.GameTime::new(2025, 6, 1, 0, 0).unwrap()
+
+  // 1. Static validation rejects at <= origin, at > max_date, and duplicate IDs
+  assert_true(
+    @timeline_engine.validate_static_events(origin, max_d, [
+      { id: "bad_origin", at: origin, payload: Fixed("x", 1), },
+    ])
+    is Err(InvalidStaticEvent(_)),
+  )
+  assert_true(
+    @timeline_engine.validate_static_events(origin, max_d, [
+      { id: "bad_before", at: before_origin, payload: Fixed("x", 1), },
+    ])
+    is Err(InvalidStaticEvent(_)),
+  )
+  assert_true(
+    @timeline_engine.validate_static_events(origin, max_d, [
+      { id: "bad_after", at: after_max, payload: Fixed("x", 1), },
+    ])
+    is Err(InvalidStaticEvent(_)),
+  )
+  assert_true(
+    @timeline_engine.validate_static_events(origin, max_d, [
+      { id: "dup", at: t10, payload: Fixed("a", 1), },
+      {
+        id: "dup",
+        at: t10.try_add_minutes(1L).unwrap(),
+        payload: Fixed("b", 2),
+      },
+    ])
+    is Err(EventIdConflict(_)),
+  )
+
+  // 2. Iron Law #1 (No Batching): static "ev_a_sta" cancels same-minute dynamic "ev_b_dyn"
+  //    before static "ev_c_sta" runs (equal-length IDs preserve a < b < c under MoonBit String Compare)
+  let cancel_rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v03.nobatch.cancel",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: None,
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(w) {
+      if w.cancel_b {
+        []
+      } else {
+        [{ id: "ev_b_dyn", at: t10, payload: DynB, }]
+      }
+    },
+    apply_event: fn(w, ev) {
+      let nw = clone_v3_world(w)
+      nw.log.push(ev.id)
+      match ev.payload {
+        CancelB => { world: { ..nw, cancel_b: true, }, summary: "cancel_b", }
+        _ => { world: nw, summary: ev.id, }
+      }
+    },
+    prepare_action: fn(_w, _at, a) {
+      Ok({ duration_minutes: 0, committed_payload: a, })
+    },
+    apply_action: fn(w, _rec) { { world: w, summary: "", } },
+    collect_live_memories: fn(_w, _rec) { [] },
+    observe_world: fn(_w, _at, _o) {
+      Ok({ summary: "", fact_id: "o", memories: [], })
+    },
+    can_arrive: fn(_w, _at) { Ok(()) },
+  }
+  let caller_static : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
+    { id: "ev_c_sta", at: t10, payload: Fixed("c", 1), },
+    { id: "ev_a_sta", at: t10, payload: CancelB, },
+  ]
+  let eng_cancel = @timeline_engine.TimelineEngine::try_start(
+    cancel_rules,
+    static_events=caller_static,
+  ).unwrap()
+  // Mutating caller's array after start must NOT affect engine's immutable static index
+  caller_static.push({ id: "ev_z_inj", at: t10, payload: Fixed("z", 99), })
+  assert_eq(eng_cancel.static_event_count(), 2)
+  let rep_cancel = eng_cancel.advance_minutes(10).unwrap()
+  assert_eq(rep_cancel.triggered_events.length(), 2)
+  assert_eq(eng_cancel.view().fired_event_ids, ["ev_a_sta", "ev_c_sta"])
+  assert_eq(eng_cancel.world_snapshot().log, ["ev_a_sta", "ev_c_sta"])
+
+  // 3. Reverse Iron Law #1: static "ev_a_sta" spawns same-minute dynamic "ev_b_dyn" BEFORE static "ev_c_sta" runs
+  let spawn_rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    ..cancel_rules,
+    story_id: "v03.nobatch.spawn",
+    scheduled_events: fn(w) {
+      if w.spawn_b {
+        [{ id: "ev_b_dyn", at: t10, payload: DynB, }]
+      } else {
+        []
+      }
+    },
+    apply_event: fn(w, ev) {
+      let nw = clone_v3_world(w)
+      nw.log.push(ev.id)
+      match ev.payload {
+        SpawnB => { world: { ..nw, spawn_b: true, }, summary: "spawn_b", }
+        _ => { world: nw, summary: ev.id, }
+      }
+    },
+  }
+  let eng_spawn = @timeline_engine.TimelineEngine::try_start(spawn_rules, static_events=[
+    { id: "ev_c_sta", at: t10, payload: Fixed("c", 1), },
+    { id: "ev_a_sta", at: t10, payload: SpawnB, },
+  ]).unwrap()
+  let _ = eng_spawn.advance_minutes(10).unwrap()
+  assert_eq(eng_spawn.view().fired_event_ids, [
+    "ev_a_sta", "ev_b_dyn", "ev_c_sta",
+  ])
+
+  // 4. Iron Law #2: Runtime static/dynamic ID collision aborts transaction with ZERO state pollution
+  let collide_rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    ..cancel_rules,
+    story_id: "v03.collide",
+    scheduled_events: fn(w) {
+      if w.spawn_b {
+        // Collides with static event "c_static"!
+        [{ id: "c_static", at: t10, payload: DynB, }]
+      } else {
+        []
+      }
+    },
+    apply_action: fn(w, rec) {
+      let nw = clone_v3_world(w)
+      match rec.payload {
+        FlipSpawn(flag) => { world: { ..nw, spawn_b: flag, }, summary: "flip", }
+        _ => { world: nw, summary: "", }
+      }
+    },
+  }
+  let collide_static : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
+    { id: "c_static", at: t10, payload: Fixed("c", 1), },
+  ]
+  assert_true(
+    @timeline_engine.validate_rules_and_events(
+      collide_rules,
+      static_events=collide_static,
+    )
+    is Ok(_),
+  )
+  let eng_col = @timeline_engine.TimelineEngine::try_start(
+    collide_rules,
+    static_events=collide_static,
+  ).unwrap()
+  eng_col.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_v3_world),
+  )
+  let _ = eng_col.act(FlipSpawn(true)).unwrap()
+  let before_clock = eng_col.clock_status()
+  let before_world = eng_col.world_snapshot()
+  // Advancing triggers collision -> Err(EventIdConflict(_)) and ZERO mutation!
+  assert_true(eng_col.advance_minutes(10) is Err(EventIdConflict(_)))
+  assert_eq(eng_col.clock_status(), before_clock)
+  assert_true(v3_equal(eng_col.world_snapshot(), before_world))
+  assert_true(eng_col.jump_to_ymd(2025, 5, 2) is Err(EventIdConflict(_)))
+  assert_eq(eng_col.clock_status(), before_clock)
+}
+
+///|
+test "v0.3 Direction C: Weekday O(1) parity and Recurrence (Daily/EveryNDays/Weekly/Monthly/Budget)" {
+  // Known historical & boundary weekdays
+  assert_eq(
+    @timeline_engine.CalendarDate::new(1, 1, 1).unwrap().weekday(),
+    @timeline_engine.Weekday::Mon,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::new(1970, 1, 1).unwrap().weekday(),
+    @timeline_engine.Weekday::Thu,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::new(2000, 2, 29).unwrap().weekday(),
+    @timeline_engine.Weekday::Tue,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::new(2012, 7, 28).unwrap().weekday(),
+    @timeline_engine.Weekday::Sat,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::new(2024, 2, 29).unwrap().weekday(),
+    @timeline_engine.Weekday::Thu,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::new(2026, 7, 28).unwrap().weekday(),
+    @timeline_engine.Weekday::Tue,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::new(2026, 12, 25).unwrap().weekday(),
+    @timeline_engine.Weekday::Fri,
+  )
+  assert_eq(
+    @timeline_engine.CalendarDate::new(9999, 12, 31).unwrap().weekday(),
+    @timeline_engine.Weekday::Fri,
+  )
+
+  // Daily == EveryNDays(1)
+  let d1 = @timeline_engine.CalendarDate::new(2026, 7, 1).unwrap()
+  let d10 = @timeline_engine.CalendarDate::new(2026, 7, 10).unwrap()
+  let daily_evs = @timeline_engine.generate_recurring_events({
+    rule_id: "r",
+    pattern: Daily,
+    start_date: d1,
+    end_date: d10,
+    hour: 9,
+    minute: 0,
+    payload: fn(_) { 1 },
+  }).unwrap()
+  let every1_evs = @timeline_engine.generate_recurring_events({
+    rule_id: "r",
+    pattern: EveryNDays(1),
+    start_date: d1,
+    end_date: d10,
+    hour: 9,
+    minute: 0,
+    payload: fn(_) { 1 },
+  }).unwrap()
+  assert_eq(daily_evs.length(), 10)
+  assert_eq(daily_evs, every1_evs)
+
+  // EveryNDays(3) sub-window preserves phase anchored at rule.start_date (2026-07-01 -> 1, 4, 7, 10)
+  let win_evs = @timeline_engine.generate_recurring_events_in_window(
+    {
+      rule_id: "step3",
+      pattern: EveryNDays(3),
+      start_date: d1,
+      end_date: d10,
+      hour: 12,
+      minute: 30,
+      payload: fn(_) { 3 },
+    },
+    @timeline_engine.CalendarDate::new(2026, 7, 3).unwrap(),
+    @timeline_engine.CalendarDate::new(2026, 7, 9).unwrap(),
+  ).unwrap()
+  assert_eq(win_evs.length(), 2)
+  assert_eq(win_evs[0].at.format(), "2026-07-04 12:30")
+  assert_eq(win_evs[1].at.format(), "2026-07-07 12:30")
+
+  // Weekly deduplicates duplicate weekday entries
+  let wk_evs = @timeline_engine.generate_recurring_events({
+    rule_id: "wk",
+    pattern: Weekly([Mon, Sat, Sat]),
+    start_date: @timeline_engine.CalendarDate::new(2012, 7, 23).unwrap(),
+    end_date: @timeline_engine.CalendarDate::new(2012, 7, 29).unwrap(),
+    hour: 14,
+    minute: 0,
+    payload: fn(_) { 7 },
+  }).unwrap()
+  assert_eq(wk_evs.length(), 2)
+  assert_eq(wk_evs[0].at.format(), "2012-07-23 14:00")
+  assert_eq(wk_evs[1].at.format(), "2012-07-28 14:00")
+
+  // Monthly(31, ClampToMonthEnd): Jan 31 -> Feb 29 (2024 leap) -> Mar 31 -> Apr 30 -> May 31 (ZERO drift!)
+  let clamp_evs = @timeline_engine.generate_recurring_events({
+    rule_id: "m31",
+    pattern: Monthly(31, ClampToMonthEnd),
+    start_date: @timeline_engine.CalendarDate::new(2024, 1, 1).unwrap(),
+    end_date: @timeline_engine.CalendarDate::new(2024, 5, 31).unwrap(),
+    hour: 18,
+    minute: 0,
+    payload: fn(_) { 31 },
+  }).unwrap()
+  assert_eq(clamp_evs.length(), 5)
+  assert_eq(clamp_evs[0].at.format(), "2024-01-31 18:00")
+  assert_eq(clamp_evs[1].at.format(), "2024-02-29 18:00")
+  assert_eq(clamp_evs[2].at.format(), "2024-03-31 18:00")
+  assert_eq(clamp_evs[3].at.format(), "2024-04-30 18:00")
+  assert_eq(clamp_evs[4].at.format(), "2024-05-31 18:00")
+
+  // Monthly(31, Skip) on non-leap 2025: Jan 31, Mar 31, May 31 only
+  let skip_evs = @timeline_engine.generate_recurring_events({
+    rule_id: "m31s",
+    pattern: Monthly(31, Skip),
+    start_date: @timeline_engine.CalendarDate::new(2025, 1, 1).unwrap(),
+    end_date: @timeline_engine.CalendarDate::new(2025, 5, 31).unwrap(),
+    hour: 18,
+    minute: 0,
+    payload: fn(_) { 31 },
+  }).unwrap()
+  assert_eq(skip_evs.length(), 3)
+  assert_eq(skip_evs[0].at.format(), "2025-01-31 18:00")
+  assert_eq(skip_evs[1].at.format(), "2025-03-31 18:00")
+  assert_eq(skip_evs[2].at.format(), "2025-05-31 18:00")
+
+  // Explicit budget protection: exact budget passes, budget-1 rejects (never silently truncates!),
+  // and 8000-year range rejects immediately without hanging.
+  assert_true(
+    @timeline_engine.generate_recurring_events(
+      {
+        rule_id: "cap",
+        pattern: Daily,
+        start_date: d1,
+        end_date: d10,
+        hour: 8,
+        minute: 0,
+        payload: fn(_) { 1 },
+      },
+      max_events=10,
+    )
+    is Ok(_),
+  )
+  assert_true(
+    @timeline_engine.generate_recurring_events(
+      {
+        rule_id: "cap",
+        pattern: Daily,
+        start_date: d1,
+        end_date: d10,
+        hour: 8,
+        minute: 0,
+        payload: fn(_) { 1 },
+      },
+      max_events=9,
+    )
+    is Err(RecurrenceBudgetExceeded(_)),
+  )
+  assert_true(
+    @timeline_engine.generate_recurring_events(
+      {
+        rule_id: "huge",
+        pattern: Daily,
+        start_date: @timeline_engine.CalendarDate::new(1, 1, 1).unwrap(),
+        end_date: @timeline_engine.CalendarDate::new(9999, 12, 31).unwrap(),
+        hour: 0,
+        minute: 0,
+        payload: fn(_) { 1 },
+      },
+      max_events=5,
+    )
+    is Err(RecurrenceBudgetExceeded(_)),
+  )
+}
+
+///|
+/// Deterministic PRNG for Random Event-Source Migration Differential Test.
+fn v3_lcg(seed : Ref[Int64]) -> Int32 {
+  seed.val = (seed.val * 1103515245L + 12345L) & 0x7FFFFFFFL
+  (seed.val >> 16).to_int()
+}
+
+///|
+/// 阿吉's v0.3.0 Acceptance Gate: Random Event-Source Migration Differential Test.
+/// Splits 1,000 fixed events across 4 engines (0/1000 pure dynamic, 1000/0 pure static,
+/// 500/500 half split, random seeded split) alongside world-dependent dynamic events,
+/// running identical randomized actions, jumps, rewinds, cache drops, and save/load
+/// across all 16 EnginePolicy combinations + 9999-12-31 23:59 boundary.
+test "v0.3 gate: random event-source migration across 1000 fixed + dynamic events and 16 policies" {
+  let origin = @timeline_engine.GameTime::new(2025, 1, 1, 8, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2025, 6, 30).unwrap()
+  let fixed_all : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  let seed : Ref[Int64] = Ref(20260300L)
+
+  // 1,000 fixed events distributed across Jan..May (4-way same-minute ties every 12h -> ~125 days)
+  for i = 0; i < 1000; i = i + 1 {
+    let min_offset = i / 4 * 720 + 5
+    let at = origin.try_add_minutes(min_offset.to_int64()).unwrap()
+    let id = "fx_" + (1000 + i).to_string()
+    fixed_all.push({ id, at, payload: Fixed(id, i % 7 + 1), })
+  }
+
+  let split_500_st : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  let split_500_dy : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  let split_rnd_st : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  let split_rnd_dy : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  for i = 0; i < fixed_all.length(); i = i + 1 {
+    let ev = fixed_all[i]
+    if i % 2 == 0 {
+      split_500_st.push(ev)
+    } else {
+      split_500_dy.push(ev)
+    }
+    if v3_lcg(seed) % 2 == 0 {
+      split_rnd_st.push(ev)
+    } else {
+      split_rnd_dy.push(ev)
+    }
+  }
+
+  let dyn_at_1 = origin.try_add_minutes(150L).unwrap()
+  let dyn_at_2 = origin.try_add_minutes(400L).unwrap()
+
+  let make_rules = fn(
+    policy : @timeline_engine.EnginePolicy,
+    dyn_fixed : Array[@timeline_engine.ScheduledEvent[V3Event]],
+  ) -> @timeline_engine.StoryRules[V3World, V3Action, V3Event, V3Mem, V3Obs] {
+    {
+      story_id: "v03.migrate",
+      rules_version: "1.0.0",
+      origin,
+      max_date: max_d,
+      max_jumps: None,
+      policy,
+      initial_world: fn() {
+        { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+      },
+      scheduled_events: fn(w) {
+        let out : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+        for i = 0; i < dyn_fixed.length(); i = i + 1 {
+          out.push(dyn_fixed[i])
+        }
+        // Truly world-dependent dynamic events always remain in dynamic source
+        if !w.cancel_b {
+          out.push({ id: "dyn_cond_1", at: dyn_at_1, payload: DynB, })
+        }
+        if w.spawn_b {
+          out.push({ id: "dyn_cond_2", at: dyn_at_2, payload: DynB, })
+        }
+        out
+      },
+      apply_event: fn(w, ev) {
+        let nw = clone_v3_world(w)
+        match ev.payload {
+          Fixed(id, v) => {
+            nw.log.push(id)
+            { world: { ..nw, tick_sum: nw.tick_sum + v, }, summary: id, }
+          }
+          DynB => {
+            nw.log.push(ev.id)
+            { world: { ..nw, tick_sum: nw.tick_sum + 100, }, summary: ev.id, }
+          }
+          _ => { world: nw, summary: "", }
+        }
+      },
+      prepare_action: fn(_w, _at, a) {
+        match a {
+          Step(_, d) => Ok({ duration_minutes: d, committed_payload: a, })
+          _ => Ok({ duration_minutes: 0, committed_payload: a, })
+        }
+      },
+      apply_action: fn(w, rec) {
+        let nw = clone_v3_world(w)
+        match rec.payload {
+          Step(tag, _) => {
+            nw.log.push("act:" + tag)
+            { world: { ..nw, tick_sum: nw.tick_sum + 3, }, summary: tag, }
+          }
+          FlipCancel(f) => {
+            nw.log.push("cancel:" + f.to_string())
+            { world: { ..nw, cancel_b: f, }, summary: "cancel", }
+          }
+          FlipSpawn(f) => {
+            nw.log.push("spawn:" + f.to_string())
+            { world: { ..nw, spawn_b: f, }, summary: "spawn", }
+          }
+        }
+      },
+      collect_live_memories: fn(w, _rec) { [Saw(w.tick_sum % 13)] },
+      observe_world: fn(w, _at, _o) {
+        Ok({ summary: "s", fact_id: "f", memories: [Saw(w.tick_sum % 17)], })
+      },
+      can_arrive: fn(_w, _at) { Ok(()) },
+    }
+  }
+
+  let orders : Array[@timeline_engine.SameMinuteOrder] = [
+    AutoEventsFirst,
+    ActionsFirst,
+  ]
+  let same_days : Array[@timeline_engine.SameDayJumpPolicy] = [NoOp, Reject]
+  let before_origins : Array[@timeline_engine.BeforeOriginPolicy] = [
+    Unreachable,
+    ClampToOrigin,
+  ]
+  let completions : Array[@timeline_engine.ActionCompletionPolicy] = [
+    ApplyAtCompletion,
+    ApplyAtStart,
+  ]
+
+  let mut p_idx = 0
+  for oi = 0; oi < orders.length(); oi = oi + 1 {
+    for si = 0; si < same_days.length(); si = si + 1 {
+      for bi = 0; bi < before_origins.length(); bi = bi + 1 {
+        for ci = 0; ci < completions.length(); ci = ci + 1 {
+          let policy : @timeline_engine.EnginePolicy = {
+            same_minute_order: orders[oi],
+            same_day_jump: same_days[si],
+            before_origin: before_origins[bi],
+            action_completion: completions[ci],
+          }
+          let r0 = make_rules(policy, fixed_all)
+          let r1 = make_rules(policy, [])
+          let r2 = make_rules(policy, split_500_dy)
+          let r3 = make_rules(policy, split_rnd_dy)
+
+          let e0 = @timeline_engine.TimelineEngine::try_start(r0).unwrap()
+          let e1 = @timeline_engine.TimelineEngine::try_start(
+            r1,
+            static_events=fixed_all,
+          ).unwrap()
+          let e2 = @timeline_engine.TimelineEngine::try_start(
+            r2,
+            static_events=split_500_st,
+          ).unwrap()
+          let e3 = @timeline_engine.TimelineEngine::try_start(
+            r3,
+            static_events=split_rnd_st,
+          ).unwrap()
+
+          // Enable acceleration with varied checkpoint intervals on e1/e2/e3 while keeping e0 uncached oracle!
+          e1.enable_acceleration(
+            @timeline_engine.AccelerationOptions::new(
+              clone_v3_world,
+              checkpoint_interval=2,
+              max_checkpoints=4,
+            ),
+          )
+          e2.enable_acceleration(
+            @timeline_engine.AccelerationOptions::new(
+              clone_v3_world,
+              checkpoint_interval=3,
+              max_checkpoints=2,
+            ),
+          )
+          e3.enable_acceleration(
+            @timeline_engine.AccelerationOptions::new(
+              clone_v3_world,
+              checkpoint_interval=1,
+              max_checkpoints=3,
+            ),
+          )
+
+          let engs = [e0, e1, e2, e3]
+          for step = 0; step < 24; step = step + 1 {
+            // Randomly destroy/toggle cache on e2 and e3 BEFORE each op
+            let chaos = v3_lcg(seed) % 6
+            if chaos == 0 {
+              e3.clear_checkpoints()
+            } else if chaos == 1 {
+              let _ = e3.drop_checkpoint_at(0)
+            } else if chaos == 2 {
+              e3.disable_acceleration()
+            } else if chaos == 3 {
+              e3.enable_acceleration(
+                @timeline_engine.AccelerationOptions::new(
+                  clone_v3_world,
+                  checkpoint_interval=1,
+                  max_checkpoints=3,
+                ),
+              )
+            } else if chaos == 4 {
+              let _ = e2.drop_checkpoint_at(0)
+            }
+
+            let op = v3_lcg(seed) % 6
+            let arg_dur = v3_lcg(seed) % 4 * 37
+            let arg_flag = v3_lcg(seed) % 2 == 0
+            let arg_adv = v3_lcg(seed) % 120 + 1
+            let arg_day = v3_lcg(seed) % 12 + 1
+            let step_tag = "w" + p_idx.to_string() + "_" + step.to_string()
+
+            let reps : Array[
+              Result[
+                @timeline_engine.StepReport[V3Action, V3Mem],
+                @timeline_engine.EngineError,
+              ],
+            ] = []
+            for k = 0; k < engs.length(); k = k + 1 {
+              let e = engs[k]
+              let r = if op == 0 {
+                e.act(Step(step_tag, arg_dur))
+              } else if op == 1 {
+                e.act(FlipCancel(arg_flag))
+              } else if op == 2 {
+                e.act(FlipSpawn(arg_flag))
+              } else if op == 3 {
+                e.advance_minutes(arg_adv)
+              } else if op == 4 {
+                e.jump_to_ymd(2025, 1, arg_day)
+              } else {
+                let _ = e.observe(ReadSum)
+                e.advance_minutes(0)
+              }
+              reps.push(r)
+            }
+
+            let v0 = e0.view()
+            for k = 1; k < engs.length(); k = k + 1 {
+              assert_eq(reps[k], reps[0])
+              let vk = engs[k].view()
+              assert_true(v3_equal(vk.world, v0.world))
+              assert_eq(vk.current_time, v0.current_time)
+              assert_eq(vk.fired_event_ids, v0.fired_event_ids)
+              assert_eq(vk.active_actions, v0.active_actions)
+              assert_eq(vk.memories, v0.memories)
+              assert_eq(vk.jumps_used, v0.jumps_used)
+              assert_eq(engs[k].save(), e0.save())
+            }
+          }
+
+          // Also run a deterministic dense sequence hitting same-minute ties, rewinds & dynamic flips
+          let sync_ops : Array[(Int32, Int32)] = [
+            (0, 0),
+            (1, 37),
+            (2, 1),
+            (3, 120),
+            (4, 1),
+            (0, 74),
+            (5, 5),
+            (5, 1),
+            (2, 0),
+            (1, 0),
+            (5, 8),
+            (5, 2),
+            (3, 500),
+            (5, 1),
+          ]
+          for si2 = 0; si2 < sync_ops.length(); si2 = si2 + 1 {
+            let (kind, arg) = sync_ops[si2]
+            if si2 % 3 == 0 {
+              let _ = e2.drop_checkpoint_at(0)
+              e3.clear_checkpoints()
+            }
+            let reps : Array[
+              Result[
+                @timeline_engine.StepReport[V3Action, V3Mem],
+                @timeline_engine.EngineError,
+              ],
+            ] = []
+            for k = 0; k < engs.length(); k = k + 1 {
+              let e = engs[k]
+              let r = if kind == 0 {
+                e.act(
+                  Step("s" + p_idx.to_string() + "_" + si2.to_string(), arg),
+                )
+              } else if kind == 1 {
+                e.advance_minutes(arg)
+              } else if kind == 2 {
+                e.act(FlipCancel(arg == 1))
+              } else if kind == 3 {
+                e.act(FlipSpawn(true))
+              } else if kind == 4 {
+                let _ = e.observe(ReadSum)
+                e.advance_minutes(0)
+              } else {
+                e.jump_to_ymd(2025, 1, arg)
+              }
+              reps.push(r)
+            }
+            let v0 = e0.view()
+            for k = 1; k < engs.length(); k = k + 1 {
+              assert_eq(reps[k], reps[0])
+              let vk = engs[k].view()
+              assert_true(v3_equal(vk.world, v0.world))
+              assert_eq(vk.current_time, v0.current_time)
+              assert_eq(vk.fired_event_ids, v0.fired_event_ids)
+              assert_eq(vk.active_actions, v0.active_actions)
+              assert_eq(vk.memories, v0.memories)
+              assert_eq(vk.jumps_used, v0.jumps_used)
+              assert_eq(engs[k].save(), e0.save())
+            }
+          }
+
+          // Final full sweep to 2025-05-31 so ALL 1,000 fixed events fire & compare identically across all 4 engines!
+          let sweep_reps = [
+            e0.jump_to_ymd(2025, 5, 31),
+            e1.jump_to_ymd(2025, 5, 31),
+            e2.jump_to_ymd(2025, 5, 31),
+            e3.jump_to_ymd(2025, 5, 31),
+          ]
+          let v0_end = e0.view()
+          assert_true(v0_end.fired_event_ids.length() >= 1000)
+          for k = 1; k < engs.length(); k = k + 1 {
+            assert_eq(sweep_reps[k], sweep_reps[0])
+            let vk = engs[k].view()
+            assert_true(v3_equal(vk.world, v0_end.world))
+            assert_eq(vk.fired_event_ids, v0_end.fired_event_ids)
+          }
+
+          // Cross-verify save -> load parity for all 4 event-source splits!
+          let s_final = e0.save()
+          let l1 = @timeline_engine.TimelineEngine::load(
+            r1,
+            s_final,
+            static_events=fixed_all,
+          ).unwrap()
+          let l2 = @timeline_engine.TimelineEngine::load(
+            r2,
+            s_final,
+            static_events=split_500_st,
+          ).unwrap()
+          let l3 = @timeline_engine.TimelineEngine::load(
+            r3,
+            s_final,
+            static_events=split_rnd_st,
+          ).unwrap()
+          assert_true(v3_equal(l1.world_snapshot(), v0_end.world))
+          assert_true(v3_equal(l2.world_snapshot(), v0_end.world))
+          assert_true(v3_equal(l3.world_snapshot(), v0_end.world))
+          assert_eq(l1.view().fired_event_ids, v0_end.fired_event_ids)
+          assert_eq(l2.view().fired_event_ids, v0_end.fired_event_ids)
+          assert_eq(l3.view().fired_event_ids, v0_end.fired_event_ids)
+          p_idx = p_idx + 1
+        }
+      }
+    }
+  }
+}
+
+///|
+test "v0.3 gate: static + dynamic mixed events at 9999-12-31 23:59 boundary" {
+  let origin = @timeline_engine.GameTime::new(9999, 12, 31, 23, 50).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(9999, 12, 31).unwrap()
+  let t_end = @timeline_engine.GameTime::new(9999, 12, 31, 23, 59).unwrap()
+  let rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v03.max9999",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: None,
+    policy: {
+      ..@timeline_engine.EnginePolicy::default(),
+      same_minute_order: ActionsFirst,
+    },
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(w) {
+      if w.spawn_b {
+        [{ id: "z_dyn_9999", at: t_end, payload: DynB, }]
+      } else {
+        []
+      }
+    },
+    apply_event: fn(w, ev) {
+      let nw = clone_v3_world(w)
+      nw.log.push(ev.id)
+      { world: nw, summary: ev.id, }
+    },
+    prepare_action: fn(_w, _at, a) {
+      Ok({ duration_minutes: 0, committed_payload: a, })
+    },
+    apply_action: fn(w, rec) {
+      let nw = clone_v3_world(w)
+      match rec.payload {
+        FlipSpawn(f) => {
+          nw.log.push("act:spawn")
+          { world: { ..nw, spawn_b: f, }, summary: "spawn", }
+        }
+        _ => { world: nw, summary: "", }
+      }
+    },
+    collect_live_memories: fn(_w, _rec) { [] },
+    observe_world: fn(_w, _at, _o) {
+      Ok({ summary: "", fact_id: "o", memories: [], })
+    },
+    can_arrive: fn(_w, _at) { Ok(()) },
+  }
+  let st_evs : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
+    { id: "a_static_9999", at: t_end, payload: Fixed("a", 1), },
+  ]
+  let eng = @timeline_engine.TimelineEngine::try_start(
+    rules,
+    static_events=st_evs,
+  ).unwrap()
+  eng.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_v3_world),
+  )
+  let _ = eng.advance_minutes(9).unwrap()
+  assert_eq(eng.view().fired_event_ids, ["a_static_9999"])
+  // Zero-duration action at 9999-12-31 23:59 spawns a dynamic event at the SAME minute:
+  // must NOT fire retroactively on view() or load()!
+  let _ = eng.act(FlipSpawn(true)).unwrap()
+  assert_eq(eng.view().fired_event_ids, ["a_static_9999"])
+  let reloaded = @timeline_engine.TimelineEngine::load(
+    rules,
+    eng.save(),
+    static_events=st_evs,
+  ).unwrap()
+  assert_eq(reloaded.view().fired_event_ids, ["a_static_9999"])
+  assert_eq(reloaded.world_snapshot().log, ["a_static_9999", "act:spawn"])
+}

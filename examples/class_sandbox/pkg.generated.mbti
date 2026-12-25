@@ -1,0 +1,198 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/examples/class_sandbox"
+
+import {
+  "linbei566/timeline_engine",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn clone_sandbox_world(SandboxWorld) -> SandboxWorld
+
+pub fn contact_code(ContactId) -> String
+
+pub fn contact_name(ContactId) -> String
+
+pub let current_sandbox_rules_version : String
+
+pub fn decode_sandbox_save_json(String) -> Result[@timeline_engine.SaveData[SandboxAction, SandboxMemory], @timeline_engine.EngineError]
+
+pub fn encode_sandbox_save_json(@timeline_engine.SaveData[SandboxAction, SandboxMemory]) -> String
+
+pub fn estimate_sandbox_world_units(SandboxWorld) -> Int64
+
+pub fn is_well_formed_utf16(String) -> Bool
+
+pub fn load_sandbox_from_json(String, config? : SandboxConfig, enable_accel? : Bool) -> Result[@timeline_engine.TimelineEngine[SandboxWorld, SandboxAction, SandboxEvent, SandboxMemory, SandboxObservation], @timeline_engine.EngineError]
+
+pub let max_capsule_chars : Int32
+
+pub let max_sandbox_actions : Int32
+
+pub let max_sandbox_memories : Int32
+
+pub let max_sandbox_save_chars : Int32
+
+pub fn parse_contact_code(String) -> ContactId?
+
+pub fn parse_secret_code(String) -> SecretKind?
+
+pub fn parse_topic_code(String) -> TalkTopic?
+
+pub fn public_capsule_card_text(SandboxWorld, ContactId) -> String
+
+pub fn sandbox_debt_code(SandboxColaDebt) -> String
+
+pub fn sandbox_static_events() -> Array[@timeline_engine.ScheduledEvent[SandboxEvent]]
+
+pub fn sandbox_story_rules(config? : SandboxConfig) -> @timeline_engine.StoryRules[SandboxWorld, SandboxAction, SandboxEvent, SandboxMemory, SandboxObservation]
+
+pub fn sanitize_utf16(String) -> String
+
+pub fn secret_code(SecretKind) -> String
+
+pub fn secret_label(SecretKind) -> String
+
+pub fn start_sandbox_session(config? : SandboxConfig, enable_accel? : Bool) -> @timeline_engine.TimelineEngine[SandboxWorld, SandboxAction, SandboxEvent, SandboxMemory, SandboxObservation]
+
+pub fn synthesize_desktop_memo(SandboxWorld, @timeline_engine.GameTime, Int32) -> Array[String]
+
+pub fn topic_code(TalkTopic) -> String
+
+pub fn weekday_zh(@timeline_engine.Weekday) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum ContactId {
+  Group
+  Monitor
+  BestFriend
+  DeskMate
+  Teacher
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SandboxAction {
+  Talk(ContactId, TalkTopic)
+  ForwardMessage(String, ContactId)
+  Poke(ContactId)
+  UseMemory(SecretKind, ContactId)
+  WriteCapsule(String, Array[SecretKind])
+  SealCapsule
+  StartColaBet
+  SleepMinutes(Int32)
+  SleepDays(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SandboxCapsuleStatus {
+  Open
+  Sealed
+  Expired
+  Public
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SandboxColaDebt {
+  NoDebt
+  DeskMateOwesPlayer
+  PlayerOwesDeskMate
+}
+
+pub(all) struct SandboxConfig {
+  max_jumps : Int32?
+  max_date : @timeline_engine.CalendarDate
+  policy : @timeline_engine.EnginePolicy
+}
+pub fn SandboxConfig::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SandboxEvent {
+  AfternoonReminder
+  EveningInvite
+  EveningLeft
+  DeadlineSeal
+  NextDayBuzz
+  SummerCheckIn(String)
+  PublicWallOpens
+  ColaBetSettles
+  BestFriendConfessionReveals
+  ProphetUproar
+  TeacherHomeworkRaid
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SandboxMemory {
+  KnownSecret(SecretKind)
+  SawPublicCapsule(ContactId, String)
+  SawColaOutcome(SandboxColaDebt)
+  WitnessedTimelineTag(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SandboxMessage {
+  id : String
+  room : ContactId
+  at : @timeline_engine.GameTime
+  sender : String
+  text : String
+  forwarded_from : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SandboxObservation {
+  InspectPublicCapsule(ContactId)
+  ReadDesktopMemo
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SandboxWorld {
+  capsule_status : SandboxCapsuleStatus
+  public_wall_open : Bool
+  player_capsule_text : String
+  player_embedded_secrets : Array[SecretKind]
+  bet_placed : Bool
+  cola_debt : SandboxColaDebt
+  asked_dm_in_this_timeline : Bool
+  sealed_after_asking_dm : Bool
+  bf_exposed_to_teacher : Bool
+  bf_exposed_to_group : Bool
+  bf_confession_cancelled : Bool
+  dm_teased_in_group : Bool
+  forwarded_echo : Bool
+  teacher_touched : Bool
+  prophet_shows_in_group : Int32
+  poke_group : Int32
+  poke_monitor : Int32
+  poke_best_friend : Int32
+  poke_desk_mate : Int32
+  poke_teacher : Int32
+  teacher_raid_at : @timeline_engine.GameTime?
+  teacher_raid_fired : Bool
+  bf_confession_revealed : Bool
+  prophet_uproar_fired : Bool
+  summer_log_days : Int32
+  next_msg_id : Int32
+  messages : Array[SandboxMessage]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SecretKind {
+  DeskMateFruit
+  BestFriendConfess
+  MonitorDream
+  TeacherWarmth
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TalkTopic {
+  SayHi
+  ProbeSecret
+  Tease
+}
+
+// Type aliases
+
+// Traits

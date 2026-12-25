@@ -1,0 +1,135 @@
+///|
+/// Acceptance tests for the v0.3.0 High-Freedom 2012 Class Time Capsule Micro-Sandbox.
+
+///|
+test "class_sandbox: static event count, Saturday weekday, pre-unlock countdown, and genuine cancellation" {
+  let eng = @class_sandbox.start_sandbox_session()
+  // 6 fixed milestone events + 14 daily summer check-in recurring events = 20 static events
+  assert_eq(eng.static_event_count(), 20)
+  let t0 = eng.clock_status().current_time
+  assert_eq(t0.format(), "2012-07-28 14:00")
+  assert_eq(t0.weekday(), @engine.Weekday::Sat)
+
+  // Jumping straight to 2026-07-28 at 14:00 arrives 30 minutes BEFORE 14:30 public reveal!
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_eq(eng.clock_status().current_time.format(), "2026-07-28 14:00")
+  assert_eq(eng.clock_status().current_time.weekday(), @engine.Weekday::Tue)
+  assert_false(eng.world_snapshot().public_wall_open)
+  assert_true(eng.observe(InspectPublicCapsule(BestFriend)) is Err(_))
+
+  // Waiting 40 minutes crosses 14:30 public reveal + 14:35 BestFriend confession!
+  let rep = eng.act(SleepMinutes(40)).unwrap()
+  assert_true(eng.world_snapshot().public_wall_open)
+  assert_true(eng.world_snapshot().bf_confession_revealed)
+  assert_true(eng.view().fired_event_ids.contains("dyn_bf_confession_reveal"))
+  assert_true(rep.triggered_events.length() >= 2)
+  // Observe BestFriend & Teacher capsules -> acquires Layer 2 memories
+  assert_true(eng.observe(InspectPublicCapsule(BestFriend)) is Ok(_))
+  assert_true(eng.observe(InspectPublicCapsule(Teacher)) is Ok(_))
+  assert_true(eng.observe(InspectPublicCapsule(Monitor)) is Ok(_))
+  assert_true(eng.observe(InspectPublicCapsule(DeskMate)) is Ok(_))
+  assert_true(eng.memories_snapshot().contains(KnownSecret(DeskMateFruit)))
+  assert_true(eng.memories_snapshot().contains(KnownSecret(TeacherWarmth)))
+
+  // Rewind to 2012-07-27 -> ClampToOrigin lands cleanly back at 2012-07-28 14:00 with ALL memories intact!
+  assert_true(eng.jump_to_ymd(2012, 7, 27) is Ok(_))
+  assert_eq(eng.clock_status().current_time.format(), "2012-07-28 14:00")
+  assert_false(eng.world_snapshot().public_wall_open)
+  assert_true(eng.memories_snapshot().contains(KnownSecret(DeskMateFruit)))
+
+  // Forward BestFriend's secret confession directly to Teacher!
+  assert_true(eng.act(ForwardMessage("m_bf_1", Teacher)) is Ok(_))
+  assert_true(eng.world_snapshot().bf_exposed_to_teacher)
+  assert_true(eng.world_snapshot().bf_confession_cancelled)
+
+  // Jump back to 2026-07-28 and pass 45 minutes: dyn_bf_confession_reveal is GENUINELY CANCELLED (absent from fired_event_ids!)
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_true(eng.act(SleepMinutes(45)) is Ok(_))
+  assert_true(eng.world_snapshot().public_wall_open)
+  assert_false(eng.world_snapshot().bf_confession_revealed)
+  assert_false(eng.view().fired_event_ids.contains("dyn_bf_confession_reveal"))
+}
+
+///|
+test "class_sandbox: emergent multi-verb stacking (poke teacher 3x + prophecy book + cola bet + echo)" {
+  let eng = @class_sandbox.start_sandbox_session()
+  // 1. Poke Teacher 3 times -> schedules dynamic homework raid +15 min later
+  assert_true(eng.act(Poke(Teacher)) is Ok(_))
+  assert_true(eng.act(Poke(Teacher)) is Ok(_))
+  assert_true(eng.act(Poke(Teacher)) is Ok(_))
+  assert_eq(eng.world_snapshot().poke_teacher, 3)
+  assert_true(eng.world_snapshot().teacher_raid_at is Some(_))
+  assert_true(eng.act(SleepMinutes(20)) is Ok(_))
+  assert_true(eng.world_snapshot().teacher_raid_fired)
+  assert_true(eng.view().fired_event_ids.contains("dyn_teacher_homework_raid"))
+
+  // 2. Forward DeskMate's own message right back to her (self-echo!)
+  assert_true(eng.act(ForwardMessage("m_dm_1", DeskMate)) is Ok(_))
+  assert_true(eng.world_snapshot().forwarded_echo)
+
+  // 3. Use future TeacherWarmth secret directly on Teacher
+  assert_true(eng.act(UseMemory(TeacherWarmth, Teacher)) is Ok(_))
+  assert_true(eng.world_snapshot().teacher_touched)
+
+  // 4. Write《2026 预言书》with 3 secrets + seal + Cola Bet (without asking DeskMate in this timeline!)
+  assert_true(
+    eng.act(
+      WriteCapsule("致2026年的全班：芒果干管够！", [
+        DeskMateFruit,
+        MonitorDream,
+        TeacherWarmth,
+      ]),
+    )
+    is Ok(_),
+  )
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  assert_true(eng.act(StartColaBet) is Ok(_))
+
+  // Jump to 2026-07-28 (clock is already past 14:40 -> all 2026 events fire together!)
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  let w = eng.world_snapshot()
+  assert_true(w.public_wall_open)
+  assert_eq(w.cola_debt, DeskMateOwesPlayer)
+  assert_true(w.prophet_uproar_fired)
+  assert_true(w.teacher_raid_fired)
+  assert_true(w.teacher_touched)
+  assert_true(w.forwarded_echo)
+
+  // Dynamic 2026 desktop memo reflects ALL stacked consequences without a single meta-popup
+  let memo = @class_sandbox.synthesize_desktop_memo(
+    w,
+    eng.clock_status().current_time,
+    eng.clock_status().jumps_used,
+  )
+  assert_true(memo.length() >= 5)
+
+  // Save/load JSON roundtrip preserves everything and enables acceleration with 0 extra full replay (E2!)
+  let raw = @class_sandbox.encode_sandbox_save_json(eng.save())
+  let loaded = @class_sandbox.load_sandbox_from_json(raw).unwrap()
+  assert_eq(loaded.save(), eng.save())
+  assert_eq(loaded.world_snapshot(), w)
+  assert_eq(loaded.acceleration_stats().full_replays, 0)
+  assert_true(loaded.acceleration_stats().enabled)
+}
+
+///|
+test "class_sandbox: asking DeskMate before sealing blocks same-timeline bet; rewind restores eligibility" {
+  let eng = @class_sandbox.start_sandbox_session()
+  assert_true(eng.act(Talk(DeskMate, ProbeSecret)) is Ok(_))
+  assert_true(eng.memories_snapshot().contains(KnownSecret(DeskMateFruit)))
+  assert_true(eng.act(WriteCapsule("芒果干", [])) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  // DeskMate remembers telling you in this timeline -> rejects bet
+  assert_true(eng.act(StartColaBet) is Err(ActionRejected(_)))
+
+  // Rewind to 2012-07-27 (clamps to 2012-07-28 14:00) -> memory kept, world flag cleared
+  assert_true(eng.jump_to_ymd(2012, 7, 27) is Ok(_))
+  assert_false(eng.world_snapshot().asked_dm_in_this_timeline)
+  assert_true(eng.memories_snapshot().contains(KnownSecret(DeskMateFruit)))
+  assert_true(eng.act(WriteCapsule("芒果干", [DeskMateFruit])) is Ok(_))
+  assert_true(eng.act(SealCapsule) is Ok(_))
+  assert_true(eng.act(StartColaBet) is Ok(_))
+  assert_true(eng.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_true(eng.act(SleepMinutes(25)) is Ok(_))
+  assert_eq(eng.world_snapshot().cola_debt, DeskMateOwesPlayer)
+}

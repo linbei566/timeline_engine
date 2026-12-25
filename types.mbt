@@ -114,6 +114,9 @@ pub(all) enum EngineError {
   SaveVersionMismatch(String)
   SaveStoryMismatch(String)
   CorruptedSave(String)
+  EventIdConflict(String)
+  InvalidStaticEvent(String)
+  RecurrenceBudgetExceeded(String)
 }
 
 ///|
@@ -131,6 +134,9 @@ pub fn EngineError::to_message(self : EngineError) -> String {
     SaveVersionMismatch(r) => "Save version mismatch: " + r
     SaveStoryMismatch(r) => "Save story mismatch: " + r
     CorruptedSave(r) => "Corrupted save: " + r
+    EventIdConflict(r) => "Event ID conflict: " + r
+    InvalidStaticEvent(r) => "Invalid static event: " + r
+    RecurrenceBudgetExceeded(r) => "Recurrence budget exceeded: " + r
   }
 }
 
@@ -393,18 +399,45 @@ priv struct AccelCache[W] {
 }
 
 ///|
+/// Read-only metadata snapshot describing the immutable rule configuration of a session.
+#derive(Eq, Debug)
+pub(all) struct RulesMeta {
+  story_id : String
+  rules_version : String
+  origin : GameTime
+  max_date : CalendarDate
+  max_jumps : Int32?
+  policy : EnginePolicy
+}
+
+///|
+/// Immutable sorted index of static scheduled events bound at session start or load.
+priv struct StaticEventIndex[E] {
+  entries : Array[ScheduledEvent[E]]
+  entry_minutes : Array[Int64]
+  id_set : Map[String, Bool]
+}
+
+///|
 /// Generic deterministic timeline causality engine.
-pub struct TimelineEngine[W, A, E, M, O] {
+/// Declared as an abstract struct (`struct TimelineEngine`) so all internal state fields
+/// are completely private at compile time; inspect state via `clock_status()`, `rules_meta()`,
+/// `world_snapshot()`, `memories_snapshot()`, `recent_actions()`, `actions_since()`, `view()`,
+/// `last_step_report()`, `static_event_count()`, and `acceleration_stats()`.
+struct TimelineEngine[W, A, E, M, O] {
   rules : StoryRules[W, A, E, M, O]
+  static_index : StaticEventIndex[E]
   mut current_time : GameTime
   mut carry_seconds : Int32
   mut world : W
+  mut world_watermark_min : Int64
+  mut world_trusted_for_frontier : Bool
   mut next_seq : Int32
   mut active_actions : Array[ActionRecord[A]]
   mut fired_event_ids : Array[String]
   memories : Array[M]
   mut jumps_used : Int32
   mut last_report : StepReport[A, M]?
-  priv mut history_epoch : Int32
-  priv mut accel : AccelCache[W]?
+  mut history_epoch : Int32
+  mut accel : AccelCache[W]?
 }

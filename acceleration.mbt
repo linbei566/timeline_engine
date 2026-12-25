@@ -156,57 +156,75 @@ fn[W, A, E, M, O] snapshot_current_world(
         )
       } else {
         cache.full_replays = cache.full_replays + 1
-        let (w, fired, _, _, _) = replay_world_to_internal(
+        match
+          replay_world_to_internal(
+            self.rules,
+            self.static_index,
+            self.active_actions,
+            self.current_time,
+          ) {
+          Ok((w, fired, _, _, _)) => (w, fired)
+          Err(_) => (self.world, clone_strings(self.fired_event_ids))
+        }
+      }
+    None =>
+      match
+        replay_world_to_internal(
           self.rules,
+          self.static_index,
           self.active_actions,
           self.current_time,
-        )
-        (w, fired)
+        ) {
+        Ok((w, fired, _, _, _)) => (w, fired)
+        Err(_) => (self.world, clone_strings(self.fired_event_ids))
       }
-    None => {
-      let (w, fired, _, _, _) = replay_world_to_internal(
-        self.rules,
-        self.active_actions,
-        self.current_time,
-      )
-      (w, fired)
-    }
   }
 }
 
 ///|
 fn[W, A, E, M, O] scratch_current_for_mutation(
   self : TimelineEngine[W, A, E, M, O],
-) -> (W, Array[String], Map[String, Bool], Int64) {
+) -> Result[(W, Array[String], Map[String, Bool], Int64), EngineError] {
   let default_wm = self.current_time.to_epoch_minutes() + 1L
   match self.accel {
     Some(cache) =>
       if frontier_matches_current(self, cache) {
         cache.frontier_hits = cache.frontier_hits + 1
         let fired = clone_strings(cache.frontier.fired_event_ids)
-        (
-          (cache.options.clone_world_deep)(cache.frontier.world),
-          fired,
-          fired_map_from_array(cache.frontier.fired_event_ids),
-          cache.frontier.watermark_min,
+        Ok(
+          (
+            (cache.options.clone_world_deep)(cache.frontier.world),
+            fired,
+            fired_map_from_array(cache.frontier.fired_event_ids),
+            cache.frontier.watermark_min,
+          ),
         )
       } else {
         cache.full_replays = cache.full_replays + 1
-        let (w, fired, fired_set, _, fin_wm) = replay_world_to_internal(
+        match
+          replay_world_to_internal(
+            self.rules,
+            self.static_index,
+            self.active_actions,
+            self.current_time,
+          ) {
+          Err(e) => Err(e)
+          Ok((w, fired, fired_set, _, fin_wm)) =>
+            Ok((w, fired, fired_set, max_i64(fin_wm, default_wm)))
+        }
+      }
+    None =>
+      match
+        replay_world_to_internal(
           self.rules,
+          self.static_index,
           self.active_actions,
           self.current_time,
-        )
-        (w, fired, fired_set, max_i64(fin_wm, default_wm))
+        ) {
+        Err(e) => Err(e)
+        Ok((w, fired, fired_set, _, fin_wm)) =>
+          Ok((w, fired, fired_set, max_i64(fin_wm, default_wm)))
       }
-    None => {
-      let (w, fired, fired_set, _, fin_wm) = replay_world_to_internal(
-        self.rules,
-        self.active_actions,
-        self.current_time,
-      )
-      (w, fired, fired_set, max_i64(fin_wm, default_wm))
-    }
   }
 }
 
@@ -301,19 +319,50 @@ fn[W, A] find_best_checkpoint(
 
 ///|
 /// Enable runtime-only Incremental Frontier + Bounded Checkpoints using a caller-supplied
-/// deep-clone function. Rebuilds a fresh verified Frontier immediately so existing state
-/// is cleanly isolated; never alters `SaveData` format or causal semantics.
+/// deep-clone function.
+/// Because all `TimelineEngine` fields are private in v0.3.0, a trusted post-start/post-load
+/// or post-commit exclusive world is adopted directly via `clone_world_deep` (Direction E2),
+/// eliminating the redundant full replay that v0.2 performed after `load()`.
 pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
   self : TimelineEngine[W, A, E, M, O],
   options : AccelerationOptions[W],
 ) -> Unit {
-  let (clean_world, clean_fired, _, _, fin_wm) = replay_world_to_internal(
-    self.rules,
-    self.active_actions,
-    self.current_time,
-  )
   let settled_min = self.current_time.to_epoch_minutes()
-  let next_wm = max_i64(fin_wm, settled_min + 1L)
+  let (clean_world, clean_fired, next_wm) = if self.world_trusted_for_frontier {
+    let adopted_world = (options.clone_world_deep)(self.world)
+    self.world = adopted_world
+    (
+      adopted_world,
+      clone_strings(self.fired_event_ids),
+      max_i64(self.world_watermark_min, settled_min + 1L),
+    )
+  } else {
+    match
+      replay_world_to_internal(
+        self.rules,
+        self.static_index,
+        self.active_actions,
+        self.current_time,
+      ) {
+      Ok((rw, rf, _, _, fin_wm)) => {
+        self.world = rw
+        self.fired_event_ids = clone_strings(rf)
+        let wm = max_i64(fin_wm, settled_min + 1L)
+        self.world_watermark_min = wm
+        self.world_trusted_for_frontier = true
+        (rw, rf, wm)
+      }
+      Err(_) => {
+        let adopted_world = (options.clone_world_deep)(self.world)
+        self.world = adopted_world
+        (
+          adopted_world,
+          clone_strings(self.fired_event_ids),
+          max_i64(self.world_watermark_min, settled_min + 1L),
+        )
+      }
+    }
+  }
   let prefix_len = self.active_actions.length()
   let last_seq = last_seq_of(self.active_actions)
   let frontier : FrontierState[W] = {

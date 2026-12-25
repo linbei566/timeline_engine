@@ -20,17 +20,24 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
 }
 
 ///|
-/// Restore a session cleanly from a SaveData envelope.
-/// Validates format_version, story_id, rules_version, quota/policy binding, bounds,
-/// and re-validates every historical action against its contemporaneous world state.
+/// Restore a session cleanly from a SaveData envelope, optionally binding an immutable
+/// `static_events` table (must match the static events used by the story).
+/// Validates format_version, story_id, rules_version, quota/policy binding, static events,
+/// bounds, and re-validates every historical action against its contemporaneous world state.
 /// On failure, returns Err without corrupting any existing session.
 pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
   data : SaveData[A, M],
+  static_events~ : Array[ScheduledEvent[E]] = [],
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
+  }
+  let static_index = match
+    build_static_event_index(rules.origin, rules.max_date, static_events) {
+    Err(e) => return Err(e)
+    Ok(idx) => idx
   }
   if data.format_version != current_save_format_version {
     return Err(
@@ -159,16 +166,19 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::load(
     last_completed = Some(rec.completed_at)
     last_eff = Some(eff)
   }
-  let (rebuilt_world, rebuilt_fired, _) = match
-    replay_and_validate_to(rules, kept, data.current_time) {
+  let (rebuilt_world, rebuilt_fired, _, fin_wm) = match
+    replay_and_validate_to(rules, static_index, kept, data.current_time) {
     Err(e) => return Err(e)
     Ok(res) => res
   }
   Ok({
     rules,
+    static_index,
     current_time: data.current_time,
     carry_seconds: data.carry_seconds,
     world: rebuilt_world,
+    world_watermark_min: fin_wm,
+    world_trusted_for_frontier: true,
     next_seq: data.next_seq,
     active_actions: kept,
     fired_event_ids: rebuilt_fired,
