@@ -200,8 +200,8 @@ pub(all) struct ObservationReport[M] {
 /// - `prepare_action`: must be deterministic, read-only on `W`, and idempotent on `committed_payload`
 ///   (re-running on `committed_payload` at the same `(world, time)` must yield the same payload AND duration).
 /// - `scheduled_events`: must be deterministic, read-only on `W`, emit unique IDs per world state, and have
-///   finitely many reachable dynamic events in any finite time window (pass `max_events_per_step=Some(n)`
-///   to `start`/`try_start`/`load` for a hard runtime step cap).
+///   finitely many reachable dynamic events in any finite time window (pass `max_events_per_minute=Some(n)`
+///   to `start`/`try_start`/`load` for a compositional per-minute runtime event cap).
 /// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W` (when acceleration is
 ///   enabled, `prepare_action`, `collect_live_memories`, `observe_world`, `can_arrive`, and
 ///   `estimate_world_size` additionally receive isolated deep clones via `clone_world_deep`).
@@ -456,7 +456,7 @@ struct TimelineEngine[W, A, E, M, O] {
   clone_action : ((A) -> A)?
   clone_event : ((E) -> E)?
   clone_memory : ((M) -> M)?
-  max_events_per_step : Int32?
+  max_events_per_minute : Int32?
   mut current_time : GameTime
   mut carry_seconds : Int32
   mut world : W

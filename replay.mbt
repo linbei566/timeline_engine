@@ -242,13 +242,13 @@ fn[E] pick_next_event_unified(
 }
 
 ///|
-fn validate_max_events_per_step(limit : Int32?) -> Result[Unit, EngineError] {
+fn validate_max_events_per_minute(limit : Int32?) -> Result[Unit, EngineError] {
   match limit {
     Some(n) =>
       if n < 0 {
         Err(
           RecurrenceBudgetExceeded(
-            "max_events_per_step budget must not be negative",
+            "max_events_per_minute budget must not be negative",
           ),
         )
       } else {
@@ -259,25 +259,36 @@ fn validate_max_events_per_step(limit : Int32?) -> Result[Unit, EngineError] {
 }
 
 ///|
-fn check_and_bump_step_events(
+/// Enforce a compositional per-game-minute runtime event cap so accelerated Frontier,
+/// Checkpoint replay, uncached full replay, and `load()` always agree identically.
+fn check_and_bump_minute_events(
   limit : Int32?,
-  count : Ref[Int32],
+  cur_min : Ref[Int64],
+  has_cur_min : Ref[Bool],
+  cur_count : Ref[Int32],
+  ev_min : Int64,
 ) -> Result[Unit, EngineError] {
   match limit {
     None => Ok(())
-    Some(cap) =>
-      if count.val >= cap {
+    Some(cap) => {
+      if !has_cur_min.val || cur_min.val != ev_min {
+        has_cur_min.val = true
+        cur_min.val = ev_min
+        cur_count.val = 0
+      }
+      if cur_count.val >= cap {
         Err(
           RecurrenceBudgetExceeded(
-            "runtime event execution exceeded max_events_per_step budget (" +
+            "runtime event execution exceeded max_events_per_minute budget (" +
             cap.to_string() +
             ")",
           ),
         )
       } else {
-        count.val = count.val + 1
+        cur_count.val = cur_count.val + 1
         Ok(())
       }
+    }
   }
 }
 
@@ -290,8 +301,10 @@ fn[W, A, E, M, O] run_forward_window_in_place(
   rules : StoryRules[W, A, E, M, O],
   static_index : StaticEventIndex[E],
   clone_event : ((E) -> E)?,
-  max_events_per_step : Int32?,
-  step_events : Ref[Int32],
+  max_events_per_minute : Int32?,
+  cur_ev_min : Ref[Int64],
+  has_cur_ev_min : Ref[Bool],
+  cur_min_events : Ref[Int32],
   start_world : W,
   fired : Array[String],
   fired_set : Map[String, Bool],
@@ -316,7 +329,11 @@ fn[W, A, E, M, O] run_forward_window_in_place(
       Err(e) => return Err(e)
       Ok(None) => break
       Ok(Some(ev)) => {
-        match check_and_bump_step_events(max_events_per_step, step_events) {
+        let ev_min = ev.at.to_epoch_minutes()
+        match
+          check_and_bump_minute_events(
+            max_events_per_minute, cur_ev_min, has_cur_ev_min, cur_min_events, ev_min,
+          ) {
           Err(e) => return Err(e)
           Ok(_) => ()
         }
@@ -328,7 +345,7 @@ fn[W, A, E, M, O] run_forward_window_in_place(
         fired.push(ev.id)
         fired_set[ev.id] = true
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
-        watermark = max_i64(watermark, ev.at.to_epoch_minutes())
+        watermark = max_i64(watermark, ev_min)
       }
     }
   }
@@ -345,7 +362,7 @@ fn[W, A, E, M, O] replay_world_from_state(
   static_index : StaticEventIndex[E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
-  max_events_per_step : Int32?,
+  max_events_per_minute : Int32?,
   start_world : W,
   start_fired : Array[String],
   start_watermark : Int64,
@@ -366,7 +383,9 @@ fn[W, A, E, M, O] replay_world_from_state(
   let mut idx = start_idx
   let total_actions = kept_actions.length()
   let static_cursor : Ref[Int32] = Ref(0)
-  let step_events : Ref[Int32] = Ref(0)
+  let cur_ev_min : Ref[Int64] = Ref(0L)
+  let has_cur_ev_min : Ref[Bool] = Ref(false)
+  let cur_min_events : Ref[Int32] = Ref(0)
   while true {
     let next_ev = match
       pick_next_event_unified(
@@ -385,7 +404,11 @@ fn[W, A, E, M, O] replay_world_from_state(
     match (next_ev, has_act) {
       (None, false) => break
       (Some(ev), false) => {
-        match check_and_bump_step_events(max_events_per_step, step_events) {
+        let ev_min = ev.at.to_epoch_minutes()
+        match
+          check_and_bump_minute_events(
+            max_events_per_minute, cur_ev_min, has_cur_ev_min, cur_min_events, ev_min,
+          ) {
           Err(e) => return Err(e)
           Ok(_) => ()
         }
@@ -397,7 +420,7 @@ fn[W, A, E, M, O] replay_world_from_state(
         fired.push(ev.id)
         fired_set[ev.id] = true
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
-        watermark = max_i64(watermark, ev.at.to_epoch_minutes())
+        watermark = max_i64(watermark, ev_min)
       }
       (None, true) => {
         let rec = kept_actions[idx]
@@ -431,7 +454,11 @@ fn[W, A, E, M, O] replay_world_from_state(
           rec.after_minute_events
         }
         if run_event_first {
-          match check_and_bump_step_events(max_events_per_step, step_events) {
+          match
+            check_and_bump_minute_events(
+              max_events_per_minute, cur_ev_min, has_cur_ev_min, cur_min_events,
+              ev_min,
+            ) {
             Err(e) => return Err(e)
             Ok(_) => ()
           }
@@ -473,7 +500,7 @@ fn[W, A, E, M, O] replay_world_to_internal(
   static_index : StaticEventIndex[E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
-  max_events_per_step : Int32?,
+  max_events_per_minute : Int32?,
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
 ) -> Result[
@@ -485,7 +512,7 @@ fn[W, A, E, M, O] replay_world_to_internal(
     static_index,
     clone_action,
     clone_event,
-    max_events_per_step,
+    max_events_per_minute,
     (rules.initial_world)(),
     [],
     rules.origin.to_epoch_minutes() + 1L,
@@ -504,7 +531,7 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   static_index : StaticEventIndex[E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
-  max_events_per_step : Int32?,
+  max_events_per_minute : Int32?,
   kept_actions : Array[ActionRecord[A]],
   target_time : GameTime,
 ) -> Result[(W, Array[String], Array[TriggeredEventLog], Int64), EngineError] {
@@ -520,7 +547,9 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
   let mut watermark = origin_min + 1L
-  let step_events : Ref[Int32] = Ref(0)
+  let cur_ev_min : Ref[Int64] = Ref(0L)
+  let has_cur_ev_min : Ref[Bool] = Ref(false)
+  let cur_min_events : Ref[Int32] = Ref(0)
   for i = 0; i < kept_actions.length(); i = i + 1 {
     let rec = kept_actions[i]
     let started_min = rec.started_at.to_epoch_minutes()
@@ -528,8 +557,8 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
     // Settle all events up to rec.started_at before checking start preconditions.
     w = match
       run_forward_window_in_place(
-        rules, static_index, clone_event, max_events_per_step, step_events, w, fired,
-        fired_set, logs, watermark, started_min,
+        rules, static_index, clone_event, max_events_per_minute, cur_ev_min, has_cur_ev_min,
+        cur_min_events, w, fired, fired_set, logs, watermark, started_min,
       ) {
       Err(e) => return Err(e)
       Ok(nw) => nw
@@ -622,8 +651,9 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
           }
           w = match
             run_forward_window_in_place(
-              rules, static_index, clone_event, max_events_per_step, step_events,
-              w, fired, fired_set, logs, watermark, pre_end_min,
+              rules, static_index, clone_event, max_events_per_minute, cur_ev_min,
+              has_cur_ev_min, cur_min_events, w, fired, fired_set, logs, watermark,
+              pre_end_min,
             ) {
             Err(e) => return Err(e)
             Ok(nw) => nw
@@ -681,8 +711,8 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   }
   w = match
     run_forward_window_in_place(
-      rules, static_index, clone_event, max_events_per_step, step_events, w, fired,
-      fired_set, logs, watermark, target_min,
+      rules, static_index, clone_event, max_events_per_minute, cur_ev_min, has_cur_ev_min,
+      cur_min_events, w, fired, fired_set, logs, watermark, target_min,
     ) {
     Err(e) => return Err(e)
     Ok(nw) => nw

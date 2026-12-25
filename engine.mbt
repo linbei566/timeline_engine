@@ -8,13 +8,13 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
-  max_events_per_step~ : Int32? = None,
+  max_events_per_minute~ : Int32? = None,
 ) -> TimelineEngine[W, A, E, M, O] {
   match validate_story_rules(rules) {
     Ok(_) => ()
     Err(e) => abort(e.to_message())
   }
-  match validate_max_events_per_step(max_events_per_step) {
+  match validate_max_events_per_minute(max_events_per_minute) {
     Ok(_) => ()
     Err(e) => abort(e.to_message())
   }
@@ -43,7 +43,7 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
     clone_action,
     clone_event,
     clone_memory,
-    max_events_per_step,
+    max_events_per_minute,
     current_time: rules.origin,
     carry_seconds: 0,
     world: init_world,
@@ -64,21 +64,22 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
 /// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
 /// Pass optional `clone_action` / `clone_event` / `clone_memory` hooks if your domain embeds
-/// mutable containers inside `A`, `E`, or `M`, and optional `max_events_per_step` to enforce
-/// a hard runtime event execution cap per step/replay.
+/// mutable containers inside `A`, `E`, or `M`, and optional `max_events_per_minute` to enforce
+/// a compositional per-game-minute runtime event cap (guaranteed identical across Frontier,
+/// Checkpoint replay, uncached replay, and `load()`).
 pub fn[W, A, E, M, O] TimelineEngine::try_start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
-  max_events_per_step~ : Int32? = None,
+  max_events_per_minute~ : Int32? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  match validate_max_events_per_step(max_events_per_step) {
+  match validate_max_events_per_minute(max_events_per_minute) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
@@ -107,7 +108,7 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     clone_action,
     clone_event,
     clone_memory,
-    max_events_per_step,
+    max_events_per_minute,
     current_time: rules.origin,
     carry_seconds: 0,
     world: init_world,
@@ -390,14 +391,18 @@ fn[W, A, E, M, O] advance_minutes_i64(
     Ok(res) => res
   }
   let logs : Array[TriggeredEventLog] = []
-  let step_events : Ref[Int32] = Ref(0)
+  let cur_ev_min : Ref[Int64] = Ref(0L)
+  let has_cur_ev_min : Ref[Bool] = Ref(false)
+  let cur_min_events : Ref[Int32] = Ref(0)
   let next_world = match
     run_forward_window_in_place(
       self.rules,
       self.static_index,
       self.clone_event,
-      self.max_events_per_step,
-      step_events,
+      self.max_events_per_minute,
+      cur_ev_min,
+      has_cur_ev_min,
+      cur_min_events,
       shadow_world,
       shadow_fired,
       shadow_fired_set,
@@ -562,7 +567,9 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   let fired = shadow_fired
   let fired_set = shadow_fired_set
   let logs : Array[TriggeredEventLog] = []
-  let step_events : Ref[Int32] = Ref(0)
+  let cur_ev_min : Ref[Int64] = Ref(0L)
+  let has_cur_ev_min : Ref[Bool] = Ref(false)
+  let cur_min_events : Ref[Int32] = Ref(0)
   let mut action_summary = ""
   let from_min = from_time.to_epoch_minutes()
   let comp_min = completed_at.to_epoch_minutes()
@@ -580,8 +587,10 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
             self.rules,
             self.static_index,
             self.clone_event,
-            self.max_events_per_step,
-            step_events,
+            self.max_events_per_minute,
+            cur_ev_min,
+            has_cur_ev_min,
+            cur_min_events,
             w,
             fired,
             fired_set,
@@ -603,8 +612,10 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                 self.rules,
                 self.static_index,
                 self.clone_event,
-                self.max_events_per_step,
-                step_events,
+                self.max_events_per_minute,
+                cur_ev_min,
+                has_cur_ev_min,
+                cur_min_events,
                 w,
                 fired,
                 fired_set,
@@ -650,8 +661,10 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                   self.rules,
                   self.static_index,
                   self.clone_event,
-                  self.max_events_per_step,
-                  step_events,
+                  self.max_events_per_minute,
+                  cur_ev_min,
+                  has_cur_ev_min,
+                  cur_min_events,
                   w,
                   fired,
                   fired_set,
@@ -692,8 +705,10 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                 self.rules,
                 self.static_index,
                 self.clone_event,
-                self.max_events_per_step,
-                step_events,
+                self.max_events_per_minute,
+                cur_ev_min,
+                has_cur_ev_min,
+                cur_min_events,
                 w,
                 fired,
                 fired_set,
@@ -840,14 +855,18 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             cache.frontier.fired_event_ids,
           )
           let delta_logs : Array[TriggeredEventLog] = []
-          let step_events : Ref[Int32] = Ref(0)
+          let cur_ev_min : Ref[Int64] = Ref(0L)
+          let has_cur_ev_min : Ref[Bool] = Ref(false)
+          let cur_min_events : Ref[Int32] = Ref(0)
           let next_w = match
             run_forward_window_in_place(
               self.rules,
               self.static_index,
               self.clone_event,
-              self.max_events_per_step,
-              step_events,
+              self.max_events_per_minute,
+              cur_ev_min,
+              has_cur_ev_min,
+              cur_min_events,
               start_w,
               start_fired,
               start_fired_set,
@@ -866,7 +885,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
               self.static_index,
               self.clone_action,
               self.clone_event,
-              self.max_events_per_step,
+              self.max_events_per_minute,
               self.active_actions,
               target_time,
             ) {
@@ -890,7 +909,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             self.static_index,
             self.clone_action,
             self.clone_event,
-            self.max_events_per_step,
+            self.max_events_per_minute,
             self.active_actions,
             target_time,
           ) {
@@ -966,7 +985,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
                 self.static_index,
                 self.clone_action,
                 self.clone_event,
-                self.max_events_per_step,
+                self.max_events_per_minute,
                 start_w,
                 cp.fired_event_ids,
                 cp.watermark_min,
@@ -985,7 +1004,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
                 self.static_index,
                 self.clone_action,
                 self.clone_event,
-                self.max_events_per_step,
+                self.max_events_per_minute,
                 kept,
                 target_time,
               ) {
@@ -1000,7 +1019,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             self.static_index,
             self.clone_action,
             self.clone_event,
-            self.max_events_per_step,
+            self.max_events_per_minute,
             kept,
             target_time,
           ) {

@@ -66,8 +66,9 @@ fn[M : Eq] validate_unique_memories(
 /// Restore a session cleanly from a SaveData envelope, optionally binding an immutable
 /// `static_events` table (must match the static events used by the story), optional
 /// deep-clone hooks (`clone_action`, `clone_event`, `clone_memory`) for mutable payloads,
-/// optional `memory_key` for O(n) duplicate-memory verification, and optional
-/// `max_events_per_step` to enforce a hard runtime event cap per step/replay.
+/// optional `memory_key` for O(n) duplicate-memory verification (must satisfy
+/// `m1 == m2 => memory_key(m1) == memory_key(m2)`), and optional `max_events_per_minute`
+/// to enforce a compositional per-game-minute runtime event cap.
 /// Validates format_version, story_id, rules_version, quota/policy binding, static events,
 /// cross-field reachability invariants (`jumps_used == 0` sequence continuity and
 /// `ApplyAtStart` minimum backward-jump lower bound), memory uniqueness, bounds, and
@@ -83,13 +84,13 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
   memory_key~ : ((M) -> String)? = None,
-  max_events_per_step~ : Int32? = None,
+  max_events_per_minute~ : Int32? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  match validate_max_events_per_step(max_events_per_step) {
+  match validate_max_events_per_minute(max_events_per_minute) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
@@ -270,7 +271,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       static_index,
       clone_action,
       clone_event,
-      max_events_per_step,
+      max_events_per_minute,
       kept,
       data.current_time,
     ) {
@@ -283,7 +284,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     clone_action,
     clone_event,
     clone_memory,
-    max_events_per_step,
+    max_events_per_minute,
     current_time: data.current_time,
     carry_seconds: data.carry_seconds,
     world: rebuilt_world,

@@ -195,7 +195,7 @@ fn[W, A, E, M, O] snapshot_current_world(
             self.static_index,
             self.clone_action,
             self.clone_event,
-            self.max_events_per_step,
+            self.max_events_per_minute,
             self.active_actions,
             self.current_time,
           ) {
@@ -214,7 +214,7 @@ fn[W, A, E, M, O] snapshot_current_world(
           self.static_index,
           self.clone_action,
           self.clone_event,
-          self.max_events_per_step,
+          self.max_events_per_minute,
           self.active_actions,
           self.current_time,
         ) {
@@ -258,7 +258,7 @@ fn[W, A, E, M, O] scratch_current_for_mutation(
             self.static_index,
             self.clone_action,
             self.clone_event,
-            self.max_events_per_step,
+            self.max_events_per_minute,
             self.active_actions,
             self.current_time,
           ) {
@@ -276,7 +276,7 @@ fn[W, A, E, M, O] scratch_current_for_mutation(
           self.static_index,
           self.clone_action,
           self.clone_event,
-          self.max_events_per_step,
+          self.max_events_per_minute,
           self.active_actions,
           self.current_time,
         ) {
@@ -403,7 +403,7 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
         self.static_index,
         self.clone_action,
         self.clone_event,
-        self.max_events_per_step,
+        self.max_events_per_minute,
         self.active_actions,
         self.current_time,
       ) {

@@ -1998,7 +1998,8 @@ test "v0.3 formal audit: deferred failed telemetry, read-only callback W isolati
   assert_eq(eng.clock_status().carry_seconds, 25)
   assert_eq(eng.last_step_report().unwrap(), last_before)
 
-  // 3. Dot P2-04: infinite same-minute dynamic event chain stopped atomically by max_events_per_step
+  // 3. Dot P2-04: compositional max_events_per_minute stops infinite same-minute chains
+  //    while staying 100% equivalent across Frontier, uncached replay, and save()->load() across distinct minutes!
   let t1 = origin.try_add_minutes(1L).unwrap()
   let inf_rules : @timeline_engine.StoryRules[
     V3World,
@@ -2035,15 +2036,81 @@ test "v0.3 formal audit: deferred failed telemetry, read-only callback W isolati
   assert_true(
     @timeline_engine.TimelineEngine::try_start(
       inf_rules,
-      max_events_per_step=Some(-1),
+      max_events_per_minute=Some(-1),
     )
     is Err(RecurrenceBudgetExceeded(_)),
   )
   let guarded = @timeline_engine.TimelineEngine::try_start(
     inf_rules,
-    max_events_per_step=Some(16),
+    max_events_per_minute=Some(16),
   ).unwrap()
   assert_true(guarded.advance_minutes(1) is Err(RecurrenceBudgetExceeded(_)))
   assert_eq(guarded.clock_status().current_time, origin)
   assert_eq(guarded.world_snapshot().tick_sum, 0)
+
+  // Multi-minute compositional parity: 2 events/min across 3 minutes (total 6 > cap 2) MUST succeed
+  // identically on Frontier-accelerated, uncached full replay, and save()->load()!
+  let multi_min_evs : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
+    {
+      id: "m1_a",
+      at: origin.try_add_minutes(1L).unwrap(),
+      payload: Fixed("a", 1),
+    },
+    {
+      id: "m1_b",
+      at: origin.try_add_minutes(1L).unwrap(),
+      payload: Fixed("b", 1),
+    },
+    {
+      id: "m2_a",
+      at: origin.try_add_minutes(2L).unwrap(),
+      payload: Fixed("c", 1),
+    },
+    {
+      id: "m2_b",
+      at: origin.try_add_minutes(2L).unwrap(),
+      payload: Fixed("d", 1),
+    },
+    {
+      id: "m3_a",
+      at: origin.try_add_minutes(3L).unwrap(),
+      payload: Fixed("e", 1),
+    },
+    {
+      id: "m3_b",
+      at: origin.try_add_minutes(3L).unwrap(),
+      payload: Fixed("f", 1),
+    },
+  ]
+  let multi_rules = {
+    ..inf_rules,
+    story_id: "v03.multi_min",
+    scheduled_events: fn(_w) { [] },
+  }
+  let e_acc = @timeline_engine.TimelineEngine::try_start(
+    multi_rules,
+    static_events=multi_min_evs,
+    max_events_per_minute=Some(2),
+  ).unwrap()
+  e_acc.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_v3_world),
+  )
+  let e_unc = @timeline_engine.TimelineEngine::try_start(
+    multi_rules,
+    static_events=multi_min_evs,
+    max_events_per_minute=Some(2),
+  ).unwrap()
+  for _step = 0; _step < 3; _step = _step + 1 {
+    assert_true(e_acc.advance_minutes(1) is Ok(_))
+    assert_true(e_unc.advance_minutes(1) is Ok(_))
+  }
+  assert_eq(e_acc.world_snapshot().tick_sum, 6)
+  assert_eq(e_unc.world_snapshot().tick_sum, 6)
+  let e_loaded = @timeline_engine.TimelineEngine::load(
+    multi_rules,
+    e_acc.save(),
+    static_events=multi_min_evs,
+    max_events_per_minute=Some(2),
+  ).unwrap()
+  assert_eq(e_loaded.world_snapshot().tick_sum, 6)
 }
