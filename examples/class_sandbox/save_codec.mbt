@@ -237,6 +237,38 @@ pub fn encode_sandbox_save_json(
 }
 
 ///|
+/// Encode a `class_sandbox` `SaveData` into canonical JSON (`format_version = 2`),
+/// enforcing symmetric action count, memory count, and 2,000,000-char size bounds so
+/// any successfully encoded save is guaranteed to be re-importable by `decode_sandbox_save_json`.
+pub fn try_encode_sandbox_save_json(
+  data : @engine.SaveData[SandboxAction, SandboxMemory],
+) -> Result[String, @engine.EngineError] {
+  if data.active_actions.length() > max_sandbox_actions {
+    return Err(
+      CorruptedSave(
+        "active_actions exceeds maximum allowed count (" +
+        max_sandbox_actions.to_string() +
+        ")",
+      ),
+    )
+  }
+  if data.memories.length() > max_sandbox_memories {
+    return Err(
+      CorruptedSave(
+        "memories exceeds maximum allowed count (" +
+        max_sandbox_memories.to_string() +
+        ")",
+      ),
+    )
+  }
+  let encoded = encode_sandbox_save_json(data)
+  if encoded.length() > max_sandbox_save_chars {
+    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
+  }
+  Ok(encoded)
+}
+
+///|
 fn sb_get_str(
   obj : Map[String, Json],
   key : String,
@@ -449,8 +481,8 @@ fn decode_sb_memory(v : Json) -> Result[SandboxMemory, @engine.EngineError] {
     Ok("saw_public_capsule") =>
       match (sb_get_str(obj, "owner"), sb_get_str(obj, "text")) {
         (Ok(os), Ok(txt)) =>
-          if txt.length() > 800 {
-            Err(CorruptedSave("saw_public_capsule.text too long"))
+          if txt.length() == 0 || txt.length() > 800 {
+            Err(CorruptedSave("saw_public_capsule.text length out of range"))
           } else {
             match parse_contact_code(os) {
               Some(c) => Ok(SawPublicCapsule(c, txt))
@@ -472,8 +504,8 @@ fn decode_sb_memory(v : Json) -> Result[SandboxMemory, @engine.EngineError] {
     Ok("witnessed_timeline_tag") =>
       match sb_get_str(obj, "tag") {
         Ok(tag) =>
-          if tag.length() > 200 {
-            Err(CorruptedSave("witnessed_timeline_tag too long"))
+          if tag.length() == 0 || tag.length() > 200 {
+            Err(CorruptedSave("witnessed_timeline_tag length out of range"))
           } else {
             Ok(WitnessedTimelineTag(tag))
           }
@@ -701,4 +733,87 @@ pub fn load_sandbox_from_json(
     )
   }
   Ok(eng)
+}
+
+///|
+fn stricter_sb_jump_limit(host : Int32?, saved : Int32?) -> Int32? {
+  match (host, saved) {
+    (Some(h), Some(s)) => Some(if h < s { h } else { s })
+    (Some(h), None) => Some(h)
+    (None, Some(s)) => Some(s)
+    (None, None) => None
+  }
+}
+
+///|
+/// Restore a validated `class_sandbox` session anchored to a REQUIRED trusted `host_config`:
+/// - Parses JSON exactly once.
+/// - Rejects any untrusted save attempting to alter `policy` (e.g., overriding `ClampToOrigin`).
+/// - Enforces the stricter jump limit between `host_config.max_jumps` and `save.max_jumps`.
+pub fn load_sandbox_preserving_save_config(
+  raw : String,
+  host_config~ : SandboxConfig,
+  enable_accel~ : Bool = true,
+) -> Result[
+  (
+    @engine.TimelineEngine[
+      SandboxWorld,
+      SandboxAction,
+      SandboxEvent,
+      SandboxMemory,
+      SandboxObservation,
+    ],
+    Int32?,
+  ),
+  @engine.EngineError,
+] {
+  let save = match decode_sandbox_save_json(raw) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  if save.policy != host_config.policy {
+    return Err(
+      SaveVersionMismatch(
+        "saved engine policy does not match trusted host rules",
+      ),
+    )
+  }
+  let effective_limit = stricter_sb_jump_limit(
+    host_config.max_jumps,
+    save.max_jumps,
+  )
+  match effective_limit {
+    Some(limit) =>
+      if save.jumps_used > limit {
+        return Err(
+          SaveVersionMismatch(
+            "saved jumps_used exceeds stricter host jump limit",
+          ),
+        )
+      }
+    None => ()
+  }
+  let cfg : SandboxConfig = { ..host_config, max_jumps: effective_limit, }
+  let tightened = { ..save, max_jumps: effective_limit, }
+  let eng = match
+    @engine.TimelineEngine::load(
+      sandbox_story_rules(config=cfg),
+      tightened,
+      static_events=sandbox_static_events(),
+    ) {
+    Ok(e) => e
+    Err(e) => return Err(e)
+  }
+  if enable_accel {
+    eng.enable_acceleration(
+      @engine.AccelerationOptions::new(
+        clone_sandbox_world,
+        checkpoint_interval=16,
+        max_checkpoints=24,
+        estimate_world_size=Some(estimate_sandbox_world_units),
+        memory_budget=Some(65536L),
+      ),
+    )
+  }
+  Ok((eng, effective_limit))
 }

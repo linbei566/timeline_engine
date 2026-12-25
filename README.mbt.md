@@ -139,7 +139,7 @@ test "quick start: rewind and rewrite causality" {
 ### Key Guarantees
 - **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `static_events.mbt`, `recurrence.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `save_load.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
 - **Compile-Time Encapsulation & O(1) Gregorian Calendar (`v0.3.0`)**: `TimelineEngine` is a fully opaque type (no external field mutation backdoors; read state via `clock_status()`, `world_snapshot()`, `memories_snapshot()`, `rules_meta()`, `recent_actions()`, `actions_since()`, `view()`). `CalendarDate` and `GameTime` are read-only `pub struct`s (field reads & pattern matching allowed; external construction must go through validated `new` / `parse` / `try_*` APIs). Includes O(1) `CalendarDate::weekday()` / `GameTime::weekday()` (`Mon..Sun`) and `GameTime::try_add_days()`.
-- **High-Density Static Event Index & 2-Way Dynamic Merge (`v0.3.0`)**: Pass immutable fixed schedules via `static_events=` to `start` / `try_start` / `load` (`O(E log E)` build, `O(log E + K)` window lookup via sorted array + binary search) while keeping genuinely cancellable / world-dependent events in `rules.scheduled_events(world)`. Enforces three causal iron laws: (1) **never batch** static + dynamic events (dynamic source is re-queried after every single applied event so an earlier event can cancel or introduce same-minute dynamic events), (2) **reject any static/dynamic ID collision** (`Err(EventIdConflict(_))`) with atomic rollback, and (3) **never persist cursors in `SaveData`** (ephemeral cursors always reconstruct from `Int64` epoch-minute watermark + `fired_set`).
+- **High-Density Static Event Index & 2-Way Dynamic Merge (`v0.3.0`)**: Pass immutable fixed schedules via `static_events=` to `start` / `try_start` / `load` (`O(E log E)` build, `O(log E + K)` window lookup via sorted array + binary search) while keeping genuinely cancellable / world-dependent events in `rules.scheduled_events(world)`. Enforces three causal iron laws: (1) **never batch** static + dynamic events (dynamic source is re-queried after every single applied event; same-minute tie-breaking uses MoonBit's `String::compare` shortlex order consistently across static and dynamic sources for full `v0.2.2` compatibility), (2) **reject any static/dynamic ID collision** (`Err(EventIdConflict(_))`) atomically at `start`/`try_start`, `act()` commit, and event stepping, and (3) **never persist cursors in `SaveData`** (ephemeral cursors always reconstruct from `Int64` epoch-minute watermark + `fired_set`).
 - **Pure Standalone Recurrence Helper (`v0.3.0`, `recurrence.mbt`)**: Declaratively expand `Daily`, `EveryNDays(n)` (phase-anchored), `Weekly(days)`, and non-drifting `Monthly(day, Skip | ClampToMonthEnd)` (e.g., Jan 31 → Feb 28/29 → Mar 31) into deterministic `ScheduledEvent[E]` lists with explicit `max_events` budget protection (`Err(RecurrenceBudgetExceeded(_))`, never silent truncation).
 - **Opt-In Incremental Frontier + Bounded Checkpoints (`v0.2.0` + `v0.3.0` E2)**: Call `enable_acceleration(AccelerationOptions::new(clone_world_deep, ...))` for runtime-only Incremental Frontier advancement + near-dense/far-sparse frozen checkpoints. Since `v0.3.0` (Direction E2), enabling acceleration immediately after `TimelineEngine::load()` adopts the engine's trusted loaded world directly with **0 redundant full replay**.
 - **Versioned Save Envelopes (`SaveData`, `format_version = 2` Unchanged)**: Full backward compatibility with `v0.2.x` saves. Anchors validation to trusted host rules (binding `max_jumps` and `policy`, rejecting forged `after_minute_events` flags, verifying canonical `committed_payload == rec.payload`, and re-validating every replayed action).
@@ -200,11 +200,14 @@ All four example modules live under `examples/` and plug into the exact same unm
 
 ## Verification & Performance Snapshot
 
-Full reproducible methodology, 8-round AI red-team / multi-agent audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+Full reproducible methodology, 9-round AI red-team / dual black-box & white-box audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-- **Multi-Target Test Suite**: **68/68** passing across `js`, `wasm`, and `wasm-gc` (and `native` in Linux/Windows CI) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching & ID-collision rollback tests, Direction C weekday & recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode guards, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
-- **Cross-Version Frozen `v0.2.2` Oracle**: Unmodified frozen **`v0.2.2` (`a54ed04`, 0 static / 1,000 dynamic)** vs **`v0.3.0`** (1000/0, 500/500, and random split + random cache chaos) across all **16 `EnginePolicy`** combinations and **1,002 events** produced **bit-for-bit identical SHA-256 transcripts** (`15F4A92FA95859CA5D53446ABC879A607DDF205E35D51DB948A70BAAABED33A5`, 497/497 lines, including exact `format_version = 2` Save JSON match).
-- **Dual-Profile Adversarial Harness + Live Browser E2E**: **35/35** probes passing in both `--debug` and `--release` JS bundles (29 legacy `tc_*` + multi-tab guide + traversal probes + 6 new `sb_*` high-freedom sandbox probes), plus 11/11 live browser E2E checks with **0 console errors** and **0 failed network requests**.
+- **Multi-Target Test Suite**: **69/69** passing across `js`, `wasm`, and `wasm-gc` (and `native` in Linux/Windows CI) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching & ID-collision rollback tests (on `try_start`, `act()`, and event stepping), `StepReport` array isolation, Direction C weekday & recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **Exhaustive Black-Box & Cross-Version Verification**:
+  - **4,096** random event-source migration scenarios (**262,144** steps across 16 policies × 64 seeds × 4 splits): **0 failures**.
+  - **768** cross-version scenarios (**49,152** steps) + 16-policy 1,002-event differential against unmodified frozen **`v0.2.2` (`a54ed04`)**: **bit-for-bit identical SHA-256 transcripts**.
+  - **All 3,652,059 Gregorian dates** (`0001-01-01` .. `9999-12-31`) verified exhaustively against an independent calendar weekday oracle: **0 failures**.
+- **Dual-Profile Adversarial Harness + Live Browser E2E**: **38/38** probes passing in both `--debug` and `--release` JS bundles (29 legacy `tc_*` + multi-tab guide + traversal probes + 9 new `sb_*` high-freedom sandbox probes covering host quota/policy anchoring, near-2MB rollback symmetry, and learned Layer-2 secret checks), plus live browser E2E & Edge XSS verification with **0 console errors** and **0 failed network requests**.
 - **Measured `v0.3.0` Speedups (Interleaved 3-Round Medians, Node v24.16 / i7-14700HX, JS Release, `moon run cmd/bench --target js --release`)**:
   - **High-Density Static Event Index (`v0.3.0`, Dynamic `O(E²)` vs `StaticEventIndex O(log E + K)`)**:
     - `E = 1,000` fixed events + dynamic event: Full sweep `60.95 ms` → **`0.59 ms`** (**102.6×**); 100× stepped acts `69.80 ms` → **`5.07 ms`** (**13.8×**); index build `0.61 ms`.
@@ -233,7 +236,7 @@ Full reproducible methodology, 8-round AI red-team / multi-agent audit logs, and
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
 ├── docs/
 │   ├── DESIGN.md                  # Architecture, causality invariants, static-index iron laws, and explicit trade-offs
-│   ├── VERIFICATION.md            # Verification harness, 8-round AI red-team log, and benchmark tables
+│   ├── VERIFICATION.md            # Verification harness, 9-round AI red-team log, and benchmark tables
 │   └── demo-preview.png           # Interactive browser micro-sandbox screenshot
 ├── examples/
 │   ├── class_sandbox/             # Scenario 1: High-Freedom 2012 Class Time Capsule Micro-Sandbox (Web Demo engine)
@@ -247,7 +250,7 @@ Full reproducible methodology, 8-round AI red-team / multi-agent audit logs, and
 ├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + Layer 3 guide_store.js
 ├── scripts/
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
-│   ├── check-bridge.mjs           # 35 automated adversarial probes (29 legacy tc_* + 6 v0.3 class_sandbox sb_*)
+│   ├── check-bridge.mjs           # 38 automated adversarial probes (29 legacy tc_* + 9 v0.3 class_sandbox sb_*)
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/
@@ -266,7 +269,7 @@ moon fmt
 moon info
 moon check --deny-warn
 
-# 2. Run all unit tests (core + all 4 example scenarios = 68/68)
+# 2. Run all unit tests (core + all 4 example scenarios = 69/69)
 moon test --target js --release
 moon test --target wasm-gc --release
 moon test --target wasm
@@ -276,7 +279,7 @@ moon test --target wasm
 # 3. Run the headless CLI demonstration
 moon run cmd/main --target js
 
-# 4. Build MoonBit -> JS ESM bundle (debug & release), run 35 adversarial probes, and run benchmarks
+# 4. Build MoonBit -> JS ESM bundle (debug & release), run 38 adversarial probes, and run benchmarks
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
 moon run cmd/bench --target js --release

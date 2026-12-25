@@ -997,6 +997,89 @@ probe('35. v0.3 sb_* strict JS FFI & UTF-16 surrogate guards reject malformed in
     beforeHits,
     'rejected sb_* FFI/UTF-16 calls must NEVER inflate frontier_hits',
   );
+
+  // Also verify legacy tc_* strict FFI rejections do not inflate tc frontier_hits
+  ok(b.tc_reset(0));
+  const tcHitsBefore = JSON.parse(b.tc_accel_stats()).stats.frontier_hits;
+  for (const bad of [1.5, null, undefined, '3', Infinity, NaN]) {
+    assert.equal(JSON.parse(b.tc_sleep_days(bad)).ok, false);
+    assert.equal(JSON.parse(b.tc_advance_minutes(bad)).ok, false);
+  }
+  const tcHitsAfter = JSON.parse(b.tc_accel_stats()).stats.frontier_hits;
+  assert.equal(
+    tcHitsAfter,
+    tcHitsBefore,
+    'rejected tc_* strict FFI calls must NOT inflate frontier_hits',
+  );
+});
+
+probe('36. v0.3 sb_import_save anchors host max_jumps and policy (blocks quota expansion & ClampToOrigin override)', () => {
+  ok(b.sb_reset(0));
+  const unlimitedJson = JSON.parse(b.sb_export_save()).save_json;
+
+  // Set strict host quota = 1
+  ok(b.sb_reset(1));
+  const imp = JSON.parse(b.sb_import_save(unlimitedJson));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.state.max_jumps, 1, 'host max_jumps=1 must NOT be widened to unlimited');
+  assert.equal(JSON.parse(b.sb_jump_date('2026-07-28')).ok, true);
+  assert.equal(JSON.parse(b.sb_jump_date('2012-07-28')).ok, false, '2nd jump must be blocked by host quota=1');
+
+  // Tampered policy trying to switch clamp_to_origin -> unreachable must be rejected
+  const badPol = unlimitedJson.replace('"before_origin":"clamp_to_origin"', '"before_origin":"unreachable"');
+  assert.equal(JSON.parse(b.sb_import_save(badPol)).ok, false);
+  // Sandbox ClampToOrigin shortcut must still work after reset
+  ok(b.sb_reset(0));
+  ok(b.sb_sleep_minutes(10));
+  const clamped = ok(b.sb_jump_date('2012-07-27'));
+  assert.equal(clamped.current_time, '2012-07-28 14:00');
+});
+
+probe('37. v0.3 near-2MB valid sandbox save rolls back cleanly on size overflow so sb_export_save always re-imports', () => {
+  ok(b.sb_reset(0));
+  const baseObj = JSON.parse(JSON.parse(b.sb_export_save()).save_json);
+  // Build a valid save ~1,995,000 chars (< 2,000,000) using valid SawPublicCapsule memories
+  const pad = 'X'.repeat(780);
+  const mems = [];
+  for (let i = 0; i < 2365; i++) {
+    mems.push({ kind: 'saw_public_capsule', owner: 'monitor', text: `m${i}_${pad}` });
+  }
+  baseObj.memories = mems;
+  const near2m = JSON.stringify(baseObj);
+  assert.ok(near2m.length > 1990000 && near2m.length < 2000000, `unexpected len ${near2m.length}`);
+
+  const imp = JSON.parse(b.sb_import_save(near2m));
+  assert.equal(imp.ok, true, imp.error);
+
+  // Repeatedly write 240-char control-heavy capsule texts until capacity guard triggers rollback
+  const heavy = '\u0001'.repeat(240);
+  let rolledBack = false;
+  for (let i = 0; i < 10; i++) {
+    const r = JSON.parse(b.sb_write_capsule(heavy, ''));
+    if (!r.ok) {
+      rolledBack = true;
+      break;
+    }
+  }
+  assert.equal(rolledBack, true, 'expected 2MB capacity guard to roll back before exceeding max_sandbox_save_chars');
+
+  // Exported save after rollback MUST be <= 2MB and re-import cleanly!
+  const exp = JSON.parse(b.sb_export_save());
+  assert.equal(exp.ok, true, exp.error);
+  assert.ok(exp.save_json.length <= 2000000);
+  assert.equal(JSON.parse(b.sb_import_save(exp.save_json)).ok, true);
+});
+
+probe('38. v0.3 sb_use_memory & sb_write_capsule enforce learned Layer-2 secret prerequisite at host bridge', () => {
+  ok(b.sb_reset(0));
+  // At second 0 with 0 memories, deploying or embedding unlearned secrets must be rejected
+  assert.equal(JSON.parse(b.sb_use_memory('teacher_warmth', 'teacher')).ok, false);
+  assert.equal(JSON.parse(b.sb_write_capsule('test', 'desk_mate_fruit')).ok, false);
+  assert.equal(ok(b.sb_view()).world.teacher_touched, false);
+
+  // After legitimately learning DeskMateFruit, embedding it succeeds!
+  ok(b.sb_talk('desk_mate', 'probe_secret'));
+  assert.equal(JSON.parse(b.sb_write_capsule('芒果干', 'desk_mate_fruit')).ok, true);
 });
 
 process.exitCode = failures ? 1 : 0;

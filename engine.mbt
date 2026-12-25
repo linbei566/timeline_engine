@@ -11,12 +11,21 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
     Ok(idx) => idx
     Err(e) => abort(e.to_message())
   }
+  let init_world = (rules.initial_world)()
+  match
+    check_dynamic_static_conflicts(
+      static_index,
+      (rules.scheduled_events)(init_world),
+    ) {
+    Ok(_) => ()
+    Err(e) => abort(e.to_message())
+  }
   {
     rules,
     static_index,
     current_time: rules.origin,
     carry_seconds: 0,
-    world: (rules.initial_world)(),
+    world: init_world,
     world_watermark_min: rules.origin.to_epoch_minutes() + 1L,
     world_trusted_for_frontier: true,
     next_seq: 1,
@@ -46,12 +55,21 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     Err(e) => return Err(e)
     Ok(idx) => idx
   }
+  let init_world = (rules.initial_world)()
+  match
+    check_dynamic_static_conflicts(
+      static_index,
+      (rules.scheduled_events)(init_world),
+    ) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   Ok({
     rules,
     static_index,
     current_time: rules.origin,
     carry_seconds: 0,
-    world: (rules.initial_world)(),
+    world: init_world,
     world_watermark_min: rules.origin.to_epoch_minutes() + 1L,
     world_trusted_for_frontier: true,
     next_seq: 1,
@@ -63,6 +81,21 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     history_epoch: 0,
     accel: None,
   })
+}
+
+///|
+fn[A, M] clone_step_report(rep : StepReport[A, M]) -> StepReport[A, M] {
+  {
+    direction: rep.direction,
+    from_time: rep.from_time,
+    to_time: rep.to_time,
+    triggered_events: clone_array(rep.triggered_events),
+    invalidated_event_ids: clone_strings(rep.invalidated_event_ids),
+    pruned_actions: clone_array(rep.pruned_actions),
+    added_memories: clone_array(rep.added_memories),
+    action_summary: rep.action_summary,
+    jump_consumed: rep.jump_consumed,
+  }
 }
 
 ///|
@@ -287,7 +320,7 @@ fn[W, A, E, M, O] advance_minutes_i64(
       action_summary: None,
       jump_consumed: false,
     }
-    self.last_report = Some(report)
+    self.last_report = Some(clone_step_report(report))
     return Ok(report)
   }
   let to_time = match from_time.try_add_minutes(minutes) {
@@ -334,7 +367,7 @@ fn[W, A, E, M, O] advance_minutes_i64(
     action_summary: None,
     jump_consumed: false,
   }
-  self.last_report = Some(report)
+  self.last_report = Some(clone_step_report(report))
   Ok(report)
 }
 
@@ -529,6 +562,16 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
         }
       }
   }
+  // Verify the final candidate world introduces no static/dynamic event ID collision
+  // BEFORE committing (guarantees 100% parity between accelerated Frontier and uncached replay).
+  match
+    check_dynamic_static_conflicts(
+      self.static_index,
+      (self.rules.scheduled_events)(w),
+    ) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   // Collect new persistent memories ONLY during live execution (never during replay).
   let candidate_memories = (self.rules.collect_live_memories)(w, record)
   let added_memories = append_unique(self.memories, candidate_memories)
@@ -553,7 +596,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::act(
     action_summary: Some(action_summary),
     jump_consumed: false,
   }
-  self.last_report = Some(report)
+  self.last_report = Some(clone_step_report(report))
   Ok(report)
 }
 
@@ -583,7 +626,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
           action_summary: None,
           jump_consumed: false,
         }
-        self.last_report = Some(report)
+        self.last_report = Some(clone_step_report(report))
         return Ok(report)
       }
       Reject => return Err(SameDayRejected)
@@ -614,7 +657,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       action_summary: None,
       jump_consumed: false,
     }
-    self.last_report = Some(report)
+    self.last_report = Some(clone_step_report(report))
     return Ok(report)
   }
   if self.jumps_used >= max_i32 {
@@ -720,7 +763,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       action_summary: None,
       jump_consumed: true,
     }
-    self.last_report = Some(report)
+    self.last_report = Some(clone_step_report(report))
     Ok(report)
   } else {
     // Backward jump: partition active_actions into retained vs pruned.
@@ -832,7 +875,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
       action_summary: None,
       jump_consumed: true,
     }
-    self.last_report = Some(report)
+    self.last_report = Some(clone_step_report(report))
     Ok(report)
   }
 }

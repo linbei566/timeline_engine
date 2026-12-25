@@ -25,6 +25,8 @@ pub fn is_well_formed_utf16(String) -> Bool
 
 pub fn load_sandbox_from_json(String, config? : SandboxConfig, enable_accel? : Bool) -> Result[@timeline_engine.TimelineEngine[SandboxWorld, SandboxAction, SandboxEvent, SandboxMemory, SandboxObservation], @timeline_engine.EngineError]
 
+pub fn load_sandbox_preserving_save_config(String, host_config~ : SandboxConfig, enable_accel? : Bool) -> Result[(@timeline_engine.TimelineEngine[SandboxWorld, SandboxAction, SandboxEvent, SandboxMemory, SandboxObservation], Int32?), @timeline_engine.EngineError]
+
 pub let max_capsule_chars : Int32
 
 pub let max_sandbox_actions : Int32
@@ -58,6 +60,8 @@ pub fn start_sandbox_session(config? : SandboxConfig, enable_accel? : Bool) -> @
 pub fn synthesize_desktop_memo(SandboxWorld, @timeline_engine.GameTime, Int32) -> Array[String]
 
 pub fn topic_code(TalkTopic) -> String
+
+pub fn try_encode_sandbox_save_json(@timeline_engine.SaveData[SandboxAction, SandboxMemory]) -> Result[String, @timeline_engine.EngineError]
 
 pub fn weekday_zh(@timeline_engine.Weekday) -> String
 

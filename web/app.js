@@ -13,6 +13,9 @@ import {
 const SANDBOX_SLOTS = {
   A: 'mbt_sandbox_slot_A_v3',
   B: 'mbt_sandbox_slot_B_v3',
+  guide: 'mbt_sandbox_player_guide_v3',
+  guideTabPrefix: 'mbt_sandbox_guide_tab_v3:',
+  guideLock: 'mbt_sandbox_guide_v3_lock',
 };
 
 const CONTACTS = [
@@ -37,7 +40,11 @@ let activeRoom = 'group';
 let openForwardMsgId = null;
 let futureSnapshots = [];
 
-const guideCtrl = createGuideController();
+const guideCtrl = createGuideController({
+  storageKey: SANDBOX_SLOTS.guide,
+  tabLogPrefix: SANDBOX_SLOTS.guideTabPrefix,
+  lockName: SANDBOX_SLOTS.guideLock,
+});
 
 function parseBridge(raw) {
   try {
@@ -673,6 +680,15 @@ function saveSlot(slot) {
   setFeedback(`已写入 ${slot} 档（${meta}）`, 'ok');
 }
 
+function clearDraftInputs() {
+  openForwardMsgId = null;
+  const input = el('capsule-text-input');
+  if (input) input.value = '';
+  for (const cb of document.querySelectorAll('#secret-checkboxes input[type="checkbox"]')) {
+    cb.checked = false;
+  }
+}
+
 function loadSlot(slot) {
   const raw = safeStorageGet(SANDBOX_SLOTS[slot]);
   if (!raw) {
@@ -686,7 +702,11 @@ function loadSlot(slot) {
     setFeedback(`${slot} 档 JSON 损坏，无法读取`, 'error');
     return;
   }
-  handleResponse(parseBridge(bridge.sb_import_save(parsed.saveJson)), `已读取 ${slot} 档`);
+  const res = parseBridge(bridge.sb_import_save(parsed.saveJson));
+  if (res.ok) {
+    clearDraftInputs();
+  }
+  handleResponse(res, `已读取 ${slot} 档`);
 }
 
 function bindEvents() {
@@ -770,9 +790,8 @@ function bindEvents() {
   });
 
   el('btn-reset').addEventListener('click', () => {
-    openForwardMsgId = null;
+    clearDraftInputs();
     futureSnapshots = [];
-    el('capsule-text-input').value = '';
     handleResponse(parseBridge(bridge.sb_reset(0)), '已重新开始 2012-07-28 星期六 14:00');
     renderFutureDiff();
   });
@@ -787,8 +806,16 @@ function bindEvents() {
   });
 
   el('btn-apply-quota').addEventListener('click', () => {
-    const n = Number.parseInt(el('dev-max-jumps').value || '0', 10);
-    handleResponse(parseBridge(bridge.sb_reset(Number.isFinite(n) ? n : 0)), `已按穿越额度 ${n} 重启`);
+    const rawNum = Number.parseInt(el('dev-max-jumps').value || '0', 10);
+    const quota = Number.isFinite(rawNum) && rawNum >= 0 ? rawNum : 0;
+    el('dev-max-jumps').value = String(quota);
+    clearDraftInputs();
+    futureSnapshots = [];
+    handleResponse(
+      parseBridge(bridge.sb_reset(quota)),
+      quota === 0 ? '已按不限穿越额度重启' : `已按穿越额度 ${quota} 次重启`,
+    );
+    renderFutureDiff();
   });
   el('btn-dev-minigame-22m').addEventListener('click', () => {
     handleResponse(parseBridge(bridge.sb_advance_minutes(22)), '模拟小游戏推进 22 分钟');
@@ -829,15 +856,14 @@ function bindEvents() {
   el('btn-dev-clear-storage').addEventListener('click', () => {
     safeStorageRemove(SANDBOX_SLOTS.A);
     safeStorageRemove(SANDBOX_SLOTS.B);
-    safeStorageRemove(STORAGE_KEYS.guide);
-    safeStorageRemove(LEGACY_KEYS.guide);
+    safeStorageRemove(SANDBOX_SLOTS.guide);
     for (const k of listStorageKeys()) {
-      if (k.startsWith(GUIDE_TAB_LOG_PREFIX)) safeStorageRemove(k);
+      if (k.startsWith(SANDBOX_SLOTS.guideTabPrefix)) safeStorageRemove(k);
     }
     guideCtrl.resetLocal();
     renderGuideTree();
     renderSlotMetas();
-    setFeedback('已清空本地存档位与玩家攻略', 'ok');
+    setFeedback('已清空当前沙盒的本地存档位与玩家攻略', 'ok');
   });
 }
 

@@ -464,8 +464,8 @@ function serializeGuideForDisk(guide) {
   });
 }
 
-function loadRawPrimaryGuide(storage) {
-  const raw = safeStorageGet(STORAGE_KEYS.guide, storage);
+function loadRawPrimaryGuide(storage, storageKey = STORAGE_KEYS.guide) {
+  const raw = safeStorageGet(storageKey, storage);
   if (!raw) return createEmptyGuide();
   try {
     return sanitizeGuide(JSON.parse(raw));
@@ -478,11 +478,15 @@ function loadRawPrimaryGuide(storage) {
  * Load unified guide by combining the primary snapshot AND all active per-tab logs.
  * Guarantees zero lost branches even if a peer tab crashed mid-compaction or wrote concurrently.
  */
-export function loadMergedGuide(storage = defaultStorage()) {
-  const merged = loadRawPrimaryGuide(storage);
+export function loadMergedGuide(
+  storage = defaultStorage(),
+  storageKey = STORAGE_KEYS.guide,
+  tabLogPrefix = GUIDE_TAB_LOG_PREFIX,
+) {
+  const merged = loadRawPrimaryGuide(storage, storageKey);
   const keys = listStorageKeys(storage);
   for (const key of keys) {
-    if (!key.startsWith(GUIDE_TAB_LOG_PREFIX)) continue;
+    if (!key.startsWith(tabLogPrefix)) continue;
     const raw = safeStorageGet(key, storage);
     if (!raw) continue;
     try {
@@ -504,7 +508,7 @@ export function loadMergedGuide(storage = defaultStorage()) {
  * - Generates a fresh unique per-page-instance writer ID (never inherited via `sessionStorage`
  *   on duplicated tabs or `window.open()`).
  * - Uses write-ahead per-page log keys for crash/race durability, then compacts into
- *   `STORAGE_KEYS.guide` (strictly inside `navigator.locks` when available) and reclaims
+ *   `storageKey` (strictly inside `navigator.locks` when available) and reclaims
  *   its own log + sweeps stale/excess already-merged peer logs so `localStorage` stays bounded.
  */
 export function createGuideController({
@@ -514,10 +518,13 @@ export function createGuideController({
     : null,
   tabId = createPageInstanceId(),
   now = () => Date.now(),
+  storageKey = STORAGE_KEYS.guide,
+  tabLogPrefix = GUIDE_TAB_LOG_PREFIX,
+  lockName = 'mbt_timeline_guide_v2_lock',
 } = {}) {
-  const tabKey = `${GUIDE_TAB_LOG_PREFIX}${tabId}`;
+  const tabKey = `${tabLogPrefix}${tabId}`;
   let localEntries = [];
-  let guide = loadMergedGuide(storage);
+  let guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
   let writeChain = Promise.resolve();
 
   function pruneCompactedLocalEntries(currentTime) {
@@ -588,7 +595,7 @@ export function createGuideController({
       // Snapshot peer tab logs BEFORE merging so we only ever sweep logs whose exact snapshot was merged
       const peerSnapshots = new Map();
       for (const key of listStorageKeys(storage)) {
-        if (!key.startsWith(GUIDE_TAB_LOG_PREFIX) || key === tabKey) continue;
+        if (!key.startsWith(tabLogPrefix) || key === tabKey) continue;
         const raw = safeStorageGet(key, storage);
         if (!raw) continue;
         let updatedAt = 0;
@@ -603,15 +610,15 @@ export function createGuideController({
         peerSnapshots.set(key, { raw, updatedAt });
       }
 
-      const diskPrimary = loadRawPrimaryGuide(storage);
-      const merged = loadMergedGuide(storage);
+      const diskPrimary = loadRawPrimaryGuide(storage, storageKey);
+      const merged = loadMergedGuide(storage, storageKey, tabLogPrefix);
       mergeGuideInto(merged, guide);
       const wasTruncated = Boolean(merged._truncated);
       merged.rev = Math.max(diskPrimary.rev || 0, merged.rev || 0) + 1;
       merged.lastWriter = tabId;
 
       const writeRes = safeStorageSet(
-        STORAGE_KEYS.guide,
+        storageKey,
         serializeGuideForDisk(merged),
         storage,
       );
@@ -621,7 +628,7 @@ export function createGuideController({
       }
 
       // Verify our revision & writer landed before reclaiming write-ahead logs
-      const checkPrimary = loadRawPrimaryGuide(storage);
+      const checkPrimary = loadRawPrimaryGuide(storage, storageKey);
       if (checkPrimary.rev === merged.rev && checkPrimary.lastWriter === tabId) {
         if (insideLock) {
           // Under exclusive navigator.locks, primary write cannot race another tab: reclaim immediately
@@ -634,7 +641,7 @@ export function createGuideController({
         }
         // Sweep any stale/excess peer logs whose exact snapshot was merged
         sweepMergedPeerLogs(peerSnapshots, insideLock);
-        guide = loadMergedGuide(storage);
+        guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
         return {
           ok: true,
           guide,
@@ -643,7 +650,7 @@ export function createGuideController({
       }
     }
 
-    guide = loadMergedGuide(storage);
+    guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
     return {
       ok: false,
       error: lastErr || '并发写入冲突，已保留本页记录等待同步',
@@ -689,7 +696,7 @@ export function createGuideController({
       }
       writeChain = writeChain
         .then(() =>
-          locks.request('mbt_timeline_guide_v2_lock', async () => {
+          locks.request(lockName, async () => {
             return compactOnceSync(true);
           }),
         )
@@ -720,7 +727,7 @@ export function createGuideController({
       guide = createEmptyGuide();
       return guide;
     }
-    guide = loadMergedGuide(storage);
+    guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
     return guide;
   }
 

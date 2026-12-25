@@ -357,7 +357,8 @@ test "v0.3 Direction B: static validation, no-batching iron law, caller-array is
     "ev_a_sta", "ev_b_dyn", "ev_c_sta",
   ])
 
-  // 4. Iron Law #2: Runtime static/dynamic ID collision aborts transaction with ZERO state pollution
+  // 4. Iron Law #2: Static/dynamic ID collision rejected atomically on try_start, act, AND event-triggered advance,
+  //    preserving 100% parity between accelerated and uncached engines with ZERO state pollution
   let collide_rules : @timeline_engine.StoryRules[
     V3World,
     V3Action,
@@ -386,29 +387,107 @@ test "v0.3 Direction B: static validation, no-batching iron law, caller-array is
   let collide_static : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
     { id: "c_static", at: t10, payload: Fixed("c", 1), },
   ]
+  // 4a. try_start rejects initial world already colliding with static_events
+  let init_collide_rules = {
+    ..collide_rules,
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: true, tick_sum: 0, }
+    },
+  }
   assert_true(
-    @timeline_engine.validate_rules_and_events(
-      collide_rules,
+    @timeline_engine.TimelineEngine::try_start(
+      init_collide_rules,
       static_events=collide_static,
     )
-    is Ok(_),
+    is Err(EventIdConflict(_)),
   )
-  let eng_col = @timeline_engine.TimelineEngine::try_start(
+
+  // 4b. validate_static_events rejects origin.date() > max_date even on empty static list
+  let empty_evs : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  assert_true(
+    @timeline_engine.validate_static_events(
+      @timeline_engine.GameTime::new(2025, 6, 1, 0, 0).unwrap(),
+      max_d,
+      empty_evs,
+    )
+    is Err(CorruptedSave(_)),
+  )
+
+  // 4c. Action introducing a colliding dynamic event aborts atomically on BOTH accelerated & uncached
+  let eng_acc = @timeline_engine.TimelineEngine::try_start(
     collide_rules,
     static_events=collide_static,
   ).unwrap()
-  eng_col.enable_acceleration(
+  eng_acc.enable_acceleration(
     @timeline_engine.AccelerationOptions::new(clone_v3_world),
   )
-  let _ = eng_col.act(FlipSpawn(true)).unwrap()
-  let before_clock = eng_col.clock_status()
-  let before_world = eng_col.world_snapshot()
-  // Advancing triggers collision -> Err(EventIdConflict(_)) and ZERO mutation!
-  assert_true(eng_col.advance_minutes(10) is Err(EventIdConflict(_)))
-  assert_eq(eng_col.clock_status(), before_clock)
-  assert_true(v3_equal(eng_col.world_snapshot(), before_world))
-  assert_true(eng_col.jump_to_ymd(2025, 5, 2) is Err(EventIdConflict(_)))
-  assert_eq(eng_col.clock_status(), before_clock)
+  let eng_unc = @timeline_engine.TimelineEngine::try_start(
+    collide_rules,
+    static_events=collide_static,
+  ).unwrap()
+  let before_clock = eng_acc.clock_status()
+  let before_world = eng_acc.world_snapshot()
+  assert_true(eng_acc.act(FlipSpawn(true)) is Err(EventIdConflict(_)))
+  assert_true(eng_unc.act(FlipSpawn(true)) is Err(EventIdConflict(_)))
+  assert_eq(eng_acc.clock_status(), before_clock)
+  assert_eq(eng_unc.clock_status(), before_clock)
+  assert_true(v3_equal(eng_acc.world_snapshot(), before_world))
+  assert_true(v3_equal(eng_unc.world_snapshot(), before_world))
+  // Subsequent valid action succeeds identically on BOTH accelerated and uncached (no divergence!)
+  assert_true(eng_acc.act(FlipSpawn(false)) is Ok(_))
+  assert_true(eng_unc.act(FlipSpawn(false)) is Ok(_))
+  assert_eq(eng_acc.save(), eng_unc.save())
+
+  // 4d. Earlier event mutating world into a static/dynamic collision aborts advance/jump atomically
+  let ev_collide_rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    ..collide_rules,
+    story_id: "v03.ev_collide",
+    apply_event: fn(w, ev) {
+      let nw = clone_v3_world(w)
+      nw.log.push(ev.id)
+      match ev.payload {
+        SpawnB => { world: { ..nw, spawn_b: true, }, summary: "spawn_collide", }
+        _ => { world: nw, summary: ev.id, }
+      }
+    },
+  }
+  let t5 = origin.try_add_minutes(5L).unwrap()
+  let ev_collide_static : Array[@timeline_engine.ScheduledEvent[V3Event]] = [
+    { id: "a_trigger", at: t5, payload: SpawnB, },
+    { id: "c_static", at: t10, payload: Fixed("c", 1), },
+  ]
+  let eng_ev_acc = @timeline_engine.TimelineEngine::try_start(
+    ev_collide_rules,
+    static_events=ev_collide_static,
+  ).unwrap()
+  eng_ev_acc.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_v3_world),
+  )
+  let eng_ev_unc = @timeline_engine.TimelineEngine::try_start(
+    ev_collide_rules,
+    static_events=ev_collide_static,
+  ).unwrap()
+  assert_true(eng_ev_acc.advance_minutes(10) is Err(EventIdConflict(_)))
+  assert_true(eng_ev_unc.advance_minutes(10) is Err(EventIdConflict(_)))
+  assert_true(eng_ev_acc.jump_to_ymd(2025, 5, 2) is Err(EventIdConflict(_)))
+  assert_true(eng_ev_unc.jump_to_ymd(2025, 5, 2) is Err(EventIdConflict(_)))
+  assert_eq(eng_ev_acc.clock_status().current_time, origin)
+  assert_eq(eng_ev_unc.clock_status().current_time, origin)
+
+  // 5. StepReport isolation: mutating returned StepReport arrays must NOT corrupt last_step_report()
+  let rep_iso = eng_spawn.advance_minutes(0).unwrap()
+  let rep_act = eng_acc.advance_minutes(10).unwrap()
+  assert_eq(rep_act.triggered_events.length(), 1)
+  rep_act.triggered_events.clear()
+  let stored = eng_acc.last_step_report().unwrap()
+  assert_eq(stored.triggered_events.length(), 1)
+  let _ = rep_iso
 }
 
 ///|

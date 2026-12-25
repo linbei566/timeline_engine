@@ -38,9 +38,10 @@ flowchart LR
   end
 
   subgraph Rules["Pluggable StoryRules[W, A, E, M, O]"]
-    S1["examples/time_capsule<br/>时间穿越叙事 + JSON 存档"]
-    S2["examples/greenhouse<br/>跨日生活模拟"]
-    S3["examples/shop_ledger<br/>经营现金流复盘"]
+    S1["examples/class_sandbox<br/>2012 班级高自由度微沙盒"]
+    S2["examples/time_capsule<br/>时间穿越叙事 + JSON 存档"]
+    S3["examples/greenhouse<br/>跨日生活模拟"]
+    S4["examples/shop_ledger<br/>经营现金流复盘"]
   end
 
   subgraph Hosts["Multi-Target Hosts"]
@@ -51,8 +52,10 @@ flowchart LR
   Core --> S1
   Core --> S2
   Core --> S3
-  S1 --> CLI
+  Core --> S4
+  S2 --> CLI
   S1 --> Bridge
+  S2 --> Bridge
 ```
 
 **复用证明**：在提交 [`02dd97b`](https://github.com/linbei566/timeline_engine/commit/02dd97b) 接入温室浇水与小卖部账本两个全新领域时，核心源码 `engine.mbt` / `calendar.mbt` **零行修改**。
@@ -140,8 +143,8 @@ sequenceDiagram
 - **编译期封装收紧（方向 A）**：`TimelineEngine` 转为完全不透明类型（外部零可见字段，彻底封堵绕过 `view()` 篡改内部容器的后门），补充只读 `memories_snapshot()`、`rules_meta()`、`static_event_count()`；`CalendarDate` / `GameTime` 转为只读 `pub struct`，移除 6 个旧未校验方法。
 - **静态事件索引与三条因果铁律（方向 B，`static_events.mbt` + `replay.mbt`）**：
   - `start` / `try_start` / `load` 接收可选 `static_events` 参数，初始化时严格校验（拒绝非法时间、`at <= origin`、`at.date() > max_date` 及内部重复 ID），深拷贝脱离调用方数组并按 `(epoch_min, id)` 一次排序构建不可变 `StaticEventIndex[E]`（建表 `O(E log E)`，窗口定位 `O(log E + K)`）。
-  - **铁律一（禁止分批预排）**：每执行完一条事件后立即重新调用 `rules.scheduled_events(world)` 并与静态索引当前最早未触发项按 `(epoch_min, id)` 二路归并，确保同分钟静态事件可以取消或催生动态事件。
-  - **铁律二（禁止静动态 ID 碰撞）**：任意动态事件 ID 与静态索引冲突立即返回 `Err(EventIdConflict(_))` 并原子回滚，绝不静默覆盖。
+  - **铁律一（禁止分批预排）**：每执行完一条事件后立即重新调用 `rules.scheduled_events(world)` 并与静态索引当前最早未触发项按 `(epoch_min, id)` 二路归并，确保同分钟静态事件可以取消或催生动态事件。（注：同分钟平局比较 `a.id < b.id` 沿用 MoonBit 标准 `String::compare` 短字典序 shortlex——先比长度再比 UTF-16 码元，静态表排序与动态挑选 100% 一致并与 `v0.2.2` 行为完全兼容；若需纯字母序，建议同组事件使用定长前缀 ID。）
+  - **铁律二（禁止静动态 ID 碰撞）**：`start` / `try_start` 初始化、`act()` 提交前以及事件窗口推进的任意时刻，只要动态源出现与静态索引同名 ID 即立即返回 `Err(EventIdConflict(_))` 并原子回滚，确保加速前沿与未加速重放 100% 等价且绝不泄漏未克隆私有引用。
   - **铁律三（游标不入档 & 空操作 ≠ 取消）**：静态索引游标仅作内存临时加速，绝不写入 `SaveData`；可被玩家阻止的事件继续由动态源驱动，被取消后绝不在 `fired_event_ids` 留幽灵记录。
 - **独立纯周期生成模块（方向 C，`recurrence.mbt`）**：提供 `Daily`（复用 `EveryNDays(1)`）、相位锚定的 `EveryNDays(n)`、`Weekly(days)` 及无漂移 `Monthly(day, Skip | ClampToMonthEnd)`（1 月 31 日跨 2 月后 3 月精准回归 31 日），内置显式 `max_events` 预算上限防爆（超限报 `RecurrenceBudgetExceeded`，绝不静默截断）。
 - **借封装收紧消除读档重复重放（方向 E2）**：`load()` 严格校验重放后的 `self.world` 由引擎独占且状态可信，`enable_acceleration()` 直接深拷贝接管该世界建立活前沿，彻底省去第二趟从 `origin` 开始的全量重放。

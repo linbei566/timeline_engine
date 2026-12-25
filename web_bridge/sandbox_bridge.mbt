@@ -19,6 +19,39 @@ let sb_session_ref : Ref[
 let sb_accel_enabled_ref : Ref[Bool] = Ref(true)
 
 ///|
+/// Host-configured jump cap set only by `sb_reset` (`None` = unlimited, `Some(n)` = max n jumps).
+let sb_host_max_jumps_ref : Ref[Int32?] = Ref(None)
+
+///|
+/// Active effective jump cap across imports (`Some(0)` strictly distinct from `None`).
+let sb_active_max_jumps_ref : Ref[Int32?] = Ref(None)
+
+///|
+/// Conservative tracked upper-bound estimate of serialized sandbox save JSON length.
+let sb_est_save_chars_ref : Ref[Int32] = Ref(512)
+
+///|
+fn sb_host_config() -> @sb.SandboxConfig {
+  { ..@sb.SandboxConfig::default(), max_jumps: sb_host_max_jumps_ref.val, }
+}
+
+///|
+fn sb_active_config() -> @sb.SandboxConfig {
+  { ..@sb.SandboxConfig::default(), max_jumps: sb_active_max_jumps_ref.val, }
+}
+
+///|
+fn sb_has_known_secret(secret : @sb.SecretKind) -> Bool {
+  let mems = sb_session_ref.val.memories_snapshot()
+  for i = 0; i < mems.length(); i = i + 1 {
+    if mems[i] == KnownSecret(secret) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn sb_make_accel_options() -> @engine.AccelerationOptions[@sb.SandboxWorld] {
   @engine.AccelerationOptions::new(
     @sb.clone_sandbox_world,
@@ -431,46 +464,66 @@ fn sb_err_response(msg : String) -> String {
 }
 
 ///|
-fn sb_check_codec_bounds_or_rollback(
+fn sb_needs_capacity_guard(delta_est : Int32) -> Bool {
+  sb_est_save_chars_ref.val >= @sb.max_sandbox_save_chars - delta_est - 16384 ||
+  sb_session_ref.val.active_action_count() >= @sb.max_sandbox_actions - 1 ||
+  sb_session_ref.val.memory_count() >= @sb.max_sandbox_memories - 6
+}
+
+///|
+fn sb_rollback_or_err(
   backup : @engine.SaveData[@sb.SandboxAction, @sb.SandboxMemory],
-) -> String? {
-  let eng = sb_session_ref.val
-  let snap = eng.save()
-  if snap.active_actions.length() > @sb.max_sandbox_actions ||
-    snap.memories.length() > @sb.max_sandbox_memories {
-    let cfg : @sb.SandboxConfig = {
-      ..@sb.SandboxConfig::default(),
-      max_jumps: backup.max_jumps,
-      policy: backup.policy,
-    }
-    match
-      @engine.TimelineEngine::load(
-        @sb.sandbox_story_rules(config=cfg),
-        backup,
-        static_events=@sb.sandbox_static_events(),
-      ) {
-      Ok(restored) => {
-        if sb_accel_enabled_ref.val {
-          restored.enable_acceleration(sb_make_accel_options())
-        }
-        sb_session_ref.val = restored
+) -> String {
+  match
+    @engine.TimelineEngine::load(
+      @sb.sandbox_story_rules(config=sb_active_config()),
+      backup,
+      static_events=@sb.sandbox_static_events(),
+    ) {
+    Ok(restored) => {
+      if sb_accel_enabled_ref.val {
+        restored.enable_acceleration(sb_make_accel_options())
       }
-      Err(_) => ()
+      sb_session_ref.val = restored
+      "本次操作会使存档记录数（4096）或体积（2,000,000 字符）超出上限，已自动回滚以保证存档可导出。"
     }
-    Some(
-      "存档容量已达安全上限（4096 条行动或记忆），本次操作已自动回滚。",
-    )
-  } else {
-    None
+    Err(e) => "存档容量超限且回滚重建失败：" + error_message(e)
   }
 }
 
 ///|
-fn sb_run_action(act : @sb.SandboxAction) -> String {
-  let backup = sb_session_ref.val.save()
+fn sb_verify_bounds_or_rollback(
+  backup_opt : @engine.SaveData[@sb.SandboxAction, @sb.SandboxMemory]?,
+  delta_est : Int32,
+) -> String? {
+  match backup_opt {
+    None => {
+      sb_est_save_chars_ref.val = sb_est_save_chars_ref.val + delta_est
+      None
+    }
+    Some(backup) =>
+      match @sb.try_encode_sandbox_save_json(sb_session_ref.val.save()) {
+        Ok(encoded) => {
+          sb_est_save_chars_ref.val = encoded.length()
+          None
+        }
+        Err(_) => Some(sb_rollback_or_err(backup))
+      }
+  }
+}
+
+///|
+fn sb_run_action(act : @sb.SandboxAction, delta_est~ : Int32 = 2048) -> String {
+  let backup_opt : @engine.SaveData[@sb.SandboxAction, @sb.SandboxMemory]? = if sb_needs_capacity_guard(
+      delta_est,
+    ) {
+    Some(sb_session_ref.val.save())
+  } else {
+    None
+  }
   match sb_session_ref.val.act(act) {
     Ok(rep) =>
-      match sb_check_codec_bounds_or_rollback(backup) {
+      match sb_verify_bounds_or_rollback(backup_opt, delta_est) {
         Some(err_msg) => sb_err_response(err_msg)
         None => sb_ok_response(sb_step_report_json(rep), "")
       }
@@ -493,13 +546,13 @@ pub fn sb_reset(max_jumps : Int32) -> String {
   if max_jumps < 0 {
     return sb_err_response("穿越额度不能为负数（0 表示不限）")
   }
+  let limit : Int32? = if max_jumps > 0 { Some(max_jumps) } else { None }
+  sb_host_max_jumps_ref.val = limit
+  sb_active_max_jumps_ref.val = limit
+  sb_est_save_chars_ref.val = 512
   let cfg : @sb.SandboxConfig = {
     ..@sb.SandboxConfig::default(),
-    max_jumps: if max_jumps > 0 {
-      Some(max_jumps)
-    } else {
-      None
-    },
+    max_jumps: limit,
   }
   sb_session_ref.val = @sb.start_sandbox_session(
     config=cfg,
@@ -518,10 +571,17 @@ pub fn sb_jump_date(date_str : String) -> String {
     None =>
       sb_err_response("日期格式错误，请输入 YYYY-MM-DD：" + date_str)
     Some(d) => {
-      let backup = sb_session_ref.val.save()
+      let delta_est = 1024
+      let backup_opt : @engine.SaveData[@sb.SandboxAction, @sb.SandboxMemory]? = if sb_needs_capacity_guard(
+          delta_est,
+        ) {
+        Some(sb_session_ref.val.save())
+      } else {
+        None
+      }
       match sb_session_ref.val.jump_to_date(d) {
         Ok(rep) =>
-          match sb_check_codec_bounds_or_rollback(backup) {
+          match sb_verify_bounds_or_rollback(backup_opt, delta_est) {
             Some(err_msg) => sb_err_response(err_msg)
             None => sb_ok_response(sb_step_report_json(rep), "")
           }
@@ -537,10 +597,17 @@ pub fn sb_advance_minutes(minutes : Int32) -> String {
   if !js_is_strict_i32(minutes) {
     return sb_err_response("推进分钟数必须是有效 32 位整数")
   }
-  let backup = sb_session_ref.val.save()
+  let delta_est = 512
+  let backup_opt : @engine.SaveData[@sb.SandboxAction, @sb.SandboxMemory]? = if sb_needs_capacity_guard(
+      delta_est,
+    ) {
+    Some(sb_session_ref.val.save())
+  } else {
+    None
+  }
   match sb_session_ref.val.advance_minutes(minutes) {
     Ok(rep) =>
-      match sb_check_codec_bounds_or_rollback(backup) {
+      match sb_verify_bounds_or_rollback(backup_opt, delta_est) {
         Some(err_msg) => sb_err_response(err_msg)
         None => sb_ok_response(sb_step_report_json(rep), "")
       }
@@ -554,10 +621,17 @@ pub fn sb_add_seconds(seconds : Int32) -> String {
   if !js_is_strict_i32(seconds) {
     return sb_err_response("推进秒数必须是有效 32 位整数")
   }
-  let backup = sb_session_ref.val.save()
+  let delta_est = 512
+  let backup_opt : @engine.SaveData[@sb.SandboxAction, @sb.SandboxMemory]? = if sb_needs_capacity_guard(
+      delta_est,
+    ) {
+    Some(sb_session_ref.val.save())
+  } else {
+    None
+  }
   match sb_session_ref.val.advance_seconds(seconds) {
     Ok(rep) =>
-      match sb_check_codec_bounds_or_rollback(backup) {
+      match sb_verify_bounds_or_rollback(backup_opt, delta_est) {
         Some(err_msg) => sb_err_response(err_msg)
         None => sb_ok_response(sb_step_report_json(rep), "")
       }
@@ -635,7 +709,14 @@ pub fn sb_use_memory(secret_code : String, target_code : String) -> String {
   }
   match
     (@sb.parse_secret_code(secret_code), @sb.parse_contact_code(target_code)) {
-    (Some(s), Some(c)) => sb_run_action(UseMemory(s, c))
+    (Some(s), Some(c)) =>
+      if !sb_has_known_secret(s) {
+        sb_err_response(
+          "主角当前记忆中尚未掌握该条秘密情报，请先套话或去未来探查",
+        )
+      } else {
+        sb_run_action(UseMemory(s, c))
+      }
     _ => sb_err_response("未知的记忆情报或目标联系人")
   }
 }
@@ -663,12 +744,19 @@ pub fn sb_write_capsule(text : String, secrets_csv : String) -> String {
         continue
       }
       match @sb.parse_secret_code(code) {
-        Some(k) => secrets.push(k)
+        Some(k) =>
+          if !sb_has_known_secret(k) {
+            return sb_err_response(
+              "主角当前记忆中尚未掌握秘密情报：" + code,
+            )
+          } else {
+            secrets.push(k)
+          }
         None => return sb_err_response("未知的预言情报代码：" + code)
       }
     }
   }
-  sb_run_action(WriteCapsule(text, secrets))
+  sb_run_action(WriteCapsule(text, secrets), delta_est=4096)
 }
 
 ///|
@@ -693,10 +781,17 @@ pub fn sb_inspect_capsule(owner_code : String) -> String {
     Some(c) => c
     None => return sb_err_response("未知的胶囊主人：" + owner_code)
   }
-  let backup = sb_session_ref.val.save()
+  let delta_est = 4096
+  let backup_opt : @engine.SaveData[@sb.SandboxAction, @sb.SandboxMemory]? = if sb_needs_capacity_guard(
+      delta_est,
+    ) {
+    Some(sb_session_ref.val.save())
+  } else {
+    None
+  }
   match sb_session_ref.val.observe(InspectPublicCapsule(owner)) {
     Ok(obs) =>
-      match sb_check_codec_bounds_or_rollback(backup) {
+      match sb_verify_bounds_or_rollback(backup_opt, delta_est) {
         Some(err_msg) => sb_err_response(err_msg)
         None => {
           let added : Array[String] = []
@@ -736,8 +831,13 @@ pub fn sb_read_memo() -> String {
 ///|
 #export_name("sb_export_save")
 pub fn sb_export_save() -> String {
-  let encoded = @sb.encode_sandbox_save_json(sb_session_ref.val.save())
-  "{\"ok\":true,\"save_json\":" + sb_json_str(encoded) + "}"
+  match @sb.try_encode_sandbox_save_json(sb_session_ref.val.save()) {
+    Ok(encoded) => {
+      sb_est_save_chars_ref.val = encoded.length()
+      "{\"ok\":true,\"save_json\":" + sb_json_str(encoded) + "}"
+    }
+    Err(e) => sb_err_response(error_message(e))
+  }
 }
 
 ///|
@@ -746,23 +846,16 @@ pub fn sb_import_save(save_json : String) -> String {
   if !js_is_strict_string(save_json) {
     return sb_err_response("存档正文必须是 JSON 字符串")
   }
-  let decoded = match @sb.decode_sandbox_save_json(save_json) {
-    Ok(s) => s
-    Err(e) => return sb_err_response(error_message(e))
-  }
-  let cfg : @sb.SandboxConfig = {
-    ..@sb.SandboxConfig::default(),
-    max_jumps: decoded.max_jumps,
-    policy: decoded.policy,
-  }
   match
-    @sb.load_sandbox_from_json(
+    @sb.load_sandbox_preserving_save_config(
       save_json,
-      config=cfg,
+      host_config=sb_host_config(),
       enable_accel=sb_accel_enabled_ref.val,
     ) {
-    Ok(eng) => {
+    Ok((eng, effective_limit)) => {
       sb_session_ref.val = eng
+      sb_active_max_jumps_ref.val = effective_limit
+      sb_est_save_chars_ref.val = save_json.length()
       sb_ok_response("null", "")
     }
     Err(e) => sb_err_response(error_message(e))
@@ -824,13 +917,13 @@ pub fn sb_set_acceleration(enabled : Bool) -> String {
 
 ///|
 #export_name("sb_actions_since")
-pub fn sb_actions_since(since_epoch : Int32, since_count : Int32) -> String {
-  if !js_is_strict_i32(since_epoch) || !js_is_strict_i32(since_count) {
+pub fn sb_actions_since(known_epoch : Int32, after_seq : Int32) -> String {
+  if !js_is_strict_i32(known_epoch) || !js_is_strict_i32(after_seq) {
     return "{\"ok\":false,\"error\":" +
-      sb_json_str("since_epoch 与 since_count 必须是有效 32 位整数") +
+      sb_json_str("known_epoch 与 after_seq 必须是有效 32 位整数") +
       "}"
   }
-  match sb_session_ref.val.actions_since(since_epoch, since_count) {
+  match sb_session_ref.val.actions_since(known_epoch, after_seq) {
     Appended(epoch, acts) => {
       let arr : Array[String] = []
       for i = 0; i < acts.length(); i = i + 1 {

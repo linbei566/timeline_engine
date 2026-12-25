@@ -14,9 +14,6 @@ fn[E] build_static_event_index(
   max_date : CalendarDate,
   events : Array[ScheduledEvent[E]],
 ) -> Result[StaticEventIndex[E], EngineError] {
-  if events.is_empty() {
-    return Ok(empty_static_index())
-  }
   if !origin.is_valid() {
     return Err(CorruptedSave("story rules origin is not a valid calendar time"))
   }
@@ -24,6 +21,12 @@ fn[E] build_static_event_index(
     return Err(
       CorruptedSave("story rules max_date is not a valid calendar date"),
     )
+  }
+  if origin.date() > max_date {
+    return Err(CorruptedSave("story rules origin date exceeds max_date"))
+  }
+  if events.is_empty() {
+    return Ok(empty_static_index())
   }
   let id_set : Map[String, Bool] = Map([])
   let cloned : Array[ScheduledEvent[E]] = []
@@ -127,6 +130,29 @@ pub fn[W, A, E, M, O] validate_rules_and_events(
       )
     }
     dyn_seen[ev.id] = true
+  }
+  Ok(())
+}
+
+///|
+/// Verify that none of the dynamic events emitted for a candidate world collide with
+/// the immutable `StaticEventIndex`. O(1) no-op when `static_index` is empty.
+fn[E] check_dynamic_static_conflicts(
+  static_index : StaticEventIndex[E],
+  dynamic_events : Array[ScheduledEvent[E]],
+) -> Result[Unit, EngineError] {
+  if static_index.entries.is_empty() {
+    return Ok(())
+  }
+  for i = 0; i < dynamic_events.length(); i = i + 1 {
+    let ev = dynamic_events[i]
+    if static_index.id_set.contains(ev.id) {
+      return Err(
+        EventIdConflict(
+          "dynamic event id '" + ev.id + "' collides with static event index",
+        ),
+      )
+    }
   }
   Ok(())
 }

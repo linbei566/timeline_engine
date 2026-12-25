@@ -164,7 +164,11 @@ fn[W, A, E, M, O] snapshot_current_world(
             self.current_time,
           ) {
           Ok((w, fired, _, _, _)) => (w, fired)
-          Err(_) => (self.world, clone_strings(self.fired_event_ids))
+          Err(_) =>
+            (
+              (cache.options.clone_world_deep)(self.world),
+              clone_strings(self.fired_event_ids),
+            )
         }
       }
     None =>
@@ -176,7 +180,10 @@ fn[W, A, E, M, O] snapshot_current_world(
           self.current_time,
         ) {
         Ok((w, fired, _, _, _)) => (w, fired)
-        Err(_) => (self.world, clone_strings(self.fired_event_ids))
+        Err(_) => {
+          self.world_trusted_for_frontier = false
+          (self.world, clone_strings(self.fired_event_ids))
+        }
       }
   }
 }

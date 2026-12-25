@@ -1561,9 +1561,9 @@ pub fn sandbox_story_rules(
         ReadDesktopMemo => {
           let lines = synthesize_desktop_memo(w, now, 0)
           Ok({
-            summary: "扫了一眼电脑桌面的黄色便条（" +
+            summary: "翻看了电脑桌面当前世界便条（Layer 1 共 " +
             lines.length().to_string() +
-            " 条），时间未推进",
+            " 条，不含跨回溯穿越次数提示），时间未推进",
             fact_id: "memo:" +
             now.date().format() +
             ":" +

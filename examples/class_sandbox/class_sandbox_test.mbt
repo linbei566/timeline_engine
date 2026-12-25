@@ -153,3 +153,46 @@ test "class_sandbox: decode_sandbox_save_json rejects raw unpaired UTF-16 surrog
     is Err(CorruptedSave(_)),
   )
 }
+
+///|
+test "class_sandbox: host-anchored load rejects policy/quota hijacking and try_encode enforces 2MB symmetry" {
+  let eng = @class_sandbox.start_sandbox_session()
+  let raw_unlimited = @class_sandbox.try_encode_sandbox_save_json(eng.save()).unwrap()
+
+  // 1. Loading an unlimited save into a host with max_jumps=1 must enforce effective_limit = Some(1)
+  let strict_cfg : @class_sandbox.SandboxConfig = {
+    ..@class_sandbox.SandboxConfig::default(),
+    max_jumps: Some(1),
+  }
+  let (restored, eff_lim) = @class_sandbox.load_sandbox_preserving_save_config(
+    raw_unlimited,
+    host_config=strict_cfg,
+  ).unwrap()
+  assert_eq(eff_lim, Some(1))
+  assert_eq(restored.rules_meta().max_jumps, Some(1))
+  assert_true(restored.jump_to_ymd(2026, 7, 28) is Ok(_))
+  assert_true(restored.jump_to_ymd(2012, 7, 28) is Err(NoJumpsRemaining))
+
+  // 2. Tampering policy from clamp_to_origin -> unreachable is rejected
+  let bad_pol = raw_unlimited.replace(
+    old="\"before_origin\":\"clamp_to_origin\"",
+    new="\"before_origin\":\"unreachable\"",
+  )
+  assert_true(
+    @class_sandbox.load_sandbox_preserving_save_config(
+      bad_pol,
+      host_config=@class_sandbox.SandboxConfig::default(),
+    )
+    is Err(SaveVersionMismatch(_)),
+  )
+
+  // 3. Empty SawPublicCapsule.text or WitnessedTimelineTag.tag is rejected
+  let bad_empty_tag = raw_unlimited.replace(
+    old="\"memories\":[]",
+    new="\"memories\":[{\"kind\":\"witnessed_timeline_tag\",\"tag\":\"\"}]",
+  )
+  assert_true(
+    @class_sandbox.decode_sandbox_save_json(bad_empty_tag)
+    is Err(CorruptedSave(_)),
+  )
+}

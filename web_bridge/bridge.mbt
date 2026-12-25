@@ -376,11 +376,7 @@ fn is_valid_non_negative_i32(v : Int32) -> Bool {
 
 ///|
 fn invalid_arg_json(msg : String) -> String {
-  "{\"ok\":false,\"error\":" +
-  json_escape(msg) +
-  ",\"state\":" +
-  encode_view_json(session_ref.val) +
-  "}"
+  "{\"ok\":false,\"error\":" + json_escape(msg) + "}"
 }
 
 ///|
@@ -482,9 +478,13 @@ fn verify_save_bounds_or_rollback(
 
 ///|
 fn save_bounds_err_json() -> String {
-  invalid_arg_json(
+  "{\"ok\":false,\"error\":" +
+  json_escape(
     "本次操作会使存档记录数或体积超出上限，已回滚以保证存档可导出",
-  )
+  ) +
+  ",\"state\":" +
+  encode_view_json(session_ref.val) +
+  "}"
 }
 
 ///|
