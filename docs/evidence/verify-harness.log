@@ -1,0 +1,21 @@
+# Captured UTC   : 2026-12-25T14:07:24Z
+# Git Base HEAD  : 3262cc75e4abdfd3ee72b6211b85920e0d86c690
+# Node.js        : v24.16.0
+# MoonBit Toolchain:
+moon 0.1.20261218 (6ec65ea 2026-12-18) ~\.moon\bin\moon.exe
+moonc v1.0.0-rc3+59b6157b9 (2026-12-22) ~\.moon\bin\moonc.exe
+moonrun 0.1.20261218 (6ec65ea 2026-12-18) ~\.moon\bin\moonrun.exe
+
+$ moon run cmd/verify --target wasm-gc --release
+=== timeline_engine v0.3.0 Reproducible In-Repo Verification Harness ===
+[1/3] Exhaustive Gregorian Calendar (0001-01-01..9999-12-31): 3652059 dates verified (roundtrip + leap + days_in_month + Sakamoto weekday oracle), 0 failures | fnv1a64=324f59bed1f8a4dd
+[2/3] 16-Policy Random Event-Source Migration Differential Fuzz: 4096 scenarios (16 policies x 64 seeds x 4 splits), 262144 ops, 8192 E2 load->accel zero-replay checks, 0 failures | fnv1a64=a928187e722d8e27
+[3/3] Direction C Recurrence & max_events_per_minute Compositional Checks: 4/4 PASS
+VERIFY_HARNESS_PASS
+
+$ moon run cmd/verify --target js --release
+=== timeline_engine v0.3.0 Reproducible In-Repo Verification Harness ===
+[1/3] Exhaustive Gregorian Calendar (0001-01-01..9999-12-31): 3652059 dates verified (roundtrip + leap + days_in_month + Sakamoto weekday oracle), 0 failures | fnv1a64=324f59bed1f8a4dd
+[2/3] 16-Policy Random Event-Source Migration Differential Fuzz: 4096 scenarios (16 policies x 64 seeds x 4 splits), 262144 ops, 8192 E2 load->accel zero-replay checks, 0 failures | fnv1a64=a928187e722d8e27
+[3/3] Direction C Recurrence & max_events_per_minute Compositional Checks: 4/4 PASS
+VERIFY_HARNESS_PASS

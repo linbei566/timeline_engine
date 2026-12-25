@@ -200,13 +200,13 @@ All four example modules live under `examples/` and plug into the exact same unm
 
 ## Verification & Performance Snapshot
 
-Full reproducible methodology, 12-round AI red-team / multi-model black-box & formal white-box audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+Full reproducible methodology, commit-anchored audit trace, raw logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md) and [`docs/evidence/audit-trace.md`](docs/evidence/audit-trace.md).
 
-- **Multi-Target Test Suite**: **76/76** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in Linux/Windows CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, uniform read-only `W` callback isolation & deferred failed-transaction telemetry, mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, `ApplyAtStart` / `jumps_used=0` reachability & duplicate-memory save checks, `StepReport` array isolation, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
-- **Exhaustive Black-Box & Cross-Version Verification**:
-  - **4,096** random event-source migration scenarios (**262,144** steps across 16 policies × 64 seeds × 4 splits): **0 failures**.
-  - **768** cross-version scenarios (**49,152** steps) + 16-policy 1,002-event differential against unmodified frozen **`v0.2.2` (`a54ed04`)**: **bit-for-bit identical SHA-256 transcripts**.
-  - **All 3,652,059 Gregorian dates** (`0001-01-01` .. `9999-12-31`) verified exhaustively against an independent calendar weekday oracle: **0 failures**.
+- **Multi-Target Test Suite**: **76/76** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in pinned-toolchain Linux/Windows CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, uniform read-only `W` callback isolation & deferred failed-transaction telemetry, mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, `ApplyAtStart` / `jumps_used=0` reachability & duplicate-memory save checks, `StepReport` array isolation, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **In-Repo Reproducible Exhaustive & Cross-Version Harnesses (with Raw Logs & CI Execution)**:
+  - **All 3,652,059 Gregorian dates** (`0001-01-01` .. `9999-12-31`) + **4,096** random event-source migration scenarios (**262,144** steps + **8,192** E2 load checks across 16 policies × 64 seeds × 4 splits): **0 failures**, bit-identical FNV-1a checksums across `wasm-gc` and `js` — re-run via `moon run cmd/verify --target wasm-gc --release` ([raw log](docs/evidence/verify-harness.log)).
+  - **768** cross-version scenarios (**49,152** steps) diffing frozen **`v0.2.2` (`a54ed04`)** directly against current `HEAD` + `StaticEventIndex`: **bit-for-bit identical SHA-256 transcripts** — re-run via `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc` ([raw log](docs/evidence/cross-version-v022.log)).
+  - **Raw benchmark & commit-anchored audit evidence**: [`docs/evidence/benchmarks.log`](docs/evidence/benchmarks.log) and [`docs/evidence/audit-trace.md`](docs/evidence/audit-trace.md).
 - **Dual-Profile Adversarial Harness + Live Browser E2E**: **40/40** probes passing in both `--debug` and `--release` JS bundles (29 legacy `tc_*` + multi-tab guide + traversal probes + 11 new `v0.3.0` `sb_*` / `guide_store` probes covering host quota/policy anchoring, two-step zero-quota lock, near-2MB rollback symmetry, learned Layer-2 secret checks, 10,000-node truncation log preservation, and cross-tab clear anti-resurrection), plus live browser E2E & Edge XSS verification with **0 console errors** and **0 failed network requests**.
 - **Measured `v0.3.0` Speedups (Interleaved 3-Round Medians, Node v24.16 / i7-14700HX, JS Release, `moon run cmd/bench --target js --release`)**:
   - **High-Density Static Event Index (`v0.3.0`, Dynamic `O(E²)` vs `StaticEventIndex O(log E + K)`)**:
@@ -237,6 +237,7 @@ Full reproducible methodology, 12-round AI red-team / multi-model black-box & fo
 ├── docs/
 │   ├── DESIGN.md                  # Architecture, causality invariants, static-index iron laws, and explicit trade-offs
 │   ├── VERIFICATION.md            # Verification harness, 12-round AI red-team log, and benchmark tables
+│   ├── evidence/                  # Raw captured harness/benchmark logs & commit-anchored audit-trace.md
 │   └── demo-preview.png           # Interactive browser micro-sandbox screenshot
 ├── examples/
 │   ├── class_sandbox/             # Scenario 1: High-Freedom 2012 Class Time Capsule Micro-Sandbox (Web Demo engine)
@@ -245,16 +246,18 @@ Full reproducible methodology, 12-round AI red-team / multi-model black-box & fo
 │   └── shop_ledger/               # Scenario 4: Management Cashflow Replay (generate_recurring_events + static_events) + tests
 ├── cmd/
 │   ├── main/                      # Headless CLI demo (runs without browser)
+│   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
 │   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
 ├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_*) + target-conditional JS type guards
 ├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + ESM package.json + Layer 3 guide_store.js
 ├── scripts/
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
 │   ├── check-bridge.mjs           # 40 automated adversarial probes (29 legacy tc_* + 11 v0.3 class_sandbox & guide probes)
+│   ├── verify-cross-version.mjs   # Frozen git tag v0.2.2 vs HEAD 768-scenario / 49,152-step SHA-256 differential verifier
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/
-    └── stable_check.yml           # CI: --deny-warn, untracked .mbti gate, all-target tests, debug & release bridge checks
+    └── stable_check.yml           # Pinned-toolchain CI (1.0.0-rc3+59b6157b9): tests, cmd/verify, v0.2.2 diff & bridge probes
 ```
 
 ---
@@ -276,8 +279,10 @@ moon test --target wasm
 # On machines with a C compiler (gcc/clang), also run:
 # moon test --target all --release
 
-# 3. Run the headless CLI demonstration
+# 3. Run the headless CLI demo, exhaustive 3.65M-date + 4,096-scenario verifier, and frozen v0.2.2 cross-version oracle
 moon run cmd/main --target js
+moon run cmd/verify --target wasm-gc --release
+node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 
 # 4. Build MoonBit -> JS ESM bundle (debug & release), run 40 adversarial probes, and run benchmarks
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs

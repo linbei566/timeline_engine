@@ -1,0 +1,31 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/cmd/verify"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+type FuzzAction
+
+#derive(Eq, @debug.Debug)
+type FuzzEvent
+
+#derive(Eq, @debug.Debug)
+type FuzzMem
+
+type FuzzObs
+
+#derive(Eq, @debug.Debug)
+type FuzzWorld
+
+type Rng
+
+// Type aliases
+
+// Traits

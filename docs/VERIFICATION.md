@@ -25,6 +25,8 @@ moon fmt && moon info
 moon test --target all
 moon test --target all --release
 moon run cmd/main --target js
+moon run cmd/verify --target wasm-gc --release
+node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
 moon run cmd/bench --target js --release
@@ -32,11 +34,20 @@ node scripts/bench.mjs
 moon package --list
 ```
 
+### 仓内可重跑验真 Harness 与原始证据日志（`docs/evidence/`）
+
+为避免“口述测试数据”，所有大规模压测、跨版本冻结对拍、基准原始输出与提交级审计索引均已随仓沉淀并可一键复跑：
+
+- **仓内全量验真程序（[`cmd/verify/`](../cmd/verify/main.mbt)）**：执行 `moon run cmd/verify --target wasm-gc --release`（或 `--target js --release`），现场重跑 **0001–9999 全部 3,652,059 天公历独立 Sakamoto 星期算法对拍** + **4,096 场景 / 262,144 步 16 策略随机事件源迁移差分 + 8,192 次 E2 免重放校验** + **周期与单分钟预算同构核验**；原始输出见 [`docs/evidence/verify-harness.log`](evidence/verify-harness.log)。
+- **冻结 `v0.2.2` 跨版本对拍脚本（[`scripts/verify-cross-version.mjs`](../scripts/verify-cross-version.mjs)）**：执行 `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc`，自动用 `git archive v0.2.2` 导出冻结的 `a54ed04` 版本与当前 `HEAD` 跑 **768 场景 / 49,152 步** 16 策略逐比特 SHA-256 对拍；原始输出见 [`docs/evidence/cross-version-v022.log`](evidence/cross-version-v022.log)。
+- **性能基准原始日志**：[`docs/evidence/benchmarks.log`](evidence/benchmarks.log)（完整记录 `cmd/bench` 与 `scripts/bench.mjs` 未删减输出及工具链版本）。
+- **逐轮 Commit 锚定审计追踪表**：[`docs/evidence/audit-trace.md`](evidence/audit-trace.md)（将每一轮审计发现精确绑定到 GitHub Commit SHA、回归单测与 Probe 编号，并收录 `v0.3.0` 发包后的独立洁净室验证记录）。
+
 ### 远端 CI 实测记录
 
-- 工作流配置：[`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml)
-- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI 以及 debug/release 双模式 40 项桥接探针；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿）。
-- `v0.1.0`～`v0.2.2` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Releases），并在全新空白工程通过 `moon add linbei566/timeline_engine` 完成 `native` / `js` / `wasm-gc` / `wasm` 四后端验装。
+- 工作流配置：[`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml)（已固定官方 MoonBit 工具链版本 **`1.0.0-rc3+59b6157b9`** 并做版本强断言，且随每次 CI 直接执行 `cmd/verify` 与 `scripts/verify-cross-version.mjs`）。
+- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 76/76 测试、未跟踪 `.mbti` 漂移检查、CLI、`cmd/verify` 全量历法与 4,096 场景差分、`v0.2.2` 跨版本 SHA-256 对拍以及 debug/release 双模式 40 项桥接探针；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿，`v0.3.0` 对应 PR #1 CI [Run #51782966171](https://github.com/linbei566/timeline_engine/actions/runs/51782966171) 与 `main` CI [Run #51784268377](https://github.com/linbei566/timeline_engine/actions/runs/51784268377) 双平台全绿）。
+- `v0.1.0`～`v0.3.0` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Releases），并在全新空白工程通过 `moon add linbei566/timeline_engine@0.3.0` 完成四后端验装与逐字节一致性校验。
 - **明确未自动化项**：`macos-latest` 因免费 runner 队列频繁超时被设为 `workflow_dispatch` 手动触发，未随每次 push 自动执行。
 
 ---
