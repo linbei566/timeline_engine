@@ -732,4 +732,20 @@ test "v0.3.0 backward compatibility: frozen v0.2.2 format_version=2 save JSON lo
   let stats = restored.acceleration_stats()
   assert_true(stats.enabled)
   assert_eq(stats.full_replays, 0)
+
+  // Raw unpaired UTF-16 surrogates must return Err(CorruptedSave) instead of panicking inside @json.parse
+  let lone_low = String::from_array([(0xDE00).unsafe_to_char()])
+  let lone_high = String::from_array([(0xD83D).unsafe_to_char()])
+  assert_true(@time_capsule.decode_save_json(lone_low) is Err(CorruptedSave(_)))
+  assert_true(
+    @time_capsule.decode_save_json(lone_low + lone_high)
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @time_capsule.migrate_capsule_save_0_1_to_0_2(
+      lone_low,
+      host_config=@time_capsule.CapsuleConfig::default(),
+    )
+    is Err(CorruptedSave(_)),
+  )
 }

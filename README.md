@@ -202,7 +202,7 @@ All four example modules live under `examples/` and plug into the exact same unm
 
 Full reproducible methodology, 8-round AI red-team / multi-agent audit logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-- **Multi-Target Test Suite**: **67/67** passing across `js`, `wasm`, and `wasm-gc` (and `native` in Linux/Windows CI) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching & ID-collision rollback tests, Direction C weekday & recurrence tests, frozen `v0.2.2` save compatibility, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **Multi-Target Test Suite**: **68/68** passing across `js`, `wasm`, and `wasm-gc` (and `native` in Linux/Windows CI) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching & ID-collision rollback tests, Direction C weekday & recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode guards, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
 - **Cross-Version Frozen `v0.2.2` Oracle**: Unmodified frozen **`v0.2.2` (`a54ed04`, 0 static / 1,000 dynamic)** vs **`v0.3.0`** (1000/0, 500/500, and random split + random cache chaos) across all **16 `EnginePolicy`** combinations and **1,002 events** produced **bit-for-bit identical SHA-256 transcripts** (`15F4A92FA95859CA5D53446ABC879A607DDF205E35D51DB948A70BAAABED33A5`, 497/497 lines, including exact `format_version = 2` Save JSON match).
 - **Dual-Profile Adversarial Harness + Live Browser E2E**: **35/35** probes passing in both `--debug` and `--release` JS bundles (29 legacy `tc_*` + multi-tab guide + traversal probes + 6 new `sb_*` high-freedom sandbox probes), plus 11/11 live browser E2E checks with **0 console errors** and **0 failed network requests**.
 - **Measured `v0.3.0` Speedups (Interleaved 3-Round Medians, Node v24.16 / i7-14700HX, JS Release, `moon run cmd/bench --target js --release`)**:
@@ -266,7 +266,7 @@ moon fmt
 moon info
 moon check --deny-warn
 
-# 2. Run all unit tests (core + all 4 example scenarios = 67/67)
+# 2. Run all unit tests (core + all 4 example scenarios = 68/68)
 moon test --target js --release
 moon test --target wasm-gc --release
 moon test --target wasm

@@ -427,11 +427,7 @@ fn sb_ok_response(report_json : String, extra_field : String) -> String {
 
 ///|
 fn sb_err_response(msg : String) -> String {
-  "{\"ok\":false,\"error\":" +
-  sb_json_str(msg) +
-  ",\"state\":" +
-  sb_state_json() +
-  "}"
+  "{\"ok\":false,\"error\":" + sb_json_str(msg) + "}"
 }
 
 ///|
@@ -608,6 +604,11 @@ pub fn sb_forward(msg_id : String, target_code : String) -> String {
       "消息 ID 与目标联系人参数必须是字符串",
     )
   }
+  if !@sb.is_well_formed_utf16(msg_id) || !@sb.is_well_formed_utf16(target_code) {
+    return sb_err_response(
+      "消息 ID 或目标联系人包含非法 UTF-16 代理字符",
+    )
+  }
   match @sb.parse_contact_code(target_code) {
     Some(c) => sb_run_action(ForwardMessage(msg_id, c))
     None => sb_err_response("未知的转发目标：" + target_code)
@@ -645,6 +646,11 @@ pub fn sb_write_capsule(text : String, secrets_csv : String) -> String {
   if !js_is_strict_string(text) || !js_is_strict_string(secrets_csv) {
     return sb_err_response(
       "胶囊正文与预言条目参数必须是字符串",
+    )
+  }
+  if !@sb.is_well_formed_utf16(text) || !@sb.is_well_formed_utf16(secrets_csv) {
+    return sb_err_response(
+      "胶囊正文或预言条目包含非法 UTF-16 代理字符",
     )
   }
   let secrets : Array[@sb.SecretKind] = []

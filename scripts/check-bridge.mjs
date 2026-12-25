@@ -960,20 +960,43 @@ probe('34. v0.3 class_sandbox save/load roundtrip preserves E2 zero double repla
   assert.equal(JSON.parse(b.sb_import_save('{broken')).ok, false);
 });
 
-probe('35. v0.3 sb_* strict JS FFI guards reject malformed inputs without inflating frontier_hits on sb_set_acceleration', () => {
+probe('35. v0.3 sb_* strict JS FFI & UTF-16 surrogate guards reject malformed inputs without inflating frontier_hits', () => {
   ok(b.sb_reset(0));
   const beforeHits = JSON.parse(b.sb_accel_stats()).stats.frontier_hits;
   for (const bad of ['true', 1, 0, null, undefined, {}, []]) {
     const r = JSON.parse(b.sb_set_acceleration(bad));
     assert.equal(r.ok, false);
   }
-  const afterHits = JSON.parse(b.sb_accel_stats()).stats.frontier_hits;
-  assert.equal(afterHits, beforeHits, 'rejected sb_set_acceleration must NOT inflate frontier_hits');
+  // Unpaired low, high, and reversed UTF-16 surrogates must return clean JSON errors (never throw across JS boundary!)
+  const badUtf16 = ['\uDE00', '\uD83D', '\uDE00\uD83D', '{"a":"\uDE00"}'];
+  for (const raw of badUtf16) {
+    assert.equal(JSON.parse(b.sb_import_save(raw)).ok, false);
+    assert.equal(JSON.parse(b.tc_import_save(raw)).ok, false);
+    assert.equal(JSON.parse(b.tc_migrate_slot_save(raw)).ok, false);
+    assert.equal(JSON.parse(b.sb_write_capsule('ok', raw)).ok, false);
+    assert.equal(JSON.parse(b.sb_write_capsule(raw, '')).ok, false);
+    assert.equal(JSON.parse(b.sb_jump_date(raw)).ok, false);
+    assert.equal(JSON.parse(b.sb_forward(raw, 'teacher')).ok, false);
+  }
 
   assert.equal(JSON.parse(b.sb_reset(1.5)).ok, false);
   assert.equal(JSON.parse(b.sb_sleep_minutes(null)).ok, false);
+  assert.equal(JSON.parse(b.sb_sleep_days(NaN)).ok, false);
+  assert.equal(JSON.parse(b.sb_advance_minutes(Infinity)).ok, false);
+  assert.equal(JSON.parse(b.sb_add_seconds(1.5)).ok, false);
   assert.equal(JSON.parse(b.sb_forward(123, 'teacher')).ok, false);
+  assert.equal(JSON.parse(b.sb_talk(null, 'say_hi')).ok, false);
+  assert.equal(JSON.parse(b.sb_poke(123)).ok, false);
+  assert.equal(JSON.parse(b.sb_use_memory('bad', 'teacher')).ok, false);
+  assert.equal(JSON.parse(b.sb_inspect_capsule('bad')).ok, false);
   assert.equal(JSON.parse(b.sb_actions_since('0', 0)).ok, false);
+
+  const afterHits = JSON.parse(b.sb_accel_stats()).stats.frontier_hits;
+  assert.equal(
+    afterHits,
+    beforeHits,
+    'rejected sb_* FFI/UTF-16 calls must NEVER inflate frontier_hits',
+  );
 });
 
 process.exitCode = failures ? 1 : 0;

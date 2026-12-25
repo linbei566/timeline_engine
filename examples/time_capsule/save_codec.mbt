@@ -413,6 +413,9 @@ pub fn decode_save_json(
   if raw.length() > max_save_json_chars {
     return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
   }
+  if !is_well_formed_utf16(raw) {
+    return Err(CorruptedSave("save JSON contains unpaired UTF-16 surrogate"))
+  }
   let parsed = try @json.parse(raw) catch {
     _ => return Err(CorruptedSave("invalid JSON syntax"))
   } noraise {

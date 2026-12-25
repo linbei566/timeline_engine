@@ -133,3 +133,23 @@ test "class_sandbox: asking DeskMate before sealing blocks same-timeline bet; re
   assert_true(eng.act(SleepMinutes(25)) is Ok(_))
   assert_eq(eng.world_snapshot().cola_debt, DeskMateOwesPlayer)
 }
+
+///|
+test "class_sandbox: decode_sandbox_save_json rejects raw unpaired UTF-16 surrogates without panicking" {
+  let lone_low = String::from_array([(0xDE00).unsafe_to_char()])
+  let lone_high = String::from_array([(0xD83D).unsafe_to_char()])
+  let swapped = lone_low + lone_high
+  assert_true(
+    @class_sandbox.decode_sandbox_save_json(lone_low) is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @class_sandbox.decode_sandbox_save_json(lone_high) is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @class_sandbox.decode_sandbox_save_json(swapped) is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @class_sandbox.load_sandbox_from_json("{\"a\":\"" + lone_low + "\"}")
+    is Err(CorruptedSave(_)),
+  )
+}
