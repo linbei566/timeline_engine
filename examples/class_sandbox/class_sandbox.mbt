@@ -1162,7 +1162,8 @@ pub fn sandbox_story_rules(
             target == Teacher {
             if w.public_wall_open ||
               w.bf_confession_revealed ||
-              rec.completed_at > deadline_seal_at {
+              w.capsule_status == Expired ||
+              rec.completed_at >= deadline_seal_at {
               // Too late to alter 2012 sealed/revealed capsule; never retroactively flip cancelled flag.
               nw = { ..nw, bf_exposed_to_teacher: true, }
               let reply = if w.public_wall_open || w.bf_confession_revealed {
@@ -1206,7 +1207,8 @@ pub fn sandbox_story_rules(
             target == Group {
             if w.public_wall_open ||
               w.bf_confession_revealed ||
-              rec.completed_at > deadline_seal_at {
+              w.capsule_status == Expired ||
+              rec.completed_at >= deadline_seal_at {
               nw = { ..nw, bf_exposed_to_group: true, }
               let reply = if w.public_wall_open || w.bf_confession_revealed {
                 "公开墙刚才已经把全班社死直播完了，你还截图二次鞭尸？！有本事回 2012 年拦我啊！"
@@ -1423,7 +1425,8 @@ pub fn sandbox_story_rules(
             (BestFriendConfess, Teacher) =>
               if w.public_wall_open ||
                 w.bf_confession_revealed ||
-                rec.completed_at > deadline_seal_at {
+                w.capsule_status == Expired ||
+                rec.completed_at >= deadline_seal_at {
                 nw = { ..nw, bf_exposed_to_teacher: true, }
                 let reply = if w.public_wall_open || w.bf_confession_revealed {
                   "刚才公开墙上全班都已经看完了，现在拿十四年前的八卦打小报告可太晚啦。"
@@ -1464,7 +1467,8 @@ pub fn sandbox_story_rules(
             (BestFriendConfess, Group) =>
               if w.public_wall_open ||
                 w.bf_confession_revealed ||
-                rec.completed_at > deadline_seal_at {
+                w.capsule_status == Expired ||
+                rec.completed_at >= deadline_seal_at {
                 nw = {
                   ..nw,
                   bf_exposed_to_group: true,

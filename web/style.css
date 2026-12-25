@@ -531,6 +531,40 @@ body {
 .guide-tree {
   font-size: 13px;
   color: var(--ink);
+  max-height: 460px;
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+.guide-flat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.guide-flat-row {
+  margin: 4px 0;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.guide-branch-prefix {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #6b8163;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.guide-depth-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: #46613e;
+  background: #e6f0e2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
 }
 
 .guide-ul {

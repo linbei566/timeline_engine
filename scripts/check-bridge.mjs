@@ -1110,6 +1110,23 @@ probe('39. v0.3 sb_import_save blocks two-step zero-quota widening; post-2026 re
   assert.equal(afterFwd.world.bf_confession_revealed, true);
   assert.equal(afterFwd.world.bf_confession_cancelled, false);
 
+  // Exact 2012-07-28 23:59 DeadlineSeal boundary: AutoEventsFirst locks capsules at 23:59 first,
+  // so ForwardMessage/UseMemory completing at 23:59 MUST NOT cancel confession
+  ok(b.sb_reset(0));
+  ok(b.sb_advance_minutes(596)); // 23:56
+  const atDeadlineFwd = ok(b.sb_forward('m_bf_1', 'teacher')); // completes at 23:59
+  assert.equal(atDeadlineFwd.current_time, '2012-07-28 23:59');
+  assert.equal(atDeadlineFwd.world.capsule_status, 'expired');
+  assert.equal(atDeadlineFwd.world.bf_confession_cancelled, false);
+
+  ok(b.sb_reset(0));
+  ok(b.sb_talk('best_friend', 'probe_secret')); // 14:05
+  ok(b.sb_advance_minutes(590)); // 23:55
+  const atDeadlineMem = ok(b.sb_use_memory('best_friend_confess', 'group')); // completes at 23:59
+  assert.equal(atDeadlineMem.current_time, '2012-07-28 23:59');
+  assert.equal(atDeadlineMem.world.capsule_status, 'expired');
+  assert.equal(atDeadlineMem.world.bf_confession_cancelled, false);
+
   // Post-seal asking DeskMate must block risk-free StartColaBet
   ok(b.sb_reset(0));
   ok(b.sb_write_capsule('西瓜', ''));

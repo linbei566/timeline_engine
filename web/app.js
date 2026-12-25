@@ -98,20 +98,43 @@ function renderGuideTree() {
     const guide = guideCtrl.getGuide();
     if (!guide || !guide.nodes || !Object.hasOwn(guide.nodes, 'root')) return;
 
-    const rootUl = document.createElement('ul');
+    // Render as a flat <ul> of depth-1 <li> rows (O(1) DOM nesting depth) so even a
+    // 10,000-deep valid chain never overflows browser C++ Blink/WebKit layout recursion.
+    const listUl = document.createElement('ul');
+    listUl.className = 'guide-flat-list';
+    const frag = document.createDocumentFragment();
     const visited = new Set(['root']);
-    // Iterative explicit stack avoids JS call-stack overflow even on 10,000-deep chains.
-    const stack = [{ nodeId: 'root', parentUl: rootUl }];
+    const MAX_INDENT_DEPTH = 14;
+    // Stack frames: { nodeId, depth, isLast }
+    const stack = [{ nodeId: 'root', depth: 0, isLast: true }];
 
     while (stack.length > 0) {
-      const { nodeId, parentUl } = stack.pop();
+      const { nodeId, depth, isLast } = stack.pop();
       const node = guide.nodes[nodeId];
       if (!node || typeof node !== 'object') continue;
 
       const li = document.createElement('li');
+      li.className = 'guide-flat-row';
+      li.dataset.depth = String(depth);
+      const clampedDepth = depth > MAX_INDENT_DEPTH ? MAX_INDENT_DEPTH : depth;
+      li.style.paddingLeft = `${clampedDepth * 16}px`;
+
+      if (depth > 0) {
+        const branch = document.createElement('span');
+        branch.className = 'guide-branch-prefix';
+        branch.textContent = isLast ? '└─ ' : '├─ ';
+        li.appendChild(branch);
+      }
+
       const pill = document.createElement('span');
       pill.className = 'guide-node-pill' + (node.kind === 'outcome' ? ' is-outcome' : '');
       pill.textContent = node.id === 'root' ? '2012-07-28 14:00 起点' : String(node.label || '');
+      if (depth > MAX_INDENT_DEPTH) {
+        const dBadge = document.createElement('span');
+        dBadge.className = 'guide-depth-badge';
+        dBadge.textContent = `L${depth}`;
+        pill.appendChild(dBadge);
+      }
       if (node.kind === 'outcome') {
         const tag = document.createElement('span');
         tag.className = 'guide-node-tag';
@@ -119,11 +142,10 @@ function renderGuideTree() {
         pill.appendChild(tag);
       }
       li.appendChild(pill);
-      parentUl.appendChild(li);
+      frag.appendChild(li);
 
       if (Array.isArray(node.children) && node.children.length > 0) {
-        const childUl = document.createElement('ul');
-        const nextFrames = [];
+        const validChildren = [];
         for (const cid of node.children) {
           if (
             typeof cid !== 'string' ||
@@ -133,18 +155,20 @@ function renderGuideTree() {
             continue;
           }
           visited.add(cid);
-          nextFrames.push({ nodeId: cid, parentUl: childUl });
+          validChildren.push(cid);
         }
-        if (nextFrames.length > 0) {
-          li.appendChild(childUl);
-          for (let i = nextFrames.length - 1; i >= 0; i--) {
-            stack.push(nextFrames[i]);
-          }
+        for (let i = validChildren.length - 1; i >= 0; i--) {
+          stack.push({
+            nodeId: validChildren[i],
+            depth: depth + 1,
+            isLast: i === validChildren.length - 1,
+          });
         }
       }
     }
 
-    container.appendChild(rootUl);
+    listUl.appendChild(frag);
+    container.appendChild(listUl);
   } catch (err) {
     const warn = document.createElement('div');
     warn.className = 'drop-empty';

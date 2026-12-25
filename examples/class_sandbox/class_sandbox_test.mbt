@@ -241,7 +241,30 @@ test "class_sandbox: post-seal ask blocks risk-free bet, post-reveal report keep
   assert_true(eng2.world_snapshot().bf_confession_revealed)
   assert_false(eng2.world_snapshot().bf_confession_cancelled)
 
-  // 3. sanitize_utf16 synthesizes proper Unicode scalar for valid astral emoji while replacing lone surrogates
+  // 3. Exact 2012-07-28 23:59 DeadlineSeal minute: AutoEventsFirst locks capsules BEFORE action applies,
+  //    so ForwardMessage and UseMemory completing at 23:59 MUST NOT cancel BestFriend's confession!
+  for
+    target in [
+      @class_sandbox.ContactId::Teacher,
+      @class_sandbox.ContactId::Group,
+    ] {
+    let eng_fwd = @class_sandbox.start_sandbox_session()
+    assert_true(eng_fwd.advance_minutes(596) is Ok(_)) // 23:56; ForwardMessage takes 3 min -> completes at 23:59
+    assert_true(eng_fwd.act(ForwardMessage("m_bf_1", target)) is Ok(_))
+    assert_eq(eng_fwd.clock_status().current_time.format(), "2012-07-28 23:59")
+    assert_eq(eng_fwd.world_snapshot().capsule_status, Expired)
+    assert_false(eng_fwd.world_snapshot().bf_confession_cancelled)
+
+    let eng_mem = @class_sandbox.start_sandbox_session()
+    assert_true(eng_mem.act(Talk(BestFriend, ProbeSecret)) is Ok(_)) // 14:05
+    assert_true(eng_mem.advance_minutes(590) is Ok(_)) // 23:55; UseMemory takes 4 min -> completes at 23:59
+    assert_true(eng_mem.act(UseMemory(BestFriendConfess, target)) is Ok(_))
+    assert_eq(eng_mem.clock_status().current_time.format(), "2012-07-28 23:59")
+    assert_eq(eng_mem.world_snapshot().capsule_status, Expired)
+    assert_false(eng_mem.world_snapshot().bf_confession_cancelled)
+  }
+
+  // 4. sanitize_utf16 synthesizes proper Unicode scalar for valid astral emoji while replacing lone surrogates
   let lone_low = String::from_array([(0xDE00).unsafe_to_char()])
   let mixed = "🍉" + lone_low + "🚀"
   assert_eq(@class_sandbox.sanitize_utf16(mixed), "🍉\uFFFD🚀")

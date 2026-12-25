@@ -1714,7 +1714,7 @@ test "v0.3 formal audit: start-time duration idempotency, ApplyAtStart & next_se
   let origin = @timeline_engine.GameTime::new(2025, 1, 1, 10, 0).unwrap()
   let max_d = @timeline_engine.CalendarDate::new(2025, 1, 31).unwrap()
 
-  // 1. Dot P1-01: prepare_action normalizing Step("0", 0) -> (dur=1, Step("1", 0)) while
+  // 1. Formal audit P1-01: prepare_action normalizing Step("0", 0) -> (dur=1, Step("1", 0)) while
   //    Step("1", 0) -> (dur=2, Step("1", 0)) MUST be rejected in act() under BOTH completion policies!
   for
     comp in [
@@ -1763,7 +1763,7 @@ test "v0.3 formal audit: start-time duration idempotency, ApplyAtStart & next_se
     assert_eq(eng.clock_status().active_action_count, 0)
   }
 
-  // 2. Dot P1-02: ApplyAtStart unreachable mid-action / overlapping saves with insufficient jumps_used rejected
+  // 2. Formal audit P1-02: ApplyAtStart unreachable mid-action / overlapping saves with insufficient jumps_used rejected
   let aas_rules : @timeline_engine.StoryRules[
     V3World,
     V3Action,
@@ -1857,7 +1857,7 @@ test "v0.3 formal audit: start-time duration idempotency, ApplyAtStart & next_se
     is Ok(_),
   )
 
-  // 3. Dot P1-03: jumps_used=0 with forged next_seq=MAX or non-contiguous seq rejected
+  // 3. Formal audit P1-03: jumps_used=0 with forged next_seq=MAX or non-contiguous seq rejected
   assert_true(
     @timeline_engine.TimelineEngine::load(aas_rules, {
       ..base_save,
@@ -1883,7 +1883,7 @@ test "v0.3 formal audit: start-time duration idempotency, ApplyAtStart & next_se
     is Err(CorruptedSave(_)),
   )
 
-  // 4. Dot P2-01: load() rejects duplicate memories (both default Eq and bucketed memory_key)
+  // 4. Formal audit P2-01: load() rejects duplicate memories (both default Eq and bucketed memory_key)
   let dup_mem_save = { ..base_save, memories: [Saw(7), Saw(7)], }
   assert_true(
     @timeline_engine.TimelineEngine::load(aas_rules, dup_mem_save)
@@ -1908,7 +1908,7 @@ test "v0.3 formal audit: deferred failed telemetry, read-only callback W isolati
   let origin = @timeline_engine.GameTime::new(2025, 2, 1, 10, 0).unwrap()
   let max_d = @timeline_engine.CalendarDate::new(2025, 2, 28).unwrap()
 
-  // 1. Dot P2-02 + P2-03 + Gemini #1:
+  // 1. Formal audit P2-02 + P2-03 + read-only callback symmetry:
   //    - Failed act / jump leaves frontier_hits, checkpoint_hits, full_replays untouched
   //    - Mutating prepare_action / collect_live_memories / can_arrive cannot taint Frontier under acceleration
   let ro_rules : @timeline_engine.StoryRules[
@@ -1991,14 +1991,14 @@ test "v0.3 formal audit: deferred failed telemetry, read-only callback W isolati
   eng.disable_acceleration()
   assert_eq(eng.world_snapshot().log, ["act:ok1"])
 
-  // 2. Gemini #3: sub-minute advance_seconds preserves last_step_report()
+  // 2. Sub-minute advance_seconds preserves last_step_report()
   let last_before = eng.last_step_report().unwrap()
   let sec_rep = eng.advance_seconds(25).unwrap()
   assert_eq(sec_rep.direction, @timeline_engine.JumpDirection::NoChange)
   assert_eq(eng.clock_status().carry_seconds, 25)
   assert_eq(eng.last_step_report().unwrap(), last_before)
 
-  // 3. Dot P2-04: compositional max_events_per_minute stops infinite same-minute chains
+  // 3. Formal audit P2-04: compositional max_events_per_minute stops infinite same-minute chains
   //    while staying 100% equivalent across Frontier, uncached replay, and save()->load() across distinct minutes!
   let t1 = origin.try_add_minutes(1L).unwrap()
   let inf_rules : @timeline_engine.StoryRules[
