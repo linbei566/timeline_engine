@@ -852,12 +852,16 @@ pub fn sb_import_save(save_json : String) -> String {
       host_config=sb_host_config(),
       enable_accel=sb_accel_enabled_ref.val,
     ) {
-    Ok((eng, effective_limit)) => {
-      sb_session_ref.val = eng
-      sb_active_max_jumps_ref.val = effective_limit
-      sb_est_save_chars_ref.val = save_json.length()
-      sb_ok_response("null", "")
-    }
+    Ok((eng, effective_limit)) =>
+      match @sb.try_encode_sandbox_save_json(eng.save()) {
+        Ok(canonical) => {
+          sb_session_ref.val = eng
+          sb_active_max_jumps_ref.val = effective_limit
+          sb_est_save_chars_ref.val = canonical.length()
+          sb_ok_response("null", "")
+        }
+        Err(e) => sb_err_response(error_message(e))
+      }
     Err(e) => sb_err_response(error_message(e))
   }
 }

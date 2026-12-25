@@ -104,7 +104,7 @@ test "class_sandbox: emergent multi-verb stacking (poke teacher 3x + prophecy bo
   assert_true(memo.length() >= 5)
 
   // Save/load JSON roundtrip preserves everything and enables acceleration with 0 extra full replay (E2!)
-  let raw = @class_sandbox.encode_sandbox_save_json(eng.save())
+  let raw = @class_sandbox.try_encode_sandbox_save_json(eng.save()).unwrap()
   let loaded = @class_sandbox.load_sandbox_from_json(raw).unwrap()
   assert_eq(loaded.save(), eng.save())
   assert_eq(loaded.world_snapshot(), w)
@@ -193,6 +193,25 @@ test "class_sandbox: host-anchored load rejects policy/quota hijacking and try_e
   )
   assert_true(
     @class_sandbox.decode_sandbox_save_json(bad_empty_tag)
+    is Err(CorruptedSave(_)),
+  )
+
+  // 4. try_encode_sandbox_save_json rejects >2,000,000-char payloads symmetrically with decode
+  let pad_buf = StringBuilder()
+  for i = 0; i < 790; i = i + 1 {
+    let _ = i
+    pad_buf.write_char('Z')
+  }
+  let pad_str = pad_buf.to_string()
+  let huge_mems : Array[@class_sandbox.SandboxMemory] = []
+  for i = 0; i < 2450; i = i + 1 {
+    huge_mems.push(
+      SawPublicCapsule(Monitor, "m" + i.to_string() + "_" + pad_str),
+    )
+  }
+  let over_save = { ..eng.save(), memories: huge_mems, }
+  assert_true(
+    @class_sandbox.try_encode_sandbox_save_json(over_save)
     is Err(CorruptedSave(_)),
   )
 }

@@ -17,8 +17,6 @@ pub let current_sandbox_rules_version : String
 
 pub fn decode_sandbox_save_json(String) -> Result[@timeline_engine.SaveData[SandboxAction, SandboxMemory], @timeline_engine.EngineError]
 
-pub fn encode_sandbox_save_json(@timeline_engine.SaveData[SandboxAction, SandboxMemory]) -> String
-
 pub fn estimate_sandbox_world_units(SandboxWorld) -> Int64
 
 pub fn is_well_formed_utf16(String) -> Bool

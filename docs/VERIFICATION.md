@@ -77,7 +77,7 @@ moon package --list
 | `wasm-gc --release` | `_build/wasm-gc/release/build/cmd/main/main.wasm` | **40.0 KiB** (`40,972 B`) | 完整引擎（含 v0.2 加速层 + v0.3 静态索引/周期模块）+ CLI |
 | `wasm --release` | `_build/wasm/release/build/cmd/main/main.wasm` | **56.2 KiB** (`57,520 B`) | 线性内存 Wasm 完整引擎 + CLI |
 | `js --release` | `_build/js/release/build/cmd/main/main.js` | **226.4 KiB** (`231,815 B`) | JS CLI 完整演示 |
-| `js --release` (Dual ESM Bridge) | `web/gen/web_bridge.js` | **1,220.9 KiB** (`1,250,183 B`) | 同时打包旧版 `time_capsule` (`tc_*`) 与新版高自由度 `class_sandbox` (`sb_*`) 双场景、完整宿主锚定 JSON 编解码与回滚守卫 |
+| `js --release` (Dual ESM Bridge) | `web/gen/web_bridge.js` | **1,221.7 KiB** (`1,251,047 B`) | 同时打包旧版 `time_capsule` (`tc_*`) 与新版高自由度 `class_sandbox` (`sb_*`) 双场景、完整宿主锚定 JSON 编解码与回滚守卫 |
 
 ### 3.2 `v0.3.0` 核心基准实测对比（`moon run cmd/bench --target js --release`，JS Release）
 

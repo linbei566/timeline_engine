@@ -199,8 +199,9 @@ fn encode_sb_policy(p : @engine.EnginePolicy) -> Json {
 }
 
 ///|
-/// Encode a `class_sandbox` `SaveData` into canonical JSON (`format_version = 2`).
-pub fn encode_sandbox_save_json(
+/// Internal raw encoder; external callers must use `try_encode_sandbox_save_json`
+/// so action count, memory count, and 2,000,000-char size bounds are always enforced symmetrically.
+fn encode_sandbox_save_json(
   data : @engine.SaveData[SandboxAction, SandboxMemory],
 ) -> String {
   let root : Map[String, Json] = Map([])
