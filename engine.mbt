@@ -1,9 +1,14 @@
 ///|
 /// Start a brand-new timeline session at `rules.origin`, optionally binding an immutable
-/// `static_events` table and optional `memory_key` for O(1) amortized live memory deduplication
-/// (must satisfy `m1 == m2 => memory_key(m1) == memory_key(m2)`). Assumes valid `StoryRules`
-/// and valid `static_events`; prefer `TimelineEngine::try_start` when bounds, quotas, or static
-/// events come from external input.
+/// `static_events` table and optional `memory_key` for bucket-indexed live memory deduplication.
+/// `memory_key` must be deterministic, stable, and side-effect-free, satisfying
+/// `m1 == m2 => memory_key(m1) == memory_key(m2)`; if `M` embeds mutable containers, pair it
+/// with a true deep-copy `clone_memory` preserving `Eq` and `memory_key`. Expected `O(1)` per
+/// lookup under well-distributed keys, worst-case `O(B)` per bucket scan (`B` = bucket length;
+/// `O(M^2)` cumulative under full key collision); omitting `memory_key` keeps the legacy linear
+/// scan. Re-pass `memory_key` when calling `TimelineEngine::load` to restore indexed dedup.
+/// Assumes valid `StoryRules` and valid `static_events`; prefer `TimelineEngine::try_start`
+/// when bounds, quotas, or static events come from external input.
 pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
@@ -73,10 +78,13 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
 /// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
 /// Pass optional `clone_action` / `clone_event` / `clone_memory` hooks if your domain embeds
-/// mutable containers inside `A`, `E`, or `M`, optional `memory_key` for O(1) amortized live
-/// memory deduplication (must satisfy `m1 == m2 => memory_key(m1) == memory_key(m2)`), and
-/// optional `max_events_per_minute` to enforce a compositional per-game-minute runtime event cap
-/// (guaranteed identical across Frontier, Checkpoint replay, uncached replay, and `load()`).
+/// mutable containers inside `A`, `E`, or `M`, optional `memory_key` for bucket-indexed live
+/// memory deduplication (deterministic, stable, pure; `m1 == m2 => memory_key(m1) == memory_key(m2)`;
+/// `clone_memory` must preserve `Eq` and key output; expected `O(1)` under good key distribution,
+/// worst-case `O(B)` per bucket scan / `O(M^2)` cumulative under full collision; omit for legacy
+/// linear scan; re-pass on `load()` to preserve indexing), and optional `max_events_per_minute`
+/// to enforce a compositional per-game-minute runtime event cap (guaranteed identical across
+/// Frontier, Checkpoint replay, uncached replay, and `load()`).
 pub fn[W, A, E, M, O] TimelineEngine::try_start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],

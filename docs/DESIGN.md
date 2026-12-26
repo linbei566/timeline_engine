@@ -134,7 +134,10 @@ sequenceDiagram
 - **四份世界物理隔离（零污染铁律）**：`FrozenCheckpoint.world`（冻结永不写入）≠ `Frontier.world`（引擎独占）≠ 事务试算 `scratch`（失败直接丢弃）≠ `view()` / `world_snapshot()` / `observe()` 外部副本；通过 `AccelerationOptions::new(clone_world_deep, ...)` 显式由调用方提供深拷贝契约，未启用时自动走纯全量重放。
 - **四元组前缀与时间身份校验**：每张冻结锚点绑定 `(prefix_len, last_action_seq, settled_through_min, watermark_min : Int64)`，严格只在完整操作提交后打点。回溯时必须 `can_arrive` 通过后才提交并清理失效快照（未提交事务绝不提前删缓存），且彻底杜绝 `ApplyAtStart` 长动作中段回溯误用未来快照。
 - **双层淘汰 + 可选内存预算**：支持 `max_checkpoints` 近密远疏自动抽稀，以及可选 `estimate_world_size` + `memory_budget` 按估算体积淘汰。
-- **方向 E 轻量只读 API**：新增 O(1) `clock_status()`、`world_snapshot()`、`recent_actions(limit)`，以及带 `history_epoch` 修订号的 `actions_since(known_epoch, after_seq)`（回溯失效时自动返回 `FullResync` 避免前端残留过期历史）。
+- **复杂度拆分（前沿推进 vs 检查点落点 vs 全量读取）**：
+  - 活前沿正常推进（非落点步或 `max_checkpoints = 0`）仅付出单次/常数倍世界深拷贝 `O(W)` 与本步新增事件开销，不复制历史行动 `N` 或已触发事件全集 `E`（`FiredTracker` 增量试算层按 `O(K)` 合并）。
+  - 每隔固定步距 `I`（`checkpoint_interval`，默认 32）创建检查点时，需深拷贝一次世界 `O(W)` 并复制当前已触发事件列表 `O(E)`，对应均摊复制成本 `O((W + E) / I)`，最多 `C` 张检查点驻留约 `O(C · E)` 事件 ID 引用。
+- **方向 E 轻量只读 API**：与完整 `view()`（固有输出成本 `O(W + N + E + M)`）明确区分——提供 `clock_status()` / `*_count()`（`O(1)`，零拷贝零重放）、`world_snapshot()`（加速态 `O(W)`，与 `N/E/M` 解耦）、`recent_actions(limit)`（`O(min(N, limit))`），以及带 `history_epoch` 修订号的 `actions_since(known_epoch, after_seq)`（`O(Δ)`，回溯失效时自动返回 `FullResync`）。
 
 ### 3.7 封装收紧、静态事件索引二路归并、周期辅助与 E2 免重复重放（v0.3.0）
 
@@ -155,8 +158,8 @@ sequenceDiagram
 
 | 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
 |---|---|---|
-| **存档安全边界** | 纯客户端存档校验承诺**结构、策略与因果自洽**（杜绝损坏、非法时间、越权策略与不可达状态），不承诺无服务端密钥场景下的防本地修改器作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
-| **泛型载荷与深拷贝契约** | `TimelineEngine` 内部全封闭；跨 API 边界克隆顶层数组/报告容器；默认约定 `A`/`E`/`M` 为不可变值类型，含可变容器时通过可选 `clone_action`/`clone_event`/`clone_memory` 实现全边界深隔离；只读回调（`prepare_action`/`scheduled_events`/`collect_live_memories`/`observe_world`/`can_arrive`/`estimate_world_size`）不得原地篡改 `W`（启用加速时前 5 类非高频只读回调额外传入 `clone_world_deep` 隔离副本） | 未来若语言层出现通用深拷 trait 可进一步简化接入 |
-| **长历史与高事件密度复杂度** | 启用加速后前进/观察/单世界读取对历史长度 `n` 为 `O(1)`（10,000 步 `7.78 ms` / **222.4×**，`world_snapshot` **4,803×**）；固定日程接入 `static_events` 后调度从 `O(E²)` 降至 `O(log E + K)`（`E=5,000` 全扫 `1,544.90 ms` → **`1.98 ms` / 780.5×**）；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `|W|` 深拷贝成本 |
+| **存档安全边界与校验范围** | 纯客户端存档校验提供**结构检查、版本检查、规则一致性、确定性重放与部分历史可达性必要条件筛查**（如 `jumps_used == 0` 连续序号、不相交缺口/重叠下界、末日保留动作与多日 `ApplyAtStart` 锁时分 2 次回溯下界），**不宣称证明任意手工篡改存档的完整历史可达性**，亦不替代服务端反作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
+| **泛型载荷、深拷贝与 `memory_key` 契约** | `TimelineEngine` 内部全封闭；默认约定 `A`/`E`/`M` 为不可变值类型，含可变容器时必须通过可选 `clone_action`/`clone_event`/`clone_memory` 实现全边界深隔离，且 `clone_memory` 须保持 `Eq` 与 `memory_key` 输出一致；只读回调不得原地篡改 `W`。<br>启用可选 `memory_key`（`start`/`try_start`/`load`）时，调用方须保证键函数**确定、稳定、无副作用**且满足 `m1 == m2 => memory_key(m1) == memory_key(m2)`；良好键分布下单次去重期望 `O(1)`，桶内扫描最坏 `O(B)`（`B` 为桶长），全碰撞时累计插入退化至 `O(M²)`；未提供 `memory_key` 保持旧版线性查找；`load()` 须重新传入 `memory_key` 才能恢复索引加速 | 未来若语言层出现通用深拷 trait 可进一步简化接入 |
+| **长历史、检查点与高事件密度复杂度** | 加速态活前沿非落点步推进与 `world_snapshot()` 为 `O(W)`（不随 `N`、`E` 增长），`clock_status()` 为 `O(1)`，`view()` 固有输出成本为 `O(W + N + E + M)`；开启检查点时每 `I` 步落点额外付出 `O(W + E)` 快照复制（均摊 `O((W + E) / I)`，上限 `C` 张检查点驻留 `O(C · E)`）；固定日程接入 `static_events` 后窗口查找由 `O(E²)` 降至 `O(log E + K)`；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `O(W)` 深拷贝成本；v0.4+ 可评估只读前缀共享以消除检查点 `O(E / I)` 复制 |
 | **事件调度表达力与终止性** | 固定/周期日程走 `generate_recurring_events` + `static_events`，可取消/世界依赖事件走 `scheduled_events(world)`，二路归并逐事件重算并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | v0.4 视真实游戏需求演进通用 JSON 编解码工具、窗口感知惰性周期事件源与可选 TimelineDiff |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |

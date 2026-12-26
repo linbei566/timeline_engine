@@ -74,14 +74,18 @@ fn can_rewind_retaining_last_day_eff(
 }
 
 ///|
-/// Narrow provable lower bound (1 vs 2 rewinds) for an `ApplyAtStart` overlap/incomplete
-/// boundary `(prev_rec -> target_t)` where `target_t < prev_rec.completed_at`:
-/// If `prev_rec` finishes on `max_date`, both `prev_rec.started_at` and `target_t` lie on
-/// `max_date - 1`, `target_t`'s HH:MM is strictly earlier than `prev_rec.completed_at`'s HH:MM,
-/// and `ClampToOrigin` cannot retain `prev_rec` at `origin`, then any single jump from
-/// `F >= prev_rec.completed_at` (which is pinned to `max_date` with `F_tod >= prev_end_tod`)
-/// lands on `max_date - 1` strictly AFTER `target_t` (while any jump to `<= max_date - 2`
-/// prunes `prev_rec`). Thus reaching `target_t` while retaining `prev_rec` requires >= 2 rewinds.
+/// Sound necessary lower bound (1 vs 2 rewinds) for an `ApplyAtStart` overlap/incomplete
+/// boundary `(prev_rec -> target_t)` where `prev_rec.started_at <= target_t < prev_rec.completed_at`:
+/// If `prev_rec` finishes on `max_date`, both `prev_rec.started_at` and `target_t` lie on the
+/// same earlier day (`prev_start_day == target_day < max_date`), `target_t`'s HH:MM is strictly
+/// earlier than `prev_rec.completed_at`'s HH:MM, and `ClampToOrigin` cannot retain `prev_rec`
+/// at `origin`, then any single jump from `F >= prev_rec.completed_at` (pinned to `max_date`
+/// with `F_tod >= prev_end_tod`) either lands on `target_day` strictly AFTER `target_t`,
+/// lands on a later day `> target_day`, or lands on `< prev_start_day` (pruning `prev_rec`).
+/// Thus reaching `target_t` while retaining `prev_rec` strictly requires >= 2 rewinds across
+/// 2-day, 3-day, 4-day, 5-day, and arbitrary N-day stories. When `target_day > prev_start_day`,
+/// waiting on `max_date` to `max(prev_end_tod, prev_start_tod)` and jumping once to `prev_start_day`
+/// reaches `target_t` in 1 jump, so this returns `1L` with zero false positives.
 fn[A] min_rewinds_for_apply_at_start_overlap(
   policy : EnginePolicy,
   origin : GameTime,
@@ -94,8 +98,8 @@ fn[A] min_rewinds_for_apply_at_start_overlap(
   let target_day = target_t.date().to_epoch_days()
   let prev_start_day = prev_rec.started_at.date().to_epoch_days()
   if prev_end_day == last_day &&
-    target_day == last_day - 1L &&
-    prev_start_day == last_day - 1L {
+    prev_start_day < last_day &&
+    target_day == prev_start_day {
     let target_tod = target_t.hour * 60 + target_t.minute
     let prev_end_tod = prev_rec.completed_at.hour * 60 +
       prev_rec.completed_at.minute
@@ -110,19 +114,30 @@ fn[A] min_rewinds_for_apply_at_start_overlap(
 }
 
 ///|
-/// Restore a session cleanly from a SaveData envelope, optionally binding an immutable
+/// Restore a session cleanly from a `SaveData` envelope, optionally binding an immutable
 /// `static_events` table (must match the static events used by the story), optional
 /// deep-clone hooks (`clone_action`, `clone_event`, `clone_memory`) for mutable payloads,
-/// optional `memory_key` for O(n) duplicate-memory verification (must satisfy
-/// `m1 == m2 => memory_key(m1) == memory_key(m2)`), and optional `max_events_per_minute`
-/// to enforce a compositional per-game-minute runtime event cap.
-/// Validates format_version, story_id, rules_version, quota/policy binding, static events,
-/// cross-field reachability invariants (`jumps_used == 0` sequence continuity and
-/// `ApplyAtStart` minimum backward-jump lower bound), memory uniqueness, bounds, and
-/// re-validates every historical action against its contemporaneous world state.
+/// optional `memory_key` for bucket-indexed memory verification & subsequent live deduplication,
+/// and optional `max_events_per_minute` to enforce a compositional per-game-minute event cap.
+///
+/// `memory_key` contract (caller responsibility):
+/// - Must be deterministic, stable, and side-effect-free, and satisfy
+///   `m1 == m2 => memory_key(m1) == memory_key(m2)`.
+/// - If `M` embeds mutable containers (`Array`/`Map`/`Ref`), provide a true deep-copy
+///   `clone_memory` that preserves both `Eq` equality and `memory_key` output.
+/// - Complexity: expected `O(1)` per lookup (overall `O(M)` verification) under well-distributed
+///   keys; worst-case `O(B)` per bucket scan (`B` = bucket length), degrading to `O(M^2)`
+///   cumulative comparisons under full key collision. Omitting `memory_key` keeps the legacy
+///   `O(M^2)` linear scan and leaves the loaded session on linear live deduplication (callers
+///   must re-pass `memory_key` to `load()` to restore indexed live deduplication).
+///
+/// Validation scope: verifies `format_version`, `story_id`, `rules_version`, quota/policy
+/// binding, static events, memory uniqueness, bounds, deterministic historical replay, and
+/// sound necessary-condition screening for chronological/rewind bounds (not a complete proof
+/// of full historical reachability for arbitrary tampered saves).
 /// Note: `history_epoch` resets to `0` for the newly loaded session; hosts using
 /// `actions_since` must reset their cached `(known_epoch, after_seq)` cursor after `load`.
-/// On failure, returns Err without corrupting any existing session.
+/// On failure, returns `Err` without corrupting any existing session.
 pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
   data : SaveData[A, M],

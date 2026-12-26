@@ -2843,3 +2843,305 @@ test "v0.3.2 live O(1) memory_key bucketed dedup across observe/act/rewind/load 
   assert_eq(e_col.observe(1).unwrap().added_memories.length(), 0)
   assert_eq(e_col.memory_count(), 2)
 }
+
+///|
+test "v0.3.2 load(): multi-day (3/4/5-day) ApplyAtStart 2-rewind bound, waiting 1-jump controls, extremes & 16 policies" {
+  let make_r = fn(
+    orig : @timeline_engine.GameTime,
+    mx : @timeline_engine.CalendarDate,
+    pol : @timeline_engine.EnginePolicy,
+    mj : Int32?,
+  ) -> @timeline_engine.StoryRules[V3World, V3Action, V3Event, V3Mem, V3Obs] {
+    {
+      story_id: "v032.multiday_bound",
+      rules_version: "1",
+      origin: orig,
+      max_date: mx,
+      max_jumps: mj,
+      policy: pol,
+      initial_world: fn() {
+        { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+      },
+      scheduled_events: fn(_) { [] },
+      apply_event: fn(w, _ev) { { world: w, summary: "", } },
+      prepare_action: fn(_w, _at, a) {
+        match a {
+          Step(_, d) => Ok({ duration_minutes: d, committed_payload: a, })
+          _ => Ok({ duration_minutes: 0, committed_payload: a, })
+        }
+      },
+      apply_action: fn(w, rec) {
+        { world: { ..w, tick_sum: w.tick_sum + rec.seq, }, summary: "ok", }
+      },
+      collect_live_memories: fn(_w, _r) { [] },
+      observe_world: fn(w, _t, _o) {
+        Ok({ summary: "", fact_id: "f", memories: [Saw(w.tick_sum)], })
+      },
+      can_arrive: fn(_w, _t) { Ok(()) },
+    }
+  }
+  let pol_aas_u : @timeline_engine.EnginePolicy = {
+    same_minute_order: AutoEventsFirst,
+    same_day_jump: NoOp,
+    before_origin: Unreachable,
+    action_completion: ApplyAtStart,
+  }
+
+  // 1. 3-day story (07-10..07-12): D1 10:00 -> D3 14:00 (max_date), target D1 12:00 (tail & mid-action)
+  {
+    let orig = @timeline_engine.GameTime::new(2026, 7, 10, 9, 0).unwrap()
+    let mx = @timeline_engine.CalendarDate::new(2026, 7, 12).unwrap()
+    let r = make_r(orig, mx, pol_aas_u, Some(5))
+    let e = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e.advance_minutes(60) is Ok(_)) // 07-10 10:00
+    assert_true(e.act(Step("3d", 3120)) is Ok(_)) // 07-10 10:00 -> 07-12 14:00
+    assert_true(e.jump_to_ymd(2026, 7, 10) is Ok(_)) // J1 -> 07-10 14:00
+    assert_true(e.advance_minutes(1320) is Ok(_)) // -> 07-11 12:00
+    assert_true(e.jump_to_ymd(2026, 7, 10) is Ok(_)) // J2 -> 07-10 12:00
+    let sv_tail = e.save()
+    assert_eq(sv_tail.jumps_used, 2)
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv_tail) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r, { ..sv_tail, jumps_used: 1, })
+      is Err(CorruptedSave(_)),
+    )
+    // Mid-sequence action starting at D1 12:00 also strictly requires >= 2 rewinds
+    assert_true(e.act(Step("seq2", 30)) is Ok(_))
+    let sv_mid = e.save()
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv_mid) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r, { ..sv_mid, jumps_used: 1, })
+      is Err(CorruptedSave(_)),
+    )
+  }
+
+  // 2. 4-day story (06-01..06-04): start on D2 (06-02 10:00) -> D4 20:00 (max_date), target D2 11:00
+  {
+    let orig = @timeline_engine.GameTime::new(2026, 6, 1, 10, 0).unwrap()
+    let mx = @timeline_engine.CalendarDate::new(2026, 6, 4).unwrap()
+    let r = make_r(orig, mx, pol_aas_u, Some(5))
+    let e = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e.advance_minutes(1440) is Ok(_)) // 06-02 10:00
+    assert_true(e.act(Step("4d", 3480)) is Ok(_)) // 06-02 10:00 -> 06-04 20:00
+    assert_true(e.jump_to_ymd(2026, 6, 2) is Ok(_)) // J1 -> 06-02 20:00
+    assert_true(e.advance_minutes(900) is Ok(_)) // -> 06-03 11:00
+    assert_true(e.jump_to_ymd(2026, 6, 2) is Ok(_)) // J2 -> 06-02 11:00
+    let sv = e.save()
+    assert_eq(sv.jumps_used, 2)
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r, { ..sv, jumps_used: 1, })
+      is Err(CorruptedSave(_)),
+    )
+  }
+
+  // 3. 5-day story (2024-01-01..01-05): D1 20:00 -> D5 23:00 (max_date), target D1 21:00
+  {
+    let orig = @timeline_engine.GameTime::new(2024, 1, 1, 20, 0).unwrap()
+    let mx = @timeline_engine.CalendarDate::new(2024, 1, 5).unwrap()
+    let r = make_r(orig, mx, pol_aas_u, Some(5))
+    let e = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e.act(Step("5d", 5940)) is Ok(_)) // 01-01 20:00 -> 01-05 23:00
+    assert_true(e.jump_to_ymd(2024, 1, 2) is Ok(_)) // J1 -> 01-02 23:00
+    assert_true(e.advance_minutes(1320) is Ok(_)) // -> 01-03 21:00
+    assert_true(e.jump_to_ymd(2024, 1, 1) is Ok(_)) // J2 -> 01-01 21:00
+    let sv = e.save()
+    assert_eq(sv.jumps_used, 2)
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r, { ..sv, jumps_used: 1, })
+      is Err(CorruptedSave(_)),
+    )
+  }
+
+  // 4. Positive control: waiting before jumping reaches intermediate day in ONE jump!
+  //    origin=2026-06-01 23:00, max_date=2026-06-03, Unreachable, ApplyAtStart:
+  //    seq1: 06-01 23:00 -> 06-03 08:00 (1980 min); wait +15h -> 06-03 23:00;
+  //    1 jump -> 06-01 23:00 (retains seq1); advance +8h -> 06-02 07:00; seq2 at 06-02 07:00!
+  {
+    let orig = @timeline_engine.GameTime::new(2026, 6, 1, 23, 0).unwrap()
+    let mx = @timeline_engine.CalendarDate::new(2026, 6, 3).unwrap()
+    let r = make_r(orig, mx, pol_aas_u, Some(1))
+    let e = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e.act(Step("wait_ctrl", 1980)) is Ok(_)) // 06-03 08:00
+    assert_true(e.advance_minutes(900) is Ok(_)) // 06-03 23:00 (still on max_date!)
+    assert_true(e.jump_to_ymd(2026, 6, 1) is Ok(_)) // 06-01 23:00 (J1, retains seq1!)
+    assert_true(e.advance_minutes(480) is Ok(_)) // 06-02 07:00
+    assert_true(e.act(Step("at_d2", 0)) is Ok(_)) // seq2 at 06-02 07:00
+    let sv = e.save()
+    assert_eq(sv.jumps_used, 1)
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv) is Ok(_))
+  }
+
+  // 5. Positive control: empty-history return to origin in 1 jump via advance_minutes(1440) + jump
+  {
+    let orig = @timeline_engine.GameTime::new(2026, 6, 1, 10, 0).unwrap()
+    let mx = @timeline_engine.CalendarDate::new(2026, 6, 3).unwrap()
+    let r = make_r(orig, mx, pol_aas_u, Some(1))
+    let e = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e.advance_minutes(1440) is Ok(_))
+    assert_true(e.jump_to_date(orig.date()) is Ok(_))
+    let sv = e.save()
+    assert_eq(sv.current_time, orig)
+    assert_eq(sv.active_actions.length(), 0)
+    assert_eq(sv.jumps_used, 1)
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv) is Ok(_))
+  }
+
+  // 6. ClampToOrigin legal 1-jump exception on 3-day story (prev_rec.started_at == origin, origin > 0001-01-01)
+  //    AND 0001-01-01 extreme date (no earlier date to clamp -> still requires 2 jumps!)
+  //    AND 9999-12-31 extreme max_date (3-day 9999-12-29..31 -> requires 2 jumps!)
+  {
+    let pol_aas_c : @timeline_engine.EnginePolicy = {
+      ..pol_aas_u,
+      before_origin: ClampToOrigin,
+    }
+    // Legal 1-jump ClampToOrigin on 3-day story
+    let orig = @timeline_engine.GameTime::new(2026, 7, 10, 10, 0).unwrap()
+    let mx = @timeline_engine.CalendarDate::new(2026, 7, 12).unwrap()
+    let r_ok = make_r(orig, mx, pol_aas_c, Some(1))
+    let e_ok = @timeline_engine.TimelineEngine::try_start(r_ok).unwrap()
+    assert_true(e_ok.act(Step("3d_c", 3120)) is Ok(_)) // 07-10 10:00 -> 07-12 14:00
+    assert_true(e_ok.jump_to_ymd(2026, 7, 9) is Ok(_)) // clamps to 07-10 10:00 in 1 jump
+    assert_true(e_ok.advance_minutes(120) is Ok(_)) // 07-10 12:00 (< 14:00)
+    assert_eq(e_ok.save().jumps_used, 1)
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r_ok, e_ok.save()) is Ok(_),
+    )
+
+    // 0001-01-01..0001-01-03 under ClampToOrigin: no valid day < 0001-01-01 -> requires 2 jumps!
+    let orig_min = @timeline_engine.GameTime::new(1, 1, 1, 10, 0).unwrap()
+    let mx_min = @timeline_engine.CalendarDate::new(1, 1, 3).unwrap()
+    let r_min = make_r(orig_min, mx_min, pol_aas_c, Some(3))
+    let e_min = @timeline_engine.TimelineEngine::try_start(r_min).unwrap()
+    assert_true(e_min.act(Step("min3d", 3120)) is Ok(_)) // 0001-01-01 10:00 -> 0001-01-03 14:00
+    assert_true(e_min.jump_to_ymd(1, 1, 1) is Ok(_)) // J1 -> 01-01 14:00
+    assert_true(e_min.advance_minutes(1320) is Ok(_)) // -> 01-02 12:00
+    assert_true(e_min.jump_to_ymd(1, 1, 1) is Ok(_)) // J2 -> 01-01 12:00
+    let sv_min = e_min.save()
+    assert_eq(sv_min.jumps_used, 2)
+    assert_true(@timeline_engine.TimelineEngine::load(r_min, sv_min) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r_min, { ..sv_min, jumps_used: 1, })
+      is Err(CorruptedSave(_)),
+    )
+
+    // 9999-12-29..9999-12-31 under Unreachable: requires 2 jumps!
+    let orig_max = @timeline_engine.GameTime::new(9999, 12, 29, 10, 0).unwrap()
+    let mx_max = @timeline_engine.CalendarDate::new(9999, 12, 31).unwrap()
+    let r_max = make_r(orig_max, mx_max, pol_aas_u, Some(3))
+    let e_max = @timeline_engine.TimelineEngine::try_start(r_max).unwrap()
+    assert_true(e_max.act(Step("max3d", 3120)) is Ok(_)) // 12-29 10:00 -> 12-31 14:00
+    assert_true(e_max.jump_to_ymd(9999, 12, 29) is Ok(_)) // J1 -> 12-29 14:00
+    assert_true(e_max.advance_minutes(1320) is Ok(_)) // -> 12-30 12:00
+    assert_true(e_max.jump_to_ymd(9999, 12, 29) is Ok(_)) // J2 -> 12-29 12:00
+    let sv_max = e_max.save()
+    assert_eq(sv_max.jumps_used, 2)
+    assert_true(@timeline_engine.TimelineEngine::load(r_max, sv_max) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r_max, { ..sv_max, jumps_used: 1, })
+      is Err(CorruptedSave(_)),
+    )
+  }
+
+  // 7. Same-boundary seq gap + 3-day locked-HH:MM (MUST take max=2, NOT 1+2=3!)
+  //    AND multi-boundary combination (leading gap 1 + 3-day locked-HH:MM 2 = 3; forged 2 rejected!)
+  {
+    let orig = @timeline_engine.GameTime::new(2026, 7, 10, 9, 0).unwrap()
+    let mx = @timeline_engine.CalendarDate::new(2026, 7, 12).unwrap()
+    let r = make_r(orig, mx, pol_aas_u, Some(5))
+
+    // Same boundary: seq1 (D1 10:00->D3 14:00), seq2 (D3 14:00->14:30) pruned on J1 -> D1 14:30,
+    // advance -> D2 12:00, J2 -> D1 12:00, seq3 at D1 12:00 => gap + locked-HH:MM on SAME boundary = 2 jumps!
+    let e_same = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e_same.advance_minutes(60) is Ok(_)) // D1 10:00
+    assert_true(e_same.act(Step("s1", 3120)) is Ok(_)) // D3 14:00
+    assert_true(e_same.act(Step("pruned", 30)) is Ok(_)) // D3 14:30
+    assert_true(e_same.jump_to_ymd(2026, 7, 10) is Ok(_)) // J1 -> D1 14:30 (prunes seq2)
+    assert_true(e_same.advance_minutes(1290) is Ok(_)) // -> D2 12:00
+    assert_true(e_same.jump_to_ymd(2026, 7, 10) is Ok(_)) // J2 -> D1 12:00
+    assert_true(e_same.act(Step("s3", 10)) is Ok(_)) // seq3 at D1 12:00
+    let sv_same = e_same.save()
+    assert_eq(sv_same.jumps_used, 2)
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv_same) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r, { ..sv_same, jumps_used: 1, })
+      is Err(CorruptedSave(_)),
+    )
+
+    // Multi-boundary: leading gap (1) + 3-day locked-HH:MM (2) = 3 jumps!
+    let e_multi = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e_multi.advance_minutes(120) is Ok(_)) // D1 11:00
+    assert_true(e_multi.act(Step("gone", 1380)) is Ok(_)) // seq1: D1 11:00 -> D2 10:00
+    assert_true(e_multi.jump_to_ymd(2026, 7, 10) is Ok(_)) // J1 -> D1 10:00 (prunes seq1!)
+    assert_true(e_multi.act(Step("keep", 3120)) is Ok(_)) // seq2: D1 10:00 -> D3 14:00
+    assert_true(e_multi.jump_to_ymd(2026, 7, 10) is Ok(_)) // J2 -> D1 14:00
+    assert_true(e_multi.advance_minutes(1320) is Ok(_)) // -> D2 12:00
+    assert_true(e_multi.jump_to_ymd(2026, 7, 10) is Ok(_)) // J3 -> D1 12:00
+    let sv_multi = e_multi.save()
+    assert_eq(sv_multi.jumps_used, 3)
+    assert_true(@timeline_engine.TimelineEngine::load(r, sv_multi) is Ok(_))
+    assert_true(
+      @timeline_engine.TimelineEngine::load(r, { ..sv_multi, jumps_used: 2, })
+      is Err(CorruptedSave(_)),
+    )
+  }
+
+  // 8. All 16 EnginePolicy combinations applicability & zero false positives on 3-day story
+  let orders : Array[@timeline_engine.SameMinuteOrder] = [
+    AutoEventsFirst,
+    ActionsFirst,
+  ]
+  let same_days : Array[@timeline_engine.SameDayJumpPolicy] = [NoOp, Reject]
+  let before_origs : Array[@timeline_engine.BeforeOriginPolicy] = [
+    Unreachable,
+    ClampToOrigin,
+  ]
+  let completions : Array[@timeline_engine.ActionCompletionPolicy] = [
+    ApplyAtCompletion,
+    ApplyAtStart,
+  ]
+  let orig16 = @timeline_engine.GameTime::new(2026, 7, 10, 9, 0).unwrap()
+  let mx16 = @timeline_engine.CalendarDate::new(2026, 7, 12).unwrap()
+  for ord in orders {
+    for sd in same_days {
+      for bo in before_origs {
+        for ac in completions {
+          let pol : @timeline_engine.EnginePolicy = {
+            same_minute_order: ord,
+            same_day_jump: sd,
+            before_origin: bo,
+            action_completion: ac,
+          }
+          let r16 = make_r(orig16, mx16, pol, Some(5))
+          let e16 = @timeline_engine.TimelineEngine::try_start(r16).unwrap()
+          // Start action AFTER origin (10:00 > 09:00), so even ClampToOrigin cannot retain seq1 on clamp
+          assert_true(e16.advance_minutes(60) is Ok(_))
+          assert_true(e16.act(Step("p16", 3120)) is Ok(_)) // D1 10:00 -> D3 14:00
+          assert_true(e16.jump_to_ymd(2026, 7, 10) is Ok(_)) // J1 -> D1 14:00
+          assert_true(e16.advance_minutes(1320) is Ok(_)) // -> D2 12:00
+          assert_true(e16.jump_to_ymd(2026, 7, 10) is Ok(_)) // J2 -> D1 12:00
+          let sv16 = e16.save()
+          assert_eq(sv16.jumps_used, 2)
+          // Valid save MUST load under ALL 16 policies
+          assert_true(@timeline_engine.TimelineEngine::load(r16, sv16) is Ok(_))
+          match ac {
+            ApplyAtStart =>
+              // Under ApplyAtStart, seq1 is retained (effective_time D1 10:00 <= D1 12:00)
+              // and forged jumps_used=1 MUST be rejected across all 8 ApplyAtStart policies!
+              assert_true(
+                @timeline_engine.TimelineEngine::load(r16, {
+                  ..sv16,
+                  jumps_used: 1,
+                })
+                is Err(CorruptedSave(_)),
+              )
+            ApplyAtCompletion =>
+              // Under ApplyAtCompletion, seq1 was pruned on J1 (leading gap only -> 1 rewind suffices)
+              assert_eq(sv16.active_actions.length(), 0)
+          }
+        }
+      }
+    }
+  }
+}
