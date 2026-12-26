@@ -6,6 +6,8 @@ It is designed for time-travel narrative games, multi-day life simulations, and 
 
 > **Deep-Dive Docs**: [Architecture, Core Techniques & Trade-offs (`docs/DESIGN.md`)](docs/DESIGN.md) · [Verification Harness, Multi-Round AI Red-Team Log & Benchmarks (`docs/VERIFICATION.md`)](docs/VERIFICATION.md)
 
+**MoonBit 黑客松** · [申报目标、交付对照与三个场景的验收结果](#hackathon-deliverables)
+
 ![Interactive Web Demo Preview](docs/demo-preview.png)
 
 ---
@@ -176,6 +178,33 @@ test "quick start: rewind and rewrite causality" {
 
 ---
 
+## Hackathon Deliverables
+
+### 申报目标与实际交付
+
+本项目申报 MoonBit 工具库方向。三个申报场景共用同一套时间线引擎，剧情、经营规则和结算条件都在示例模块中定义。
+
+| 申报目标 | 可验证的行为 | 实现与测试 |
+| --- | --- | --- |
+| 游戏公历与时钟 | 校验闰年和非法日期，跳转日期时保留时分，分段推进时累计不足一分钟的秒数。 | [公历](calendar.mbt) · [时钟测试](engine_test.mbt) |
+| 行动记录与事件调度 | 跨日推进只结算经过的事件，策略决定同分钟行动与事件的先后顺序。 | [调度与重放](replay.mbt) · [顺序测试](engine_test.mbt) |
+| 回溯与三层数据隔离 | 回溯时截断失效行动并重算世界，角色保留本次人生的记忆。网页端单独保存跨档攻略，读档不会覆盖它。 | [引擎](engine.mbt) · [攻略存储](web/guide_store.js) · [跨档测试](scripts/check-bridge.mjs) |
+| 操作失败时原子回滚 | 改日期或执行耗时行动时先试算。若规则拒绝操作，时钟、世界和跳转次数保持不变。 | [事务实现](engine.mbt) · [回滚测试](engine_test.mbt) |
+| 存档读写与历史复核 | 读档时核对版本、跳转配额和策略，重放行动并检查历史约束。校验只覆盖部分可证明不可达的状态。 | [读档校验](save_load.mbt) · [边界测试](v030_test.mbt) |
+| 网页接入、自动化验证与发包 | 网页通过 JS ESM 调用 MoonBit。CI 在多个后端运行测试，开发者可从 mooncakes.io 安装核心库。 | [JS 桥接](web_bridge/bridge.mbt) · [CI](.github/workflows/stable_check.yml) · [安装包](https://mooncakes.io/docs/linbei566/timeline_engine) |
+
+### 三个申报场景的验收结果
+
+| 场景与回归测试 | 第一次结算 | 回到过去改变选择后 |
+| --- | --- | --- |
+| [时间胶囊](examples/time_capsule/time_capsule_test.mbt) | 角色问出答案后回溯。聊天记录消失，角色仍记得答案。封存“苹果”并打赌，2026 年同桌欠主角一瓶可乐。 | 改为封存“梨”，再到同一天，主角反欠同桌一瓶可乐。 |
+| [温室浇水](examples/greenhouse/greenhouse_test.mbt) | 第 1 天未开阀，跳到第 3 天，植物枯萎。 | 回到第 1 天开阀，再跳到第 3 天，植物存活。 |
+| [小卖部账本](examples/shop_ledger/shop_ledger_test.mbt) | 提价后未补货，第 10 天扣租后现金余额为 **−50**。 | 回到第 3 天调价并补货，同一结算期末现金余额为 **320**。 |
+
+**申报范围外的扩展**包括[增量推进与回溯检查点](acceleration.mbt)、[静态事件索引](static_events.mbt)、[周期事件生成](recurrence.mbt)和[记忆分桶去重](replay.mbt)。第四个示例[班级沙盒](examples/class_sandbox/class_sandbox_test.mbt)演示了玩家如何通过聊天改变未来事件。可按[复现步骤](#reproducible-commands)运行测试和网页演示。
+
+---
+
 ## Verified Usage Scenarios (All 4 Implemented & Tested)
 
 All four example modules live under `examples/` and plug into the exact same unmodified core library:
@@ -209,16 +238,17 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
   - **768** cross-version scenarios (**49,152** steps) diffing frozen **`v0.2.2` (`a54ed04`)** directly against current `HEAD` + `StaticEventIndex`: **bit-for-bit identical SHA-256 transcripts** — re-run via `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc` ([raw log](docs/evidence/cross-version-v022.log)).
   - **Raw benchmark & commit-anchored audit evidence**: [`docs/evidence/benchmarks.log`](docs/evidence/benchmarks.log) and [`docs/evidence/audit-trace.md`](docs/evidence/audit-trace.md).
 - **Dual-Profile Adversarial Harness + Live Browser E2E**: **40/40** probes passing in both `--debug` and `--release` JS bundles (29 legacy `tc_*` + multi-tab guide + traversal probes + 11 new `v0.3.0` `sb_*` / `guide_store` probes covering host quota/policy anchoring, two-step zero-quota lock, near-2MB rollback symmetry, learned Layer-2 secret checks, 10,000-node truncation log preservation, and cross-tab clear anti-resurrection), plus live browser E2E & Edge XSS verification with **0 console errors** and **0 failed network requests**.
-- **Measured Performance Snapshot (JS Release, Node v24.16 / i7-14700HX; full raw `v0.3.2` output in [`docs/evidence/benchmarks.log`](docs/evidence/benchmarks.log))**:
-  - **High-Density Static Event Index (`v0.3.0` historical baseline vs `v0.3.2` log, Dynamic `O(E²)` vs `StaticEventIndex O(log E + K)`)**:
-    - `v0.3.0` baseline: `E = 1,000` full sweep `60.95 ms → 0.59 ms` (**102.6×**), 100× stepped acts `69.80 ms → 5.07 ms` (**13.8×**); `E = 5,000` full sweep `1,544.90 ms → 1.98 ms` (**780.5×**), 100× stepped acts `1,620.24 ms → 26.91 ms` (**60.2×**). See [`docs/evidence/benchmarks.log`](docs/evidence/benchmarks.log) for latest `v0.3.2` run on the exact tested commit.
+- **Measured Performance Snapshot (JS Release, Node v24.16 / i7-14700HX; full `v0.3.2` Commit `6cbba19` output in [`docs/evidence/benchmarks.log`](docs/evidence/benchmarks.log))**:
+  - **High-Density Static Event Index (`v0.3.2` `6cbba19` log, Dynamic `O(E²)` vs `StaticEventIndex O(log E + K)`)**:
+    - `E = 1,000`: full sweep `471.99 ms → 2.42 ms` (**195.2×**), 100× stepped acts `541.13 ms → 2.70 ms` (**200.8×**), index build `0.87 ms` (`v0.3.0` historical performance-mode baseline: `60.95 → 0.59 ms` / `69.80 → 5.07 ms`).
+    - `E = 5,000`: full sweep `12,808.24 ms → 6.11 ms` (**2,096.1×**), 100× stepped acts `12,870.36 ms → 9.30 ms` (**1,384.1×**), index build `3.48 ms` (`v0.3.0` historical performance-mode baseline: `1,544.90 → 1.98 ms` / `1,620.24 → 26.91 ms`).
   - **Fired-Event Scaling — Checkpoints OFF vs Checkpoints ON (`v0.3.1`–`v0.3.2` World-Only Snapshot + Copy-Free `FiredTracker` Delta Overlay)**:
-    - **Checkpoints OFF (`max_checkpoints = 0`, Frontier-only)**: steady-state reads and `act(0)` stay `O(W)` (independent of `E` up to `50,000` already-fired events — `5,000`-event baseline `1,000× world_snapshot()` `39.89 ms → 0.073 ms` **~546×**, `200× act(0)` `78.33 ms → 0.293 ms` **~267×**; at `50,000` fired events `200× act(0)` stays ~`0.2–2 ms` depending on host/power profile).
-    - **Checkpoints ON (default `checkpoint_interval = 32, max_checkpoints = 32`)**: `world_snapshot()` stays `O(W)` (flat across `E = 0..50,000`), while every `I`-th `act()` creates a frozen checkpoint copying `O(W)` world + `O(E)` `fired_event_ids` (amortized `O((W + E) / I)`, e.g. `200× act(0)` grows linearly from `2.59 ms` at `E = 5,000` to `18.76 ms` at `E = 50,000` across 6 checkpoint snapshots).
+    - **Checkpoints OFF (`max_checkpoints = 0`, Frontier-only)**: steady-state reads and `act(0)` stay `O(W)` (independent of `E` up to `50,000` already-fired events — `v0.3.1` `5,000`-event baseline `1,000× world_snapshot()` `39.89 ms → 0.073 ms` **~546×**, `200× act(0)` `78.33 ms → 0.293 ms` **~267×**; `v0.3.2` `50,000`-event independent probe `200× act(0)` `1.97 ms`, `1,000× world_snapshot()` `0.22–0.28 ms`).
+    - **Checkpoints ON (default `checkpoint_interval = 32, max_checkpoints = 32`)**: `world_snapshot()` stays `O(W)` (flat across `E = 0..50,000`), while every `I`-th `act()` creates a frozen checkpoint copying `O(W)` world + `O(E)` `fired_event_ids` (amortized `O((W + E) / I)`, `200× act(0)` grows linearly from `2.59 ms` at `E = 5,000` to `18.76 ms` at `E = 50,000` across 6 checkpoint snapshots).
   - **Bucketed `memory_key` Scaling (`v0.3.2`, Expected `O(1)` vs Collision Worst-Case `O(B)` / `O(M²)`)**:
     - With well-distributed unique keys (`memory_key = Some(...)` on `start`/`try_start`/`load`): `10,000` distinct Layer-2 memories drop cumulative `Eq` checks from **`49,995,000` → `0`** (`17.99 ms` vs `980.62 ms` unkeyed, **54.5×**; `load()` `2.80 ms` vs `973.44 ms`, **347.9×**); `50,000` distinct memories finish in **`66.37 ms`** (`load()` **`18.98 ms`**). Under deliberate full collision (all keys identical), worst-case degrades to legacy linear `O(B)` / `O(M²)` (`955.33 ms` at `10,000`, matching unkeyed `980.62 ms`).
-  - **Long-History Scaling (`v0.2.0` Frontier + Checkpoints, `v0.3.0` historical baseline; latest `v0.3.2` numbers in [`docs/evidence/benchmarks.log`](docs/evidence/benchmarks.log))**:
-    - `N = 500` acts: `5.39 ms → 1.13 ms` (**4.8×**); `N = 2,000`: `67.51 ms → 4.49 ms` (**15.0×**); `N = 10,000`: `1,731.06 ms → 7.78 ms` (**222.4×**), `100× world_snapshot()` `38.91 ms → 0.01 ms`, `100× view()` `51.30 ms → 11.79 ms` (`O(W + N + E + M)`), 90%/50%/25% rewinds hit checkpoints with **`full_replays = 0`**.
+  - **Long-History Scaling (`v0.2.0` Frontier + Checkpoints, `v0.3.2` `6cbba19` log)**:
+    - `N = 500` acts: `19.48 ms → 3.82 ms` (**5.1×**); `N = 2,000`: `288.14 ms → 12.81 ms` (**22.5×**); `N = 10,000`: `5,780.94 ms → 30.38 ms` (**190.3×**), `100× world_snapshot()` `105.18 ms → 0.03 ms` (`O(W)`), `100× view()` `155.23 ms → 35.09 ms` (`O(W + N + E + M)`), 90%/50%/25% rewinds hit checkpoints with **`full_replays = 0`** (`v0.3.0` historical performance-mode baseline: `1,731.06 → 7.78 ms`).
 
 ---
 

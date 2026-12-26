@@ -1,5 +1,6 @@
-# Captured UTC   : 2026-12-26T17:23:34Z
+# Captured UTC   : 2026-12-26T18:25:15Z
 # Release        : v0.3.2
+# Tested Commit  : 6cbba19a7e697b627d569bd0d398b1a8db5ab561 (6cbba19)
 # Node.js        : v24.16.0
 # MoonBit Toolchain:
 moon 0.1.20261218 (6ec65ea 2026-12-18) ~\.moon\bin\moon.exe
@@ -9,19 +10,19 @@ moonrun 0.1.20261218 (6ec65ea 2026-12-18) ~\.moon\bin\moonrun.exe
 $ node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 === timeline_engine Cross-Version Differential Verification ===
 Baseline ref : v0.2.2 (a54ed04)
-Current HEAD : 83bdbf9
+Current HEAD : 6cbba19
 Target       : wasm-gc (--release)
 Workload     : 768 scenarios (16 EnginePolicy x 48 seeds) x 64 ops = 49,152 steps
-[Baseline v0.2.2 (a54ed04)] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (875 ms)
-[Current  HEAD (83bdbf9) + StaticIndex] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (932 ms)
+[Baseline v0.2.2 (a54ed04)] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (1041 ms)
+[Current  HEAD (6cbba19) + StaticIndex] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (1079 ms)
 CROSS_VERSION_VERIFY_PASS: 768 scenarios / 49,152 steps bit-for-bit identical (sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7)
 
 $ node scripts/verify-cross-version.mjs --baseline v0.2.2 --target js
 === timeline_engine Cross-Version Differential Verification ===
 Baseline ref : v0.2.2 (a54ed04)
-Current HEAD : 83bdbf9
+Current HEAD : 6cbba19
 Target       : js (--release)
 Workload     : 768 scenarios (16 EnginePolicy x 48 seeds) x 64 ops = 49,152 steps
-[Baseline v0.2.2 (a54ed04)] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (1242 ms)
-[Current  HEAD (83bdbf9) + StaticIndex] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (1662 ms)
+[Baseline v0.2.2 (a54ed04)] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (1489 ms)
+[Current  HEAD (6cbba19) + StaticIndex] lines=768 sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7 (1811 ms)
 CROSS_VERSION_VERIFY_PASS: 768 scenarios / 49,152 steps bit-for-bit identical (sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7)
