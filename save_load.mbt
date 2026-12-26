@@ -168,26 +168,40 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       }
     None => ()
   }
+  // A calendar jump can only consume `jumps_used` if a valid target date != current_date
+  // exists that lands on a different timestamp without hitting BeforeOrigin/AfterMaxDate.
+  let can_ever_jump = if rules.origin.date() < rules.max_date {
+    true
+  } else {
+    rules.policy.before_origin == ClampToOrigin &&
+    rules.origin.date().to_epoch_days() > min_epoch_days &&
+    (rules.origin.hour < 23 || rules.origin.minute < 59)
+  }
+  if !can_ever_jump && data.jumps_used > 0 {
+    return Err(
+      CorruptedSave(
+        "saved jumps_used is unreachable in a single-day unjumpable story",
+      ),
+    )
+  }
   // Verify actions are chronologically valid, consistent with policy, reachable under jumps_used,
   // and within [origin, current_time].
   let kept = clone_action_records(clone_action, data.active_actions)
-  if data.jumps_used == 0 &&
-    data.next_seq.to_int64() != kept.length().to_int64() + 1L {
-    return Err(CorruptedSave("saved next_seq is unreachable with jumps_used=0"))
-  }
-  let mut last_seq = 0
-  let mut last_completed : GameTime? = None
+  let mut last_seq : Int32 = 0
+  let mut last_rec : ActionRecord[A]? = None
   let mut last_eff : GameTime? = None
   let mut min_rewinds : Int64 = 0L
+  if kept.is_empty() {
+    if data.next_seq.to_int64() > 1L {
+      min_rewinds = min_rewinds + 1L
+    }
+  } else if kept[0].seq.to_int64() > 1L {
+    min_rewinds = min_rewinds + 1L
+  }
   for i = 0; i < kept.length(); i = i + 1 {
     let rec = kept[i]
     if rec.seq <= last_seq || rec.seq >= data.next_seq {
       return Err(CorruptedSave("invalid action sequence ordering"))
-    }
-    if data.jumps_used == 0 && rec.seq.to_int64() != (i + 1).to_int64() {
-      return Err(
-        CorruptedSave("non-contiguous action sequence with jumps_used=0"),
-      )
     }
     if !rec.started_at.is_valid() || !rec.completed_at.is_valid() {
       return Err(CorruptedSave("invalid action calendar timestamps"))
@@ -218,16 +232,43 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
         ),
       )
     }
-    match (rules.policy.action_completion, last_completed) {
-      (ApplyAtCompletion, Some(prev_end)) =>
-        if rec.started_at < prev_end {
-          return Err(CorruptedSave("overlapping action timestamps"))
+    match last_rec {
+      None => ()
+      Some(prev_rec) => {
+        let has_seq_gap = rec.seq.to_int64() > prev_rec.seq.to_int64() + 1L
+        match rules.policy.action_completion {
+          ApplyAtCompletion => {
+            if rec.started_at < prev_rec.completed_at {
+              return Err(CorruptedSave("overlapping action timestamps"))
+            }
+            if has_seq_gap {
+              min_rewinds = min_rewinds + 1L
+            }
+          }
+          ApplyAtStart => {
+            let has_overlap = rec.started_at < prev_rec.completed_at
+            if has_overlap && prev_rec.started_at.date() == rules.max_date {
+              let can_rewind_max_day = rules.policy.before_origin ==
+                ClampToOrigin &&
+                prev_rec.started_at == rules.origin &&
+                rules.origin.date().to_epoch_days() > min_epoch_days
+              if !can_rewind_max_day {
+                return Err(
+                  CorruptedSave(
+                    "ApplyAtStart action on max_date cannot be overlapped by a later action",
+                  ),
+                )
+              }
+            }
+            // Combine sequence gap and ApplyAtStart overlap with logical OR at the same
+            // boundary so one rewind that both prunes an action and lands mid-action is
+            // counted once (never double-counted).
+            if has_seq_gap || has_overlap {
+              min_rewinds = min_rewinds + 1L
+            }
+          }
         }
-      (ApplyAtStart, Some(prev_end)) =>
-        if rec.started_at < prev_end {
-          min_rewinds = min_rewinds + 1L
-        }
-      _ => ()
+      }
     }
     let eff = rec.effective_time(rules.policy.action_completion)
     if eff > data.current_time {
@@ -243,20 +284,36 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       None => ()
     }
     last_seq = rec.seq
-    last_completed = Some(rec.completed_at)
+    last_rec = Some(rec)
     last_eff = Some(eff)
   }
-  match (rules.policy.action_completion, last_completed) {
-    (ApplyAtStart, Some(prev_end)) =>
-      if data.current_time < prev_end {
+  match last_rec {
+    None => ()
+    Some(prev_rec) => {
+      let has_tail_gap = data.next_seq.to_int64() > prev_rec.seq.to_int64() + 1L
+      let has_tail_incomplete = rules.policy.action_completion == ApplyAtStart &&
+        data.current_time < prev_rec.completed_at
+      if has_tail_incomplete && prev_rec.started_at.date() == rules.max_date {
+        let can_rewind_max_day = rules.policy.before_origin == ClampToOrigin &&
+          prev_rec.started_at == rules.origin &&
+          rules.origin.date().to_epoch_days() > min_epoch_days
+        if !can_rewind_max_day {
+          return Err(
+            CorruptedSave(
+              "ApplyAtStart action on max_date cannot end after saved current_time",
+            ),
+          )
+        }
+      }
+      if has_tail_gap || has_tail_incomplete {
         min_rewinds = min_rewinds + 1L
       }
-    _ => ()
+    }
   }
   if min_rewinds > data.jumps_used.to_int64() {
     return Err(
       CorruptedSave(
-        "ApplyAtStart action history requires more backward jumps than saved jumps_used",
+        "saved action sequence and timing require more backward jumps than saved jumps_used",
       ),
     )
   }

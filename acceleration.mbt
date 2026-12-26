@@ -176,6 +176,64 @@ fn[W, A, E, M, O] clone_for_readonly_callback(
 }
 
 ///|
+
+///|
+/// Pure world-only snapshot helper (never clones `fired_event_ids`) with deferred cache telemetry.
+/// Callers such as `observe()` commit the returned `CacheStepKind` via `record_cache_step` ONLY
+/// upon success so failed observations never drift `acceleration_stats()`.
+fn[W, A, E, M, O] snapshot_world_only_deferred(
+  self : TimelineEngine[W, A, E, M, O],
+) -> (W, CacheStepKind) {
+  match self.accel {
+    Some(cache) =>
+      if frontier_matches_current(self, cache) {
+        ((cache.options.clone_world_deep)(cache.frontier.world), HitFrontier)
+      } else {
+        match
+          replay_world_to_internal(
+            self.rules,
+            self.static_index,
+            self.clone_action,
+            self.clone_event,
+            self.max_events_per_minute,
+            self.active_actions,
+            self.current_time,
+          ) {
+          Ok((w, _, _, _, _)) => (w, RanFullReplay)
+          Err(_) =>
+            ((cache.options.clone_world_deep)(self.world), RanFullReplay)
+        }
+      }
+    None =>
+      match
+        replay_world_to_internal(
+          self.rules,
+          self.static_index,
+          self.clone_action,
+          self.clone_event,
+          self.max_events_per_minute,
+          self.active_actions,
+          self.current_time,
+        ) {
+        Ok((w, _, _, _, _)) => (w, NoCache)
+        Err(_) => {
+          self.world_trusted_for_frontier = false
+          (self.world, NoCache)
+        }
+      }
+  }
+}
+
+///|
+fn[W, A, E, M, O] snapshot_world_only(
+  self : TimelineEngine[W, A, E, M, O],
+) -> W {
+  let (w, kind) = snapshot_world_only_deferred(self)
+  record_cache_step(self, kind)
+  w
+}
+
+///|
 fn[W, A, E, M, O] snapshot_current_world(
   self : TimelineEngine[W, A, E, M, O],
 ) -> (W, Array[String]) {
@@ -228,25 +286,21 @@ fn[W, A, E, M, O] snapshot_current_world(
 }
 
 ///|
-/// Prepare an isolated shadow world for a mutating transaction WITHOUT mutating
-/// acceleration telemetry counters before commit. Callers commit the returned
-/// `CacheStepKind` via `record_cache_step` ONLY when the transaction succeeds.
+/// Prepare an isolated shadow world and O(1) copy-free `FiredTracker` for a mutating
+/// transaction WITHOUT mutating acceleration telemetry counters or `fired_event_ids`
+/// before commit. Callers commit the returned `CacheStepKind` and `FiredTracker` ONLY
+/// when the transaction succeeds.
 fn[W, A, E, M, O] scratch_current_for_mutation(
   self : TimelineEngine[W, A, E, M, O],
-) -> Result[
-  (W, Array[String], Map[String, Bool], Int64, CacheStepKind),
-  EngineError,
-] {
+) -> Result[(W, FiredTracker, Int64, CacheStepKind), EngineError] {
   let default_wm = self.current_time.to_epoch_minutes() + 1L
   match self.accel {
     Some(cache) =>
       if frontier_matches_current(self, cache) {
-        let fired = clone_strings(cache.frontier.fired_event_ids)
         Ok(
           (
             (cache.options.clone_world_deep)(cache.frontier.world),
-            fired,
-            fired_map_from_array(cache.frontier.fired_event_ids),
+            FiredTracker::overlay(cache.frontier.fired_set),
             cache.frontier.watermark_min,
             HitFrontier,
           ),
@@ -265,7 +319,12 @@ fn[W, A, E, M, O] scratch_current_for_mutation(
           Err(e) => Err(e)
           Ok((w, fired, fired_set, _, fin_wm)) =>
             Ok(
-              (w, fired, fired_set, max_i64(fin_wm, default_wm), RanFullReplay),
+              (
+                w,
+                FiredTracker::owned(fired, fired_set),
+                max_i64(fin_wm, default_wm),
+                RanFullReplay,
+              ),
             )
         }
       }
@@ -282,33 +341,58 @@ fn[W, A, E, M, O] scratch_current_for_mutation(
         ) {
         Err(e) => Err(e)
         Ok((w, fired, fired_set, _, fin_wm)) =>
-          Ok((w, fired, fired_set, max_i64(fin_wm, default_wm), NoCache))
+          Ok(
+            (
+              w,
+              FiredTracker::owned(fired, fired_set),
+              max_i64(fin_wm, default_wm),
+              NoCache,
+            ),
+          )
       }
   }
 }
 
 ///|
-fn[W, A, E, M, O] commit_frontier_after_step(
+/// Commit a verified transaction's world and fired-event tracker into both `self` and
+/// `cache.frontier`. When `tracker.overlay == true`, only the O(K) newly fired IDs are
+/// appended to the committed frontier array and hash set (avoiding O(E) full copies).
+fn[W, A, E, M, O] commit_step_world_and_frontier(
   self : TimelineEngine[W, A, E, M, O],
   committed_world : W,
-  committed_fired : Array[String],
+  tracker : FiredTracker,
   settled_time : GameTime,
   action_added : Bool,
 ) -> Unit {
+  let settled_min = settled_time.to_epoch_minutes()
+  let next_wm = settled_min + 1L
+  self.world = committed_world
+  self.current_time = settled_time
+  self.world_watermark_min = next_wm
+  self.world_trusted_for_frontier = true
   match self.accel {
-    None => ()
+    None => self.fired_event_ids = tracker.added_ids
     Some(cache) => {
-      let settled_min = settled_time.to_epoch_minutes()
       let prefix_len = self.active_actions.length()
       let last_seq = last_seq_of(self.active_actions)
-      let next_wm = settled_min + 1L
+      if tracker.overlay {
+        for i = 0; i < tracker.added_ids.length(); i = i + 1 {
+          let id = tracker.added_ids[i]
+          cache.frontier.fired_event_ids.push(id)
+          cache.frontier.fired_set[id] = true
+        }
+        self.fired_event_ids = cache.frontier.fired_event_ids
+      } else {
+        cache.frontier.fired_event_ids = tracker.added_ids
+        cache.frontier.fired_set = tracker.base_set
+        self.fired_event_ids = tracker.added_ids
+      }
       cache.frontier.valid = true
       cache.frontier.prefix_len = prefix_len
       cache.frontier.last_action_seq = last_seq
       cache.frontier.settled_through_min = settled_min
       cache.frontier.watermark_min = next_wm
       cache.frontier.world = committed_world
-      cache.frontier.fired_event_ids = clone_strings(committed_fired)
       if action_added {
         cache.actions_since_checkpoint = cache.actions_since_checkpoint + 1
         let interval = cache.options.checkpoint_interval
@@ -323,7 +407,7 @@ fn[W, A, E, M, O] commit_frontier_after_step(
             settled_through_min: settled_min,
             watermark_min: next_wm,
             world: cp_world,
-            fired_event_ids: clone_strings(committed_fired),
+            fired_event_ids: clone_strings(cache.frontier.fired_event_ids),
             estimated_units: est_units,
           })
           cache.actions_since_checkpoint = 0
@@ -387,12 +471,15 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
   options : AccelerationOptions[W],
 ) -> Unit {
   let settled_min = self.current_time.to_epoch_minutes()
-  let (clean_world, clean_fired, next_wm, frontier_ok) = if self.world_trusted_for_frontier {
+  let (clean_world, clean_fired, clean_fired_set, next_wm, frontier_ok) = if self.world_trusted_for_frontier {
     let adopted_world = (options.clone_world_deep)(self.world)
+    let adopted_fired = clone_strings(self.fired_event_ids)
     self.world = adopted_world
+    self.fired_event_ids = adopted_fired
     (
       adopted_world,
-      clone_strings(self.fired_event_ids),
+      adopted_fired,
+      fired_map_from_array(adopted_fired),
       max_i64(self.world_watermark_min, settled_min + 1L),
       true,
     )
@@ -407,21 +494,23 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
         self.active_actions,
         self.current_time,
       ) {
-      Ok((rw, rf, _, _, fin_wm)) => {
+      Ok((rw, rf, rfs, _, fin_wm)) => {
         self.world = rw
-        self.fired_event_ids = clone_strings(rf)
+        self.fired_event_ids = rf
         let wm = max_i64(fin_wm, settled_min + 1L)
         self.world_watermark_min = wm
         self.world_trusted_for_frontier = true
-        (rw, rf, wm, true)
+        (rw, rf, rfs, wm, true)
       }
       Err(_) => {
         // Never mark an untrusted fallback world as a valid Frontier or Checkpoint
         // when deterministic replay failed.
         let fallback_world = (options.clone_world_deep)(self.world)
+        let fallback_fired = clone_strings(self.fired_event_ids)
         (
           fallback_world,
-          clone_strings(self.fired_event_ids),
+          fallback_fired,
+          fired_map_from_array(fallback_fired),
           max_i64(self.world_watermark_min, settled_min + 1L),
           false,
         )
@@ -438,6 +527,7 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
     watermark_min: next_wm,
     world: clean_world,
     fired_event_ids: clean_fired,
+    fired_set: clean_fired_set,
   }
   let cache : AccelCache[W] = {
     options,

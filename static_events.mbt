@@ -224,7 +224,7 @@ fn[E] peek_next_static_event(
   cursor_ref : Ref[Int32],
   min_inclusive : Int64,
   max_inclusive : Int64,
-  fired_set : Map[String, Bool],
+  fired : FiredTracker,
 ) -> ScheduledEvent[E]? {
   let len = index.entry_minutes.length()
   if len == 0 || max_inclusive < min_inclusive {
@@ -247,7 +247,7 @@ fn[E] peek_next_static_event(
       return None
     }
     let ev = index.entries[i]
-    if fired_set.contains(ev.id) {
+    if fired.contains(ev.id) {
       cursor_ref.val = i + 1
       continue
     }

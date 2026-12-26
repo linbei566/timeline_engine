@@ -202,7 +202,7 @@ All four example modules live under `examples/` and plug into the exact same unm
 
 Full reproducible methodology, commit-anchored audit trace, raw logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md) and [`docs/evidence/audit-trace.md`](docs/evidence/audit-trace.md).
 
-- **Multi-Target Test Suite**: **76/76** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in pinned-toolchain Linux/Windows CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, uniform read-only `W` callback isolation & deferred failed-transaction telemetry, mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, `ApplyAtStart` / `jumps_used=0` reachability & duplicate-memory save checks, `StepReport` array isolation, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **Multi-Target Test Suite**: **79/79** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in pinned-toolchain Linux/Windows/macOS CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, uniform read-only `W` callback isolation & deferred failed-transaction telemetry (including failed `observe()`), mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, disjoint sequence-gap / `ApplyAtStart` / `max_date` / single-day reachability & duplicate-memory save checks, `StepReport` array isolation, `FiredTracker` copy-free Frontier delta overlay, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
 - **In-Repo Reproducible Exhaustive & Cross-Version Harnesses (with Raw Logs & CI Execution)**:
   - **All 3,652,059 Gregorian dates** (`0001-01-01` .. `9999-12-31`) + **4,096** random event-source migration scenarios (**262,144** steps + **8,192** E2 load checks across 16 policies × 64 seeds × 4 splits): **0 failures**, bit-identical FNV-1a checksums across `wasm-gc` and `js` — re-run via `moon run cmd/verify --target wasm-gc --release` ([raw log](docs/evidence/verify-harness.log)).
   - **768** cross-version scenarios (**49,152** steps) diffing frozen **`v0.2.2` (`a54ed04`)** directly against current `HEAD` + `StaticEventIndex`: **bit-for-bit identical SHA-256 transcripts** — re-run via `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc` ([raw log](docs/evidence/cross-version-v022.log)).
@@ -212,6 +212,8 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
   - **High-Density Static Event Index (`v0.3.0`, Dynamic `O(E²)` vs `StaticEventIndex O(log E + K)`)**:
     - `E = 1,000` fixed events + dynamic event: Full sweep `60.95 ms` → **`0.59 ms`** (**102.6×**); 100× stepped acts `69.80 ms` → **`5.07 ms`** (**13.8×**); index build `0.61 ms`.
     - `E = 5,000` fixed events + dynamic event: Full sweep `1,544.90 ms` → **`1.98 ms`** (**780.5×**); 100× stepped acts `1,620.24 ms` → **`26.91 ms`** (**60.2×**); index build `1.18 ms`.
+  - **O(1) Fired-Event History Scaling (`v0.3.1` World-Only Snapshot + Copy-Free `FiredTracker` Delta Overlay)**:
+    - With `5,000` already-fired events on the Frontier: 1,000× `world_snapshot()` dropped from `39.89 ms` → **`0.16 ms`** (**~250×**, flat O(1) across 0 / 1k / 5k fired events); 200× `act()` dropped from `78.33 ms` → **`1.17 ms`** (**~67×**).
   - **Long-History Scaling (`v0.2.0` Frontier + Checkpoints)**:
     - `N = 500` acts: `5.39 ms` → **`1.13 ms`** (**4.8×**); 100× `world_snapshot()`: **`0.01 ms`** (**109×**).
     - `N = 2,000` acts: `67.51 ms` → **`4.49 ms`** (**15.0×**); 100× `world_snapshot()`: **`0.01 ms`** (**636×**).
@@ -272,7 +274,7 @@ moon fmt
 moon info
 moon check --deny-warn
 
-# 2. Run all unit tests (core + all 4 example scenarios = 76/76)
+# 2. Run all unit tests (core + all 4 example scenarios = 79/79)
 moon test --target js --release
 moon test --target wasm-gc --release
 moon test --target wasm

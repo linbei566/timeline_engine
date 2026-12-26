@@ -26,6 +26,35 @@ fn fired_map_from_array(arr : Array[String]) -> Map[String, Bool] {
 }
 
 ///|
+fn FiredTracker::overlay(base_set : Map[String, Bool]) -> FiredTracker {
+  { base_set, delta_set: Map([]), added_ids: [], overlay: true, }
+}
+
+///|
+fn FiredTracker::owned(
+  base_ids : Array[String],
+  base_set : Map[String, Bool],
+) -> FiredTracker {
+  { base_set, delta_set: Map([]), added_ids: base_ids, overlay: false, }
+}
+
+///|
+fn FiredTracker::contains(self : FiredTracker, id : String) -> Bool {
+  self.base_set.contains(id) || (self.overlay && self.delta_set.contains(id))
+}
+
+///|
+fn FiredTracker::record(self : FiredTracker, id : String) -> Unit {
+  if self.overlay {
+    self.delta_set[id] = true
+    self.added_ids.push(id)
+  } else {
+    self.base_set[id] = true
+    self.added_ids.push(id)
+  }
+}
+
+///|
 fn[W, A, E, M, O] validate_story_rules(
   rules : StoryRules[W, A, E, M, O],
 ) -> Result[Unit, EngineError] {
@@ -166,7 +195,7 @@ fn[E] pick_next_event_unified(
   origin_min : Int64,
   min_inclusive : Int64,
   max_inclusive : Int64,
-  fired_set : Map[String, Bool],
+  fired : FiredTracker,
 ) -> Result[ScheduledEvent[E]?, EngineError] {
   let has_static = !static_index.entries.is_empty()
   // Always detect static/dynamic collisions AND duplicate dynamic IDs across all emitted
@@ -201,7 +230,7 @@ fn[E] pick_next_event_unified(
           return Err(EventIdConflict("duplicate dynamic event id: " + ev.id))
         }
     }
-    if !window_open || fired_set.contains(ev.id) || !ev.at.is_valid() {
+    if !window_open || fired.contains(ev.id) || !ev.at.is_valid() {
       continue
     }
     let ev_min = ev.at.to_epoch_minutes()
@@ -224,7 +253,7 @@ fn[E] pick_next_event_unified(
     return Ok(None)
   }
   let best_static = peek_next_static_event(
-    static_index, static_cursor, min_inclusive, max_inclusive, fired_set,
+    static_index, static_cursor, min_inclusive, max_inclusive, fired,
   )
   match (best_static, best_dyn) {
     (None, None) => Ok(None)
@@ -294,7 +323,7 @@ fn check_and_bump_minute_events(
 
 ///|
 /// Monotonic forward simulation over `[min_inclusive, max_inclusive]` (Int64 epoch minutes),
-/// mutating caller-owned shadow `fired`, `fired_set`, and `logs` buffers in place.
+/// mutating caller-owned shadow `fired` tracker and `logs` buffers in place.
 /// Re-queries dynamic events after EVERY applied event (never batching static + dynamic into
 /// a stale queue) so an earlier event can cancel or introduce later same-minute dynamic events.
 fn[W, A, E, M, O] run_forward_window_in_place(
@@ -306,8 +335,7 @@ fn[W, A, E, M, O] run_forward_window_in_place(
   has_cur_ev_min : Ref[Bool],
   cur_min_events : Ref[Int32],
   start_world : W,
-  fired : Array[String],
-  fired_set : Map[String, Bool],
+  fired : FiredTracker,
   logs : Array[TriggeredEventLog],
   min_inclusive : Int64,
   max_inclusive : Int64,
@@ -324,7 +352,7 @@ fn[W, A, E, M, O] run_forward_window_in_place(
     match
       pick_next_event_unified(
         static_index, static_cursor, candidates, origin_min, watermark, max_inclusive,
-        fired_set,
+        fired,
       ) {
       Err(e) => return Err(e)
       Ok(None) => break
@@ -342,8 +370,7 @@ fn[W, A, E, M, O] run_forward_window_in_place(
           clone_scheduled_event(clone_event, ev),
         )
         w = outcome.world
-        fired.push(ev.id)
-        fired_set[ev.id] = true
+        fired.record(ev.id)
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
         watermark = max_i64(watermark, ev_min)
       }
@@ -374,8 +401,10 @@ fn[W, A, E, M, O] replay_world_from_state(
   EngineError,
 ] {
   let mut w = start_world
-  let fired = clone_strings(start_fired)
-  let fired_set = fired_map_from_array(start_fired)
+  let tracker = FiredTracker::owned(
+    clone_strings(start_fired),
+    fired_map_from_array(start_fired),
+  )
   let logs : Array[TriggeredEventLog] = []
   let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
@@ -395,7 +424,7 @@ fn[W, A, E, M, O] replay_world_from_state(
         origin_min,
         watermark,
         target_min,
-        fired_set,
+        tracker,
       ) {
       Err(e) => return Err(e)
       Ok(ev_opt) => ev_opt
@@ -417,8 +446,7 @@ fn[W, A, E, M, O] replay_world_from_state(
           clone_scheduled_event(clone_event, ev),
         )
         w = outcome.world
-        fired.push(ev.id)
-        fired_set[ev.id] = true
+        tracker.record(ev.id)
         logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
         watermark = max_i64(watermark, ev_min)
       }
@@ -467,8 +495,7 @@ fn[W, A, E, M, O] replay_world_from_state(
             clone_scheduled_event(clone_event, ev),
           )
           w = outcome.world
-          fired.push(ev.id)
-          fired_set[ev.id] = true
+          tracker.record(ev.id)
           logs.push({ id: ev.id, at: ev.at, summary: outcome.summary, })
           watermark = max_i64(watermark, ev_min)
         } else {
@@ -488,7 +515,7 @@ fn[W, A, E, M, O] replay_world_from_state(
       }
     }
   }
-  Ok((w, fired, fired_set, logs, watermark))
+  Ok((w, tracker.added_ids, tracker.base_set, logs, watermark))
 }
 
 ///|
@@ -541,8 +568,7 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  let fired : Array[String] = []
-  let fired_set : Map[String, Bool] = Map([])
+  let tracker = FiredTracker::owned([], Map([]))
   let logs : Array[TriggeredEventLog] = []
   let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
@@ -558,7 +584,7 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
     w = match
       run_forward_window_in_place(
         rules, static_index, clone_event, max_events_per_minute, cur_ev_min, has_cur_ev_min,
-        cur_min_events, w, fired, fired_set, logs, watermark, started_min,
+        cur_min_events, w, tracker, logs, watermark, started_min,
       ) {
       Err(e) => return Err(e)
       Ok(nw) => nw
@@ -652,8 +678,7 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
           w = match
             run_forward_window_in_place(
               rules, static_index, clone_event, max_events_per_minute, cur_ev_min,
-              has_cur_ev_min, cur_min_events, w, fired, fired_set, logs, watermark,
-              pre_end_min,
+              has_cur_ev_min, cur_min_events, w, tracker, logs, watermark, pre_end_min,
             ) {
             Err(e) => return Err(e)
             Ok(nw) => nw
@@ -712,10 +737,10 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   w = match
     run_forward_window_in_place(
       rules, static_index, clone_event, max_events_per_minute, cur_ev_min, has_cur_ev_min,
-      cur_min_events, w, fired, fired_set, logs, watermark, target_min,
+      cur_min_events, w, tracker, logs, watermark, target_min,
     ) {
     Err(e) => return Err(e)
     Ok(nw) => nw
   }
-  Ok((w, fired, logs, max_i64(watermark, target_min + 1L)))
+  Ok((w, tracker.added_ids, logs, max_i64(watermark, target_min + 1L)))
 }

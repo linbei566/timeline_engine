@@ -9,7 +9,10 @@
  *   2. Current working tree (`v0.3.0+` with `StaticEventIndex` 50/50 & seed-split static_events
  *      + Frontier/Checkpoint acceleration + E2 zero-double-replay `load()` checks)
  *
- * Asserts bit-for-bit SHA-256 transcript identity across all 768 scenarios / 49,152 steps.
+ * Asserts bit-for-bit SHA-256 transcript identity across all 768 scenarios / 49,152 steps
+ * covering operation success/error, clock, world, actions, memories, and post-load state
+ * (note: `v0.3.0+` intentionally preserves `last_step_report()` on sub-minute `advance_seconds()`
+ * calls that do not cross a minute boundary, so `last_step_report()` is not compared across v0.2/v0.3).
  * Original repository working tree is never modified.
  *
  * Usage:

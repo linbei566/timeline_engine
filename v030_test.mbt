@@ -7,6 +7,7 @@
 /// - Random Event-Source Migration Differential Test (1,000 fixed events + dynamic events across 4 splits & 16 policies)
 
 ///|
+#derive(Eq, Debug)
 struct V3World {
   log : Array[String]
   cancel_b : Bool
@@ -2113,4 +2114,450 @@ test "v0.3 formal audit: deferred failed telemetry, read-only callback W isolati
     max_events_per_minute=Some(2),
   ).unwrap()
   assert_eq(e_loaded.world_snapshot().tick_sum, 6)
+}
+
+///|
+test "v0.3.1 load(): disjoint seq gaps, OR-merged ApplyAtStart overlap, max_date & single-day reachability" {
+  let origin = @timeline_engine.GameTime::new(2026, 6, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2026, 6, 5).unwrap()
+  let make_rules = fn(
+    orig : @timeline_engine.GameTime,
+    mx : @timeline_engine.CalendarDate,
+    pol : @timeline_engine.EnginePolicy,
+    mj : Int32?,
+  ) -> @timeline_engine.StoryRules[V3World, V3Action, V3Event, V3Mem, V3Obs] {
+    {
+      story_id: "v031.reachability",
+      rules_version: "1.0.0",
+      origin: orig,
+      max_date: mx,
+      max_jumps: mj,
+      policy: pol,
+      initial_world: fn() {
+        { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+      },
+      scheduled_events: fn(_w) { [] },
+      apply_event: fn(w, _ev) { { world: w, summary: "", } },
+      prepare_action: fn(_w, _at, a) {
+        match a {
+          Step(_, d) => Ok({ duration_minutes: d, committed_payload: a, })
+          _ => Ok({ duration_minutes: 0, committed_payload: a, })
+        }
+      },
+      apply_action: fn(w, rec) {
+        let copy = clone_v3_world(w)
+        copy.log.push("seq:" + rec.seq.to_string())
+        { world: { ..copy, tick_sum: copy.tick_sum + 1, }, summary: "ok", }
+      },
+      collect_live_memories: fn(_w, _r) { [] },
+      observe_world: fn(w, _t, _o) {
+        Ok({ summary: "", fact_id: "f", memories: [Saw(w.tick_sum)], })
+      },
+      can_arrive: fn(_w, _t) { Ok(()) },
+    }
+  }
+
+  // 1. Disjoint sequence gaps: seq=[1,3,5], next_seq=6 requires >= 2 rewinds
+  let r_gap = make_rules(
+    origin,
+    max_d,
+    @timeline_engine.EnginePolicy::default(),
+    Some(2),
+  )
+  let e_gap = @timeline_engine.TimelineEngine::try_start(r_gap).unwrap()
+  assert_true(e_gap.act(Step("one", 5)) is Ok(_))
+  assert_true(e_gap.act(Step("gone1", 1440)) is Ok(_))
+  assert_true(e_gap.jump_to_date(origin.date()) is Ok(_))
+  assert_true(e_gap.act(Step("three", 5)) is Ok(_))
+  assert_true(e_gap.act(Step("gone2", 1440)) is Ok(_))
+  assert_true(e_gap.jump_to_date(origin.date()) is Ok(_))
+  assert_true(e_gap.act(Step("five", 5)) is Ok(_))
+  let good_gap = e_gap.save()
+  assert_eq(good_gap.jumps_used, 2)
+  assert_true(@timeline_engine.TimelineEngine::load(r_gap, good_gap) is Ok(_))
+  // Reducing jumps_used from 2 to 1 must be rejected
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_gap, { ..good_gap, jumps_used: 1, })
+    is Err(CorruptedSave(_)),
+  )
+  // Leading + trailing disjoint gaps (seq=[2], next_seq=4) also require >= 2 rewinds
+  let lead_tail : @timeline_engine.SaveData[V3Action, V3Mem] = {
+    ..good_gap,
+    next_seq: 4,
+    active_actions: [
+      {
+        seq: 2,
+        started_at: origin,
+        completed_at: origin.try_add_minutes(5L).unwrap(),
+        payload: Step("mid", 5),
+        after_minute_events: true,
+      },
+    ],
+    current_time: origin.try_add_minutes(5L).unwrap(),
+    jumps_used: 1,
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_gap, lead_tail)
+    is Err(CorruptedSave(_)),
+  )
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_gap, { ..lead_tail, jumps_used: 2, })
+    is Ok(_),
+  )
+
+  // 2. Anti-false-positive OR merge: ONE rewind in ApplyAtStart that BOTH prunes seq=2
+  //    AND lands inside seq=1 [10:00..12:00] must count as 1 rewind (not 2!).
+  let pol_aas : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    action_completion: ApplyAtStart,
+  }
+  let r_aas = make_rules(origin, max_d, pol_aas, Some(2))
+  let e_or = @timeline_engine.TimelineEngine::try_start(r_aas).unwrap()
+  // seq=1 starts 06-01 10:00, finishes 06-02 12:00 (1560 min)
+  assert_true(e_or.act(Step("long", 1560)) is Ok(_))
+  // seq=2 at 06-02 12:00 (10 min) -> now at 06-02 12:10
+  assert_true(e_or.act(Step("pruned", 10)) is Ok(_))
+  // Single rewind back to 06-01 12:10: prunes seq=2 AND lands before seq=1.completed_at (06-02 12:00)!
+  assert_true(e_or.jump_to_date(origin.date()) is Ok(_))
+  let tail_or_save = e_or.save()
+  assert_eq(tail_or_save.jumps_used, 1)
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_aas, tail_or_save) is Ok(_),
+  )
+  // Follow-up seq=3 at 06-01 12:10 creates BOTH a seq gap (1 -> 3) AND overlap (< 06-02 12:00) on 1 jump
+  assert_true(e_or.act(Step("after", 5)) is Ok(_))
+  let mid_or_save = e_or.save()
+  assert_eq(mid_or_save.jumps_used, 1)
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_aas, mid_or_save) is Ok(_),
+  )
+
+  // 3. ApplyAtStart action on max_date cannot be rewound into mid-execution (multi-day story)
+  let e_max = @timeline_engine.TimelineEngine::try_start(r_aas).unwrap()
+  assert_true(e_max.jump_to_date(max_d) is Ok(_))
+  assert_true(e_max.act(Step("last_day", 60)) is Ok(_))
+  let good_max = e_max.save()
+  assert_true(@timeline_engine.TimelineEngine::load(r_aas, good_max) is Ok(_))
+  let forged_max_mid = {
+    ..good_max,
+    current_time: @timeline_engine.GameTime::new(2026, 6, 5, 10, 30).unwrap(),
+  }
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_aas, forged_max_mid)
+    is Err(CorruptedSave(_)),
+  )
+  // Even under multi-day ClampToOrigin, clamping jumps to 06-01 which prunes 06-05 actions
+  let r_aas_clamp = make_rules(
+    origin,
+    max_d,
+    { ..pol_aas, before_origin: ClampToOrigin, },
+    Some(3),
+  )
+  let e_max_c = @timeline_engine.TimelineEngine::try_start(r_aas_clamp).unwrap()
+  assert_true(e_max_c.jump_to_date(max_d) is Ok(_))
+  assert_true(e_max_c.act(Step("last_day", 60)) is Ok(_))
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_aas_clamp, {
+      ..e_max_c.save(),
+      current_time: @timeline_engine.GameTime::new(2026, 6, 5, 10, 30).unwrap(),
+    })
+    is Err(CorruptedSave(_)),
+  )
+
+  // 4. Anti-false-positive single-day ClampToOrigin: action started EXACTLY at origin on max_date
+  //    CAN legitimately be rewound into via jumping to < origin.date() (which clamps to origin)!
+  let single_orig = @timeline_engine.GameTime::new(2026, 6, 5, 10, 0).unwrap()
+  let r_single_clamp = make_rules(
+    single_orig,
+    max_d,
+    { ..pol_aas, before_origin: ClampToOrigin, },
+    Some(3),
+  )
+  let e_sc = @timeline_engine.TimelineEngine::try_start(r_single_clamp).unwrap()
+  assert_true(e_sc.act(Step("at_origin", 60)) is Ok(_))
+  assert_true(e_sc.jump_to_ymd(2026, 6, 4) is Ok(_)) // clamps back to 2026-06-05 10:00, retaining seq=1
+  assert_true(e_sc.advance_minutes(30) is Ok(_)) // now at 10:30 < 11:00!
+  let valid_sc_save = e_sc.save()
+  assert_eq(valid_sc_save.jumps_used, 1)
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_single_clamp, valid_sc_save)
+    is Ok(_),
+  )
+  // But an action started AFTER origin (10:15) on that single day is pruned on clamp, so mid-state is impossible
+  let e_sc_late = @timeline_engine.TimelineEngine::try_start(r_single_clamp).unwrap()
+  assert_true(e_sc_late.advance_minutes(15) is Ok(_))
+  assert_true(e_sc_late.act(Step("after_origin", 60)) is Ok(_))
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_single_clamp, {
+      ..e_sc_late.save(),
+      current_time: @timeline_engine.GameTime::new(2026, 6, 5, 10, 30).unwrap(),
+      jumps_used: 1,
+    })
+    is Err(CorruptedSave(_)),
+  )
+
+  // 5. Single-day unjumpable story rejects forged jumps_used > 0
+  let r_single_unreach = make_rules(
+    single_orig,
+    max_d,
+    { ..pol_aas, before_origin: Unreachable, },
+    Some(3),
+  )
+  let e_su = @timeline_engine.TimelineEngine::try_start(r_single_unreach).unwrap()
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_single_unreach, {
+      ..e_su.save(),
+      jumps_used: 1,
+    })
+    is Err(CorruptedSave(_)),
+  )
+  // 0001-01-01 single-day even with ClampToOrigin has no valid earlier date
+  let min_orig = @timeline_engine.GameTime::new(1, 1, 1, 10, 0).unwrap()
+  let min_max = @timeline_engine.CalendarDate::new(1, 1, 1).unwrap()
+  let r_min_day = make_rules(
+    min_orig,
+    min_max,
+    { ..pol_aas, before_origin: ClampToOrigin, },
+    Some(3),
+  )
+  let e_md = @timeline_engine.TimelineEngine::try_start(r_min_day).unwrap()
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_min_day, {
+      ..e_md.save(),
+      jumps_used: 1,
+    })
+    is Err(CorruptedSave(_)),
+  )
+}
+
+///|
+test "v0.3.1 Frontier FiredTracker delta overlay rollback, clear_checkpoints, and failed observe() zero telemetry drift" {
+  let origin = @timeline_engine.GameTime::new(2026, 7, 1, 8, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2026, 7, 10).unwrap()
+  let statics : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  for i = 0; i < 200; i = i + 1 {
+    statics.push({
+      id: "st_" + (1000 + i).to_string(),
+      at: origin.try_add_minutes(((i + 1) * 5).to_int64()).unwrap(),
+      payload: Fixed("s", 1),
+    })
+  }
+  let block_day4 = @timeline_engine.CalendarDate::new(2026, 7, 4).unwrap()
+  let rules : @timeline_engine.StoryRules[
+    V3World,
+    V3Action,
+    V3Event,
+    V3Mem,
+    V3Obs,
+  ] = {
+    story_id: "v031.overlay",
+    rules_version: "1.0.0",
+    origin,
+    max_date: max_d,
+    max_jumps: None,
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() {
+      { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+    },
+    scheduled_events: fn(w) {
+      if w.spawn_b {
+        [
+          {
+            id: "st_1000", // collides with static index!
+            at: origin.try_add_minutes(60L).unwrap(),
+            payload: DynB,
+          },
+        ]
+      } else {
+        []
+      }
+    },
+    apply_event: fn(w, _ev) {
+      { world: { ..w, tick_sum: w.tick_sum + 1, }, summary: "ev", }
+    },
+    prepare_action: fn(_w, _at, a) {
+      match a {
+        Step("reject", _) => Err("denied")
+        Step(_, d) => Ok({ duration_minutes: d, committed_payload: a, })
+        FlipSpawn(_) => Ok({ duration_minutes: 10, committed_payload: a, })
+        FlipCancel(_) => Ok({ duration_minutes: 0, committed_payload: a, })
+      }
+    },
+    apply_action: fn(w, rec) {
+      match rec.payload {
+        FlipSpawn(flag) => { world: { ..w, spawn_b: flag, }, summary: "flip", }
+        FlipCancel(flag) =>
+          { world: { ..w, cancel_b: flag, }, summary: "cancel", }
+        Step(_, _) =>
+          { world: { ..w, tick_sum: w.tick_sum + 10, }, summary: "s", }
+      }
+    },
+    collect_live_memories: fn(_w, _r) { [] },
+    observe_world: fn(w, _t, _o) {
+      if w.cancel_b {
+        Err("observation blocked")
+      } else {
+        Ok({ summary: "ok", fact_id: "ok", memories: [Saw(w.tick_sum)], })
+      }
+    },
+    can_arrive: fn(_w, target) {
+      if target.date() == block_day4 {
+        Err("day4 blocked")
+      } else {
+        Ok(())
+      }
+    },
+  }
+  let acc = @timeline_engine.TimelineEngine::try_start(
+    rules,
+    static_events=statics,
+  ).unwrap()
+  let unc = @timeline_engine.TimelineEngine::try_start(
+    rules,
+    static_events=statics,
+  ).unwrap()
+  acc.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(
+      clone_v3_world,
+      checkpoint_interval=2,
+      max_checkpoints=4,
+    ),
+  )
+
+  // Fire first 100 static events (500 min)
+  assert_true(acc.advance_minutes(500) is Ok(_))
+  assert_true(unc.advance_minutes(500) is Ok(_))
+  assert_eq(acc.world_snapshot().tick_sum, 100)
+  assert_eq(acc.view().fired_event_ids.length(), 100)
+
+  // Failed observe() MUST NOT mutate acceleration_stats() (zero telemetry drift)
+  assert_true(acc.act(FlipCancel(true)) is Ok(_))
+  assert_true(unc.act(FlipCancel(true)) is Ok(_))
+  let st_before_obs = acc.acceleration_stats()
+  assert_true(acc.observe(ReadSum) is Err(ActionRejected(_)))
+  assert_eq(acc.acceleration_stats(), st_before_obs)
+  // Succeeding observe() DOES record frontier_hits +1 and appends memory
+  assert_true(acc.act(FlipCancel(false)) is Ok(_))
+  assert_true(unc.act(FlipCancel(false)) is Ok(_))
+  let st_before_ok_obs = acc.acceleration_stats()
+  assert_true(acc.observe(ReadSum) is Ok(_))
+  assert_true(unc.observe(ReadSum) is Ok(_))
+  assert_eq(
+    acc.acceleration_stats().frontier_hits,
+    st_before_ok_obs.frontier_hits + 1,
+  )
+
+  // Failed forward jump (ArrivalBlocked on day 4) runs 100 trial static events in FiredTracker::overlay,
+  // then rolls back: NONE of those 100 trial events may leak into frontier.fired_event_ids or fired_set!
+  let view_before_blocked = acc.view()
+  let stats_before_blocked = acc.acceleration_stats()
+  assert_true(acc.jump_to_date(block_day4) is Err(ArrivalBlocked(_)))
+  assert_eq(acc.acceleration_stats(), stats_before_blocked)
+  assert_eq(acc.view(), view_before_blocked)
+
+  // Failed act (FlipSpawn(true) triggers EventIdConflict after advancing 10 min with 2 trial events)
+  let stats_before_conflict = acc.acceleration_stats()
+  assert_true(acc.act(FlipSpawn(true)) is Err(EventIdConflict(_)))
+  assert_eq(acc.acceleration_stats(), stats_before_conflict)
+  assert_eq(acc.view(), view_before_blocked)
+
+  // Now advance through the remaining 100 static events (to 2026-07-02 08:20 so HH:MM >= origin 08:00):
+  // ALL 100 rolled-back trial events MUST fire!
+  assert_true(acc.advance_minutes(960) is Ok(_))
+  assert_true(unc.advance_minutes(960) is Ok(_))
+  assert_eq(acc.world_snapshot().tick_sum, 200)
+  assert_eq(acc.view(), unc.view())
+
+  // clear_checkpoints + backward jump + disable/re-enable acceleration must stay 100% identical to oracle
+  acc.clear_checkpoints()
+  assert_true(acc.jump_to_ymd(2026, 7, 1) is Ok(_))
+  assert_true(unc.jump_to_ymd(2026, 7, 1) is Ok(_))
+  assert_eq(acc.view(), unc.view())
+  acc.disable_acceleration()
+  acc.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_v3_world),
+  )
+  assert_true(acc.act(Step("after_reenable", 30)) is Ok(_))
+  assert_true(unc.act(Step("after_reenable", 30)) is Ok(_))
+  assert_eq(acc.view(), unc.view())
+}
+
+///|
+test "v0.3.1 mixed Unicode/shortlex same-minute ordering parity & independent initial_world isolation" {
+  let origin = @timeline_engine.GameTime::new(2026, 6, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2026, 6, 5).unwrap()
+  let at = origin.try_add_minutes(1L).unwrap()
+  let ids = [
+    "z", "aa", "😀", "ab", "中", "\u{E000}", "\u{10000}", "🐱", "___", "__proto__",
+    "0", "y",
+  ]
+  let statics : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  let dynamics : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  let all : Array[@timeline_engine.ScheduledEvent[V3Event]] = []
+  for i = ids.length() - 1; i >= 0; i = i - 1 {
+    let ev : @timeline_engine.ScheduledEvent[V3Event] = {
+      id: ids[i],
+      at,
+      payload: Fixed(ids[i], 1),
+    }
+    all.push(ev)
+    if i % 2 == 0 {
+      statics.push(ev)
+    } else {
+      dynamics.push(ev)
+    }
+  }
+  let make_ord_rules = fn(
+    dyn_evs : Array[@timeline_engine.ScheduledEvent[V3Event]],
+  ) -> @timeline_engine.StoryRules[V3World, V3Action, V3Event, V3Mem, V3Obs] {
+    {
+      story_id: "v031.unicode_order",
+      rules_version: "1.0.0",
+      origin,
+      max_date: max_d,
+      max_jumps: None,
+      policy: @timeline_engine.EnginePolicy::default(),
+      initial_world: fn() {
+        { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+      },
+      scheduled_events: fn(_w) { dyn_evs },
+      apply_event: fn(w, ev) {
+        let copy = clone_v3_world(w)
+        copy.log.push(ev.id)
+        { world: { ..copy, tick_sum: copy.tick_sum + 1, }, summary: ev.id, }
+      },
+      prepare_action: fn(_w, _at, a) {
+        Ok({ duration_minutes: 0, committed_payload: a, })
+      },
+      apply_action: fn(w, _r) { { world: w, summary: "", } },
+      collect_live_memories: fn(_w, _r) { [] },
+      observe_world: fn(_w, _t, _o) {
+        Ok({ summary: "", fact_id: "f", memories: [], })
+      },
+      can_arrive: fn(_w, _t) { Ok(()) },
+    }
+  }
+  let eng_split = @timeline_engine.TimelineEngine::try_start(
+    make_ord_rules(dynamics),
+    static_events=statics,
+  ).unwrap()
+  let eng_base = @timeline_engine.TimelineEngine::try_start(make_ord_rules(all)).unwrap()
+  assert_eq(eng_split.advance_minutes(1), eng_base.advance_minutes(1))
+  assert_eq(eng_split.view().fired_event_ids, eng_base.view().fired_event_ids)
+  assert_eq(eng_split.view().fired_event_ids.length(), ids.length())
+
+  // Independent initial_world factory keeps concurrent sessions & views isolated (both unaccel & accel)
+  for accel_on in [false, true] {
+    let r = make_ord_rules([])
+    let one = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    let two = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    if accel_on {
+      one.enable_acceleration(
+        @timeline_engine.AccelerationOptions::new(clone_v3_world),
+      )
+    }
+    one.view().world.log.push("external_mutation")
+    assert_eq(one.world_snapshot().log, [])
+    assert_eq(two.world_snapshot().log, [])
+  }
 }

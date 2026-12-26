@@ -2,7 +2,7 @@
 
 name = "linbei566/timeline_engine"
 
-version = "0.3.0"
+version = "0.3.1"
 
 readme = "README.mbt.md"
 

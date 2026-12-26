@@ -191,17 +191,19 @@ pub(all) struct ObservationReport[M] {
 /// Core engine knows nothing about concrete domain objects.
 ///
 /// Callback contracts required for determinism and isolation:
-/// - `scheduled_events`: must be read-only on `W` (no in-place mutation) and emit
-///   unique `id`s per distinct event occurrence (once an `id` has fired on the active
-///   timeline, it will not fire again unless invalidated by a backward jump).
-///   Events with `at <= origin` or invalid timestamps are never triggered.
-/// - `prepare_action`: must be deterministic; `committed_payload` must be canonical
-///   and idempotent (re-preparing `committed_payload` must return an equal payload).
-/// - `prepare_action`: must be deterministic, read-only on `W`, and idempotent on `committed_payload`
-///   (re-running on `committed_payload` at the same `(world, time)` must yield the same payload AND duration).
-/// - `scheduled_events`: must be deterministic, read-only on `W`, emit unique IDs per world state, and have
-///   finitely many reachable dynamic events in any finite time window (pass `max_events_per_minute=Some(n)`
-///   to `start`/`try_start`/`load` for a compositional per-minute runtime event cap).
+/// - `initial_world`: must construct a fresh, independent world instance on every call
+///   (allocate new nested mutable containers such as `Array`/`Map`/`Ref` each time rather
+///   than returning a shared template). Unaccelerated reads and rewinds replay from
+///   `initial_world()`, so returning a shared mutable object will alias across views/sessions.
+/// - `scheduled_events`: must be deterministic, read-only on `W` (no in-place mutation),
+///   emit unique `id`s per distinct event occurrence, and have finitely many reachable dynamic
+///   events in any finite time window (pass `max_events_per_minute=Some(n)` to
+///   `start`/`try_start`/`load` for a compositional per-minute runtime event cap).
+///   Events with `at <= origin` or invalid timestamps are never triggered, and once an `id`
+///   fires on the active timeline it will not fire again unless invalidated by a backward jump.
+/// - `prepare_action`: must be deterministic, read-only on `W`, and idempotent on
+///   `committed_payload` (re-running on `committed_payload` at the same `(world, time)` must
+///   yield the same payload AND duration).
 /// - `collect_live_memories`, `observe_world`, `can_arrive`: must be read-only on `W` (when acceleration is
 ///   enabled, `prepare_action`, `collect_live_memories`, `observe_world`, `can_arrive`, and
 ///   `estimate_world_size` additionally receive isolated deep clones via `clone_world_deep`).
@@ -369,9 +371,10 @@ pub(all) enum ActionDelta[A] {
 
 ///|
 /// Runtime telemetry for acceleration cache hits, checkpoint count, and fallback replays.
-/// Read-only cache hits (`view()`, `world_snapshot()`, `observe()`) record diagnostic `frontier_hits`
-/// without mutating timeline, world, history, or memory state; failed mutating transactions (`act`,
-/// `advance_minutes`, `advance_seconds`, `jump_to_date`) leave ALL counters unchanged.
+/// Read-only cache hits (`view()`, `world_snapshot()`) record diagnostic `frontier_hits`
+/// without mutating timeline, world, history, or memory state; successful `observe()` records
+/// `frontier_hits` (and may append Layer-2 memories), whereas ALL failed transactions (`act`,
+/// `advance_minutes`, `advance_seconds`, `jump_to_date`, `observe`) leave every counter unchanged.
 #derive(Eq, Debug)
 pub(all) struct AccelerationStats {
   enabled : Bool
@@ -411,6 +414,20 @@ priv struct FrontierState[W] {
   mut watermark_min : Int64
   mut world : W
   mut fired_event_ids : Array[String]
+  mut fired_set : Map[String, Bool]
+}
+
+///|
+/// Copy-free fired-event lookup/delta tracker used during transactional dry-runs.
+/// When `overlay == true`, `base_set` is treated as immutable (borrowing `FrontierState.fired_set`
+/// in O(1)) and trial firings are recorded strictly in `delta_set` + `added_ids`; on rollback the
+/// tracker is discarded with zero mutation, and on commit only `added_ids` (O(K)) are merged.
+/// When `overlay == false`, `base_set` and `added_ids` are owned by the replay and mutated directly.
+priv struct FiredTracker {
+  base_set : Map[String, Bool]
+  delta_set : Map[String, Bool]
+  added_ids : Array[String]
+  overlay : Bool
 }
 
 ///|

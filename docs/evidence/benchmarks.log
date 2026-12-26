@@ -1,5 +1,5 @@
-# Captured UTC   : 2026-12-25T14:07:24Z
-# Git Base HEAD  : 3262cc75e4abdfd3ee72b6211b85920e0d86c690
+# Captured UTC   : 2026-12-26T10:54:16Z
+# Release        : v0.3.1
 # Node.js        : v24.16.0
 # MoonBit Toolchain:
 moon 0.1.20261218 (6ec65ea 2026-12-18) ~\.moon\bin\moon.exe
@@ -8,28 +8,28 @@ moonrun 0.1.20261218 (6ec65ea 2026-12-18) ~\.moon\bin\moonrun.exe
 
 $ moon run cmd/bench --target js --release
 === timeline_engine v0.2.0 Interleaved Core Scaling Benchmark (3-round median, U-A / A-U / U-A) ===
-N=500 | acts(med3): 8.63ms -> 2.12ms (4.06x) | wsnap100: 2.75ms -> 0.02ms (110.88x) | view100: 2.88ms -> 0.76ms (3.78x) | rew(90/50/25%): 0.23ms -> 0.20ms | cps=2 f_hits=701 cp_hits=3 full=0
-N=2000 | acts(med3): 94.10ms -> 6.35ms (14.82x) | wsnap100: 7.48ms -> 0.01ms (656.07x) | view100: 10.84ms -> 1.93ms (5.61x) | rew(90/50/25%): 0.20ms -> 0.11ms | cps=4 f_hits=2201 cp_hits=3 full=0
-N=10000 | acts(med3): 2275.32ms -> 13.68ms (166.31x) | wsnap100: 48.86ms -> 0.01ms (5197.81x) | view100: 65.08ms -> 16.61ms (3.92x) | rew(90/50/25%): 2.20ms -> 0.55ms | cps=5 f_hits=10201 cp_hits=3 full=0
+N=500 | acts(med3): 5.96ms -> 1.15ms (5.19x) | wsnap100: 1.62ms -> 0.02ms (103.42x) | view100: 2.15ms -> 0.55ms (3.87x) | rew(90/50/25%): 0.11ms -> 0.12ms | cps=2 f_hits=701 cp_hits=3 full=0
+N=2000 | acts(med3): 70.63ms -> 4.93ms (14.32x) | wsnap100: 6.27ms -> 0.01ms (513.84x) | view100: 7.85ms -> 1.43ms (5.50x) | rew(90/50/25%): 0.21ms -> 0.09ms | cps=4 f_hits=2201 cp_hits=3 full=0
+N=10000 | acts(med3): 1703.30ms -> 8.94ms (190.62x) | wsnap100: 35.20ms -> 0.01ms (3784.77x) | view100: 46.87ms -> 14.25ms (3.29x) | rew(90/50/25%): 2.34ms -> 0.55ms | cps=5 f_hits=10201 cp_hits=3 full=0
 === timeline_engine v0.3.0 High-Density Event Index Benchmark (3-round median, Dynamic O(E^2) vs StaticIndex O(log E + K)) ===
-E=1000 | sweep(med3): 164.74ms -> 0.75ms (219.81x) | 100x_stepped(med3): 209.37ms -> 7.53ms (27.80x) | static_index_build: 0.52ms
-E=5000 | sweep(med3): 4769.09ms -> 2.24ms (2124.41x) | 100x_stepped(med3): 4884.36ms -> 31.19ms (156.60x) | static_index_build: 1.70ms
+E=1000 | sweep(med3): 154.39ms -> 0.90ms (170.71x) | 100x_stepped(med3): 183.17ms -> 1.04ms (175.64x) | static_index_build: 0.32ms
+E=5000 | sweep(med3): 4180.23ms -> 2.59ms (1613.43x) | 100x_stepped(med3): 4271.53ms -> 3.36ms (1271.10x) | static_index_build: 1.58ms
 
 $ node scripts/bench.mjs
 === MoonBit Timeline Engine Reproducible Benchmarks ===
 Node: v24.16.0 | Platform: win32 x64
-Bundle: web/gen/web_bridge.js (1340.1 KiB)
+Bundle: web/gen/web_bridge.js (1358.8 KiB)
 
-[1] Calendar O(1) jump + validation (50000 ops): 18.1 ms (2,761,089 ops/s, 0.36 us/op)
-[2] Full 14-year dual-timeline causality loop (16 engine ops, 200 runs): mean=0.859 ms | p50=0.756 ms | p95=1.642 ms
+[1] Calendar O(1) jump + validation (50000 ops): 12.8 ms (3,898,149 ops/s, 0.26 us/op)
+[2] Full 14-year dual-timeline causality loop (16 engine ops, 200 runs): mean=0.676 ms | p50=0.640 ms | p95=0.964 ms
 [3] Action history scaling (live act + export + validated load):
-    actions= 10: live_total=0.997 ms (0.100 ms/act) | export=1.492 ms | validated_load_p50=0.615 ms | json=1.9 KiB
-    actions= 50: live_total=11.193 ms (0.224 ms/act) | export=0.700 ms | validated_load_p50=1.555 ms | json=7.3 KiB
-    actions=200: live_total=145.458 ms (0.727 ms/act) | export=3.252 ms | validated_load_p50=5.889 ms | json=27.6 KiB
-    actions=500: live_total=842.564 ms (1.685 ms/act) | export=7.123 ms | validated_load_p50=14.912 ms | json=68.3 KiB
+    actions= 10: live_total=0.581 ms (0.058 ms/act) | export=1.144 ms | validated_load_p50=0.622 ms | json=1.9 KiB
+    actions= 50: live_total=9.512 ms (0.190 ms/act) | export=0.692 ms | validated_load_p50=1.454 ms | json=7.3 KiB
+    actions=200: live_total=106.624 ms (0.533 ms/act) | export=2.615 ms | validated_load_p50=4.192 ms | json=27.6 KiB
+    actions=500: live_total=645.313 ms (1.291 ms/act) | export=5.991 ms | validated_load_p50=12.050 ms | json=68.3 KiB
 [4] O(n) memory deduplication & JSON decode scaling:
-    memories= 100: p50=0.551 ms | p95=0.936 ms | json=4.5 KiB
-    memories= 500: p50=1.725 ms | p95=2.245 ms | json=21.7 KiB
-    memories=2000: p50=8.775 ms | p95=10.612 ms | json=87.2 KiB
-    memories=4000: p50=15.444 ms | p95=20.445 ms | json=175.0 KiB
-[5] Layer 3 Guide: 200-deep iterative write=4.205 ms (nodes=201) | 10,001-node safety cap check=36.219 ms (spared_legacy=1)
+    memories= 100: p50=0.554 ms | p95=0.690 ms | json=4.5 KiB
+    memories= 500: p50=1.640 ms | p95=2.084 ms | json=21.7 KiB
+    memories=2000: p50=6.034 ms | p95=6.507 ms | json=87.2 KiB
+    memories=4000: p50=11.140 ms | p95=12.444 ms | json=175.0 KiB
+[5] Layer 3 Guide: 200-deep iterative write=5.216 ms (nodes=201) | 10,001-node safety cap check=22.194 ms (spared_legacy=1)

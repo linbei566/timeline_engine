@@ -212,12 +212,13 @@ pub fn[W, A, E, M, O] TimelineEngine::clock_status(
 
 ///|
 /// Lightweight isolated snapshot of ONLY the current world state (avoids cloning action/event/memory arrays).
-/// When acceleration is enabled, performs a single `clone_world_deep` from the live Frontier.
+/// When acceleration is enabled, performs a single `clone_world_deep` from the live Frontier in O(1)
+/// with respect to fired-event history size. When unaccelerated, replays from `rules.initial_world()`
+/// (which must return a fresh independent instance on every call).
 pub fn[W, A, E, M, O] TimelineEngine::world_snapshot(
   self : TimelineEngine[W, A, E, M, O],
 ) -> W {
-  let (w, _) = snapshot_current_world(self)
-  w
+  snapshot_world_only(self)
 }
 
 ///|
@@ -291,8 +292,9 @@ pub fn[W, A, E, M, O] TimelineEngine::actions_since(
 /// Read-only view of the session. Guaranteed not to advance time or mutate timeline, world,
 /// history, or memory state (when acceleration is enabled, serving from Frontier records a
 /// diagnostic `frontier_hits` cache-read increment).
-/// Returns a fresh isolated world snapshot (from Frontier when accelerated, or full replay otherwise)
-/// so external mutation of returned views can never corrupt internal engine state.
+/// Returns a fresh isolated world snapshot (from `clone_world_deep` when accelerated, or full
+/// replay from `rules.initial_world()` otherwise — `initial_world` must return fresh mutable
+/// containers on every call so views and sessions never alias shared templates).
 pub fn[W, A, E, M, O] TimelineEngine::view(
   self : TimelineEngine[W, A, E, M, O],
 ) -> EngineView[W, A, M] {
@@ -328,15 +330,18 @@ pub fn[W, A, E, M, O] TimelineEngine::last_step_report(
 ///|
 /// Perform a read-only observation of the current world (e.g. reading messages or inspecting a result).
 /// Never mutates world state, never advances clock, never records an action in history.
+/// On success, appends any new unique Layer-2 memories and records cache telemetry;
+/// on failure (`Err(ActionRejected(_))`), leaves memories and `acceleration_stats()` unchanged.
 pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
   self : TimelineEngine[W, A, E, M, O],
   observation : O,
 ) -> Result[ObservationReport[M], EngineError] {
-  let (isolated_world, _) = snapshot_current_world(self)
+  let (isolated_world, cache_kind) = snapshot_world_only_deferred(self)
   match
     (self.rules.observe_world)(isolated_world, self.current_time, observation) {
     Err(reason) => Err(ActionRejected(reason))
     Ok(outcome) => {
+      record_cache_step(self, cache_kind)
       let added_memories = append_unique_with(
         self.memories,
         outcome.memories,
@@ -385,7 +390,7 @@ fn[W, A, E, M, O] advance_minutes_i64(
   if to_time.date() > self.rules.max_date {
     return Err(AfterMaxDate)
   }
-  let (shadow_world, shadow_fired, shadow_fired_set, start_wm, cache_kind) = match
+  let (shadow_world, tracker, start_wm, cache_kind) = match
     scratch_current_for_mutation(self) {
     Err(e) => return Err(e)
     Ok(res) => res
@@ -404,8 +409,7 @@ fn[W, A, E, M, O] advance_minutes_i64(
       has_cur_ev_min,
       cur_min_events,
       shadow_world,
-      shadow_fired,
-      shadow_fired_set,
+      tracker,
       logs,
       start_wm,
       to_time.to_epoch_minutes(),
@@ -414,12 +418,7 @@ fn[W, A, E, M, O] advance_minutes_i64(
     Ok(nw) => nw
   }
   record_cache_step(self, cache_kind)
-  self.world = next_world
-  self.fired_event_ids = shadow_fired
-  self.current_time = to_time
-  self.world_watermark_min = to_time.to_epoch_minutes() + 1L
-  self.world_trusted_for_frontier = true
-  commit_frontier_after_step(self, next_world, shadow_fired, to_time, false)
+  commit_step_world_and_frontier(self, next_world, tracker, to_time, false)
   let report : StepReport[A, M] = {
     direction: Forward,
     from_time,
@@ -451,6 +450,10 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(
 /// Advance time by elapsed real-time seconds (e.g. during embedded minigames),
 /// accumulating sub-minute remainders across calls without double-charging on exit.
 /// Uses 64-bit arithmetic to prevent Int32 addition wraparound.
+/// Note: when accumulated seconds do not cross a whole game minute (`whole_minutes == 0`),
+/// this returns `Ok(StepReport { direction: NoChange, ... })` while preserving the previous
+/// meaningful `last_step_report()`. UIs displaying newly triggered events should consume
+/// the returned `StepReport` directly.
 pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
   self : TimelineEngine[W, A, E, M, O],
   seconds : Int32,
@@ -505,7 +508,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     return Err(ActionRejected("action sequence counter reached maximum limit"))
   }
   let from_time = self.current_time
-  let (shadow_world, shadow_fired, shadow_fired_set, _, cache_kind) = match
+  let (shadow_world, tracker, _, cache_kind) = match
     scratch_current_for_mutation(self) {
     Err(e) => return Err(e)
     Ok(res) => res
@@ -564,8 +567,6 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     after_minute_events,
   }
   let mut w = shadow_world
-  let fired = shadow_fired
-  let fired_set = shadow_fired_set
   let logs : Array[TriggeredEventLog] = []
   let cur_ev_min : Ref[Int64] = Ref(0L)
   let has_cur_ev_min : Ref[Bool] = Ref(false)
@@ -592,8 +593,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
             has_cur_ev_min,
             cur_min_events,
             w,
-            fired,
-            fired_set,
+            tracker,
             logs,
             from_min + 1L,
             comp_min,
@@ -617,8 +617,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                 has_cur_ev_min,
                 cur_min_events,
                 w,
-                fired,
-                fired_set,
+                tracker,
                 logs,
                 from_min + 1L,
                 comp_min,
@@ -666,8 +665,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                   has_cur_ev_min,
                   cur_min_events,
                   w,
-                  fired,
-                  fired_set,
+                  tracker,
                   logs,
                   from_min + 1L,
                   before_end_min,
@@ -710,8 +708,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
                 has_cur_ev_min,
                 cur_min_events,
                 w,
-                fired,
-                fired_set,
+                tracker,
                 logs,
                 comp_min,
                 comp_min,
@@ -746,14 +743,9 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   )
   // Commit atomically (including deferred cache telemetry).
   record_cache_step(self, cache_kind)
-  self.world = w
-  self.fired_event_ids = fired
-  self.current_time = completed_at
-  self.world_watermark_min = completed_at.to_epoch_minutes() + 1L
-  self.world_trusted_for_frontier = true
   self.next_seq = self.next_seq + 1
   self.active_actions.push(record)
-  commit_frontier_after_step(self, w, fired, completed_at, true)
+  commit_step_world_and_frontier(self, w, tracker, completed_at, true)
   let direction = if completed_at > from_time { Forward } else { NoChange }
   let report : StepReport[A, M] = {
     direction,
@@ -846,14 +838,11 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
   // Dry-run candidate world on an isolated copy (from Frontier/Checkpoint when accelerated,
   // or full replay otherwise). Never mutates self, telemetry, or checkpoints before `can_arrive` passes.
   if target_time > from_time {
-    let (cand_world, cand_fired, logs, cache_kind) = match self.accel {
+    let (cand_world, cand_tracker, logs, cache_kind) = match self.accel {
       Some(cache) =>
         if frontier_matches_current(self, cache) {
           let start_w = (cache.options.clone_world_deep)(cache.frontier.world)
-          let start_fired = clone_strings(cache.frontier.fired_event_ids)
-          let start_fired_set = fired_map_from_array(
-            cache.frontier.fired_event_ids,
-          )
+          let tracker = FiredTracker::overlay(cache.frontier.fired_set)
           let delta_logs : Array[TriggeredEventLog] = []
           let cur_ev_min : Ref[Int64] = Ref(0L)
           let has_cur_ev_min : Ref[Bool] = Ref(false)
@@ -868,8 +857,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
               has_cur_ev_min,
               cur_min_events,
               start_w,
-              start_fired,
-              start_fired_set,
+              tracker,
               delta_logs,
               cache.frontier.watermark_min,
               target_time.to_epoch_minutes(),
@@ -877,9 +865,9 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             Err(e) => return Err(e)
             Ok(nw) => nw
           }
-          (next_w, start_fired, delta_logs, HitFrontier)
+          (next_w, tracker, delta_logs, HitFrontier)
         } else {
-          let (cw, cf, _, all_logs, _) = match
+          let (cw, cf, cfs, all_logs, _) = match
             replay_world_to_internal(
               self.rules,
               self.static_index,
@@ -900,10 +888,10 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
               delta_logs.push(ev)
             }
           }
-          (cw, cf, delta_logs, RanFullReplay)
+          (cw, FiredTracker::owned(cf, cfs), delta_logs, RanFullReplay)
         }
       None => {
-        let (cw, cf, _, all_logs, _) = match
+        let (cw, cf, cfs, all_logs, _) = match
           replay_world_to_internal(
             self.rules,
             self.static_index,
@@ -924,7 +912,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
             delta_logs.push(ev)
           }
         }
-        (cw, cf, delta_logs, NoCache)
+        (cw, FiredTracker::owned(cf, cfs), delta_logs, NoCache)
       }
     }
     match
@@ -937,14 +925,11 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     }
     // Commit atomically (carry_seconds strictly resets to 0 per v0.1.0 semantics).
     record_cache_step(self, cache_kind)
-    self.world = cand_world
-    self.fired_event_ids = cand_fired
-    self.current_time = target_time
-    self.world_watermark_min = target_time.to_epoch_minutes() + 1L
-    self.world_trusted_for_frontier = true
     self.carry_seconds = 0
     self.jumps_used = self.jumps_used + 1
-    commit_frontier_after_step(self, cand_world, cand_fired, target_time, false)
+    commit_step_world_and_frontier(
+      self, cand_world, cand_tracker, target_time, false,
+    )
     let report : StepReport[A, M] = {
       direction: Forward,
       from_time,
@@ -1048,12 +1033,7 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
     // - history_epoch increments so actions_since callers know to resync
     // - invalidated checkpoints pruned ONLY NOW (never before transaction commits)
     record_cache_step(self, cache_kind)
-    self.world = cand_world
-    self.fired_event_ids = cand_fired
     self.active_actions = kept
-    self.current_time = target_time
-    self.world_watermark_min = target_time.to_epoch_minutes() + 1L
-    self.world_trusted_for_frontier = true
     self.carry_seconds = 0
     self.jumps_used = self.jumps_used + 1
     self.history_epoch = self.history_epoch + 1
@@ -1071,7 +1051,13 @@ pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
         cache.actions_since_checkpoint = 0
       }
     }
-    commit_frontier_after_step(self, cand_world, cand_fired, target_time, false)
+    commit_step_world_and_frontier(
+      self,
+      cand_world,
+      FiredTracker::owned(cand_fired, cand_fired_set),
+      target_time,
+      false,
+    )
     let report : StepReport[A, M] = {
       direction: Backward,
       from_time,
