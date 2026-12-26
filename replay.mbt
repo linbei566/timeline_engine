@@ -135,23 +135,55 @@ fn[T : Eq] append_unique_with(
   dst : Array[T],
   items : Array[T],
   cloner : ((T) -> T)?,
+  memory_key : ((T) -> String)?,
+  memory_buckets : Map[String, Array[T]]?,
 ) -> Array[T] {
   let added : Array[T] = []
-  for i = 0; i < items.length(); i = i + 1 {
-    let item = items[i]
-    let mut exists = false
-    for j = 0; j < dst.length(); j = j + 1 {
-      if dst[j] == item {
-        exists = true
-        break
+  match (memory_key, memory_buckets) {
+    (Some(kf), Some(buckets)) =>
+      for i = 0; i < items.length(); i = i + 1 {
+        let item = items[i]
+        let key = kf(item)
+        let mut exists = false
+        match buckets.get(key) {
+          None => ()
+          Some(bucket) =>
+            for j = 0; j < bucket.length(); j = j + 1 {
+              if bucket[j] == item {
+                exists = true
+                break
+              }
+            }
+        }
+        if !exists {
+          // Store and return independent clones so mutating returned `added_memories`
+          // never aliases `self.memories` or `self.memory_buckets` when `clone_memory` is supplied.
+          let stored = clone_val(cloner, item)
+          dst.push(stored)
+          match buckets.get(key) {
+            None => buckets[key] = [stored]
+            Some(bucket) => bucket.push(stored)
+          }
+          added.push(clone_val(cloner, item))
+        }
       }
-    }
-    if !exists {
-      // Store and return independent clones so mutating returned `added_memories`
-      // never aliases `self.memories` when `clone_memory` is supplied.
-      dst.push(clone_val(cloner, item))
-      added.push(clone_val(cloner, item))
-    }
+    _ =>
+      for i = 0; i < items.length(); i = i + 1 {
+        let item = items[i]
+        let mut exists = false
+        for j = 0; j < dst.length(); j = j + 1 {
+          if dst[j] == item {
+            exists = true
+            break
+          }
+        }
+        if !exists {
+          // Store and return independent clones so mutating returned `added_memories`
+          // never aliases `self.memories` when `clone_memory` is supplied.
+          dst.push(clone_val(cloner, item))
+          added.push(clone_val(cloner, item))
+        }
+      }
   }
   added
 }

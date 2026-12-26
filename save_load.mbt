@@ -20,14 +20,11 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
 }
 
 ///|
-fn[M : Eq] validate_unique_memories(
+fn[M : Eq] validate_and_index_memories(
   memories : Array[M],
   memory_key : ((M) -> String)?,
-) -> Result[Unit, EngineError] {
+) -> Result[Map[String, Array[M]]?, EngineError] {
   let n = memories.length()
-  if n <= 1 {
-    return Ok(())
-  }
   match memory_key {
     Some(kf) => {
       let buckets : Map[String, Array[M]] = Map([])
@@ -46,7 +43,7 @@ fn[M : Eq] validate_unique_memories(
           }
         }
       }
-      Ok(())
+      Ok(Some(buckets))
     }
     None => {
       for i = 0; i < n; i = i + 1 {
@@ -57,9 +54,59 @@ fn[M : Eq] validate_unique_memories(
           }
         }
       }
-      Ok(())
+      Ok(None)
     }
   }
+}
+
+///|
+/// A retained action whose `effective_time` lies on `rules.max_date` can survive a backward
+/// jump ONLY when `BeforeOriginPolicy::ClampToOrigin` clamps an earlier date back to
+/// `rules.origin == eff` (requiring `origin.date() > 0001-01-01`).
+fn can_rewind_retaining_last_day_eff(
+  policy : EnginePolicy,
+  origin : GameTime,
+  prev_eff : GameTime,
+) -> Bool {
+  policy.before_origin == ClampToOrigin &&
+  prev_eff == origin &&
+  origin.date().to_epoch_days() > min_epoch_days
+}
+
+///|
+/// Narrow provable lower bound (1 vs 2 rewinds) for an `ApplyAtStart` overlap/incomplete
+/// boundary `(prev_rec -> target_t)` where `target_t < prev_rec.completed_at`:
+/// If `prev_rec` finishes on `max_date`, both `prev_rec.started_at` and `target_t` lie on
+/// `max_date - 1`, `target_t`'s HH:MM is strictly earlier than `prev_rec.completed_at`'s HH:MM,
+/// and `ClampToOrigin` cannot retain `prev_rec` at `origin`, then any single jump from
+/// `F >= prev_rec.completed_at` (which is pinned to `max_date` with `F_tod >= prev_end_tod`)
+/// lands on `max_date - 1` strictly AFTER `target_t` (while any jump to `<= max_date - 2`
+/// prunes `prev_rec`). Thus reaching `target_t` while retaining `prev_rec` requires >= 2 rewinds.
+fn[A] min_rewinds_for_apply_at_start_overlap(
+  policy : EnginePolicy,
+  origin : GameTime,
+  max_date : CalendarDate,
+  prev_rec : ActionRecord[A],
+  target_t : GameTime,
+) -> Int64 {
+  let last_day = max_date.to_epoch_days()
+  let prev_end_day = prev_rec.completed_at.date().to_epoch_days()
+  let target_day = target_t.date().to_epoch_days()
+  let prev_start_day = prev_rec.started_at.date().to_epoch_days()
+  if prev_end_day == last_day &&
+    target_day == last_day - 1L &&
+    prev_start_day == last_day - 1L {
+    let target_tod = target_t.hour * 60 + target_t.minute
+    let prev_end_tod = prev_rec.completed_at.hour * 60 +
+      prev_rec.completed_at.minute
+    let can_clamp_retain = policy.before_origin == ClampToOrigin &&
+      prev_rec.started_at == origin &&
+      origin.date().to_epoch_days() > min_epoch_days
+    if target_tod < prev_end_tod && !can_clamp_retain {
+      return 2L
+    }
+  }
+  1L
 }
 
 ///|
@@ -236,36 +283,59 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       None => ()
       Some(prev_rec) => {
         let has_seq_gap = rec.seq.to_int64() > prev_rec.seq.to_int64() + 1L
+        let prev_eff = prev_rec.effective_time(rules.policy.action_completion)
         match rules.policy.action_completion {
           ApplyAtCompletion => {
             if rec.started_at < prev_rec.completed_at {
               return Err(CorruptedSave("overlapping action timestamps"))
             }
             if has_seq_gap {
+              if prev_eff.date() == rules.max_date &&
+                !can_rewind_retaining_last_day_eff(
+                  rules.policy,
+                  rules.origin,
+                  prev_eff,
+                ) {
+                return Err(
+                  CorruptedSave(
+                    "action sequence gap after retained max_date action is unreachable",
+                  ),
+                )
+              }
               min_rewinds = min_rewinds + 1L
             }
           }
           ApplyAtStart => {
             let has_overlap = rec.started_at < prev_rec.completed_at
-            if has_overlap && prev_rec.started_at.date() == rules.max_date {
-              let can_rewind_max_day = rules.policy.before_origin ==
-                ClampToOrigin &&
-                prev_rec.started_at == rules.origin &&
-                rules.origin.date().to_epoch_days() > min_epoch_days
-              if !can_rewind_max_day {
-                return Err(
-                  CorruptedSave(
-                    "ApplyAtStart action on max_date cannot be overlapped by a later action",
-                  ),
-                )
-              }
+            if (has_seq_gap || has_overlap) &&
+              prev_eff.date() == rules.max_date &&
+              !can_rewind_retaining_last_day_eff(
+                rules.policy,
+                rules.origin,
+                prev_eff,
+              ) {
+              return Err(
+                CorruptedSave(
+                  "ApplyAtStart rewind after retained max_date action is unreachable",
+                ),
+              )
             }
-            // Combine sequence gap and ApplyAtStart overlap with logical OR at the same
-            // boundary so one rewind that both prunes an action and lands mid-action is
-            // counted once (never double-counted).
-            if has_seq_gap || has_overlap {
-              min_rewinds = min_rewinds + 1L
+            // Take max(gap_need, overlap_need) at the same boundary so one rewind
+            // (or two locked-HH:MM rewinds) explaining both gap & overlap is never double-counted.
+            let boundary_need = if has_overlap {
+              min_rewinds_for_apply_at_start_overlap(
+                rules.policy,
+                rules.origin,
+                rules.max_date,
+                prev_rec,
+                rec.started_at,
+              )
+            } else if has_seq_gap {
+              1L
+            } else {
+              0L
             }
+            min_rewinds = min_rewinds + boundary_need
           }
         }
       }
@@ -293,21 +363,28 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       let has_tail_gap = data.next_seq.to_int64() > prev_rec.seq.to_int64() + 1L
       let has_tail_incomplete = rules.policy.action_completion == ApplyAtStart &&
         data.current_time < prev_rec.completed_at
-      if has_tail_incomplete && prev_rec.started_at.date() == rules.max_date {
-        let can_rewind_max_day = rules.policy.before_origin == ClampToOrigin &&
-          prev_rec.started_at == rules.origin &&
-          rules.origin.date().to_epoch_days() > min_epoch_days
-        if !can_rewind_max_day {
-          return Err(
-            CorruptedSave(
-              "ApplyAtStart action on max_date cannot end after saved current_time",
-            ),
-          )
-        }
+      let prev_eff = prev_rec.effective_time(rules.policy.action_completion)
+      if (has_tail_gap || has_tail_incomplete) &&
+        prev_eff.date() == rules.max_date &&
+        !can_rewind_retaining_last_day_eff(rules.policy, rules.origin, prev_eff) {
+        return Err(
+          CorruptedSave("rewind after retained max_date action is unreachable"),
+        )
       }
-      if has_tail_gap || has_tail_incomplete {
-        min_rewinds = min_rewinds + 1L
+      let tail_need = if has_tail_incomplete {
+        min_rewinds_for_apply_at_start_overlap(
+          rules.policy,
+          rules.origin,
+          rules.max_date,
+          prev_rec,
+          data.current_time,
+        )
+      } else if has_tail_gap {
+        1L
+      } else {
+        0L
       }
+      min_rewinds = min_rewinds + tail_need
     }
   }
   if min_rewinds > data.jumps_used.to_int64() {
@@ -318,9 +395,10 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     )
   }
   let cloned_memories = clone_memories_with(clone_memory, data.memories)
-  match validate_unique_memories(cloned_memories, memory_key) {
+  let memory_buckets = match
+    validate_and_index_memories(cloned_memories, memory_key) {
     Err(e) => return Err(e)
-    Ok(_) => ()
+    Ok(b) => b
   }
   let (rebuilt_world, rebuilt_fired, _, fin_wm) = match
     replay_and_validate_to(
@@ -341,6 +419,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     clone_action,
     clone_event,
     clone_memory,
+    memory_key,
     max_events_per_minute,
     current_time: data.current_time,
     carry_seconds: data.carry_seconds,
@@ -351,6 +430,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     active_actions: kept,
     fired_event_ids: rebuilt_fired,
     memories: cloned_memories,
+    memory_buckets,
     jumps_used: data.jumps_used,
     last_report: None,
     history_epoch: 0,

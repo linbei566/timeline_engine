@@ -1748,6 +1748,7 @@ pub fn start_sandbox_session(
     sandbox_story_rules(config~),
     static_events=sandbox_static_events(),
     clone_action=Some(clone_sandbox_action),
+    memory_key=Some(sb_memory_dedup_key),
   )
   if enable_accel {
     eng.enable_acceleration(

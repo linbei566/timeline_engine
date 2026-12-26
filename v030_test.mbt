@@ -2561,3 +2561,285 @@ test "v0.3.1 mixed Unicode/shortlex same-minute ordering parity & independent in
     assert_eq(two.world_snapshot().log, [])
   }
 }
+
+///|
+struct V32CountMem {
+  id : Int32
+  tag : Array[String]
+  calls : Ref[Int32]
+}
+
+///|
+impl Eq for V32CountMem with fn equal(self, other) {
+  self.calls.val = self.calls.val + 1
+  self.id == other.id && self.tag == other.tag
+}
+
+///|
+test "v0.3.2 load(): last-day sequence gaps, single-day ClampToOrigin control, and narrow locked-HH:MM 2-rewind lower bound" {
+  let t = @timeline_engine.GameTime::new(2026, 6, 1, 10, 0).unwrap()
+  let d2 = @timeline_engine.CalendarDate::new(2026, 6, 2).unwrap()
+  let d3 = @timeline_engine.CalendarDate::new(2026, 6, 3).unwrap()
+  let make_r = fn(
+    orig : @timeline_engine.GameTime,
+    mx : @timeline_engine.CalendarDate,
+    pol : @timeline_engine.EnginePolicy,
+    mj : Int32?,
+  ) -> @timeline_engine.StoryRules[V3World, V3Action, V3Event, V3Mem, V3Obs] {
+    {
+      story_id: "v032.load_bounds",
+      rules_version: "1",
+      origin: orig,
+      max_date: mx,
+      max_jumps: mj,
+      policy: pol,
+      initial_world: fn() {
+        { log: [], cancel_b: false, spawn_b: false, tick_sum: 0, }
+      },
+      scheduled_events: fn(_) { [] },
+      apply_event: fn(w, _ev) { { world: w, summary: "", } },
+      prepare_action: fn(_w, _at, a) {
+        match a {
+          Step(_, d) => Ok({ duration_minutes: d, committed_payload: a, })
+          _ => Ok({ duration_minutes: 0, committed_payload: a, })
+        }
+      },
+      apply_action: fn(w, rec) {
+        { world: { ..w, tick_sum: w.tick_sum + rec.seq, }, summary: "ok", }
+      },
+      collect_live_memories: fn(_w, _r) { [] },
+      observe_world: fn(w, _t, _o) {
+        Ok({ summary: "", fact_id: "f", memories: [Saw(w.tick_sum)], })
+      },
+      can_arrive: fn(_w, _t) { Ok(()) },
+    }
+  }
+
+  // 1. Last-day retained action cannot have an internal or trailing sequence gap (both completion policies)
+  for
+    completion in [
+      @timeline_engine.ApplyAtCompletion,
+      @timeline_engine.ApplyAtStart,
+    ] {
+    let pol : @timeline_engine.EnginePolicy = {
+      ..@timeline_engine.EnginePolicy::default(),
+      action_completion: completion,
+    }
+    let r = make_r(t, d2, pol, Some(1))
+    let e = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(e.jump_to_date(d2) is Ok(_))
+    assert_true(e.act(Step("last", 1)) is Ok(_))
+    // Positive control: day-1 retained action + pruned day-2 suffix MUST still load Ok
+    let ctrl = @timeline_engine.TimelineEngine::try_start(r).unwrap()
+    assert_true(ctrl.act(Step("day1", 1)) is Ok(_))
+    assert_true(ctrl.advance_minutes(1440) is Ok(_))
+    assert_true(ctrl.act(Step("pruned", 0)) is Ok(_))
+    assert_true(ctrl.jump_to_date(t.date()) is Ok(_))
+    for mid in [false, true] {
+      if mid {
+        assert_true(e.act(Step("next", 0)) is Ok(_))
+        assert_true(ctrl.act(Step("next", 0)) is Ok(_))
+      }
+      assert_eq(
+        @timeline_engine.TimelineEngine::load(r, ctrl.save()).unwrap().view(),
+        ctrl.view(),
+      )
+      let ok_sv = e.save()
+      let fake = { ..ok_sv, next_seq: ok_sv.next_seq + 1, }
+      if mid {
+        fake.active_actions[1] = { ..fake.active_actions[1], seq: 3, }
+      }
+      assert_true(
+        @timeline_engine.TimelineEngine::load(r, fake) is Err(CorruptedSave(_)),
+      )
+    }
+  }
+
+  // 2. Positive control: single-day ClampToOrigin with origin-effective action CAN prune a suffix
+  let single_pol : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    action_completion: ApplyAtStart,
+    before_origin: ClampToOrigin,
+  }
+  let r_single = make_r(t, t.date(), single_pol, Some(1))
+  let e_sc = @timeline_engine.TimelineEngine::try_start(r_single).unwrap()
+  assert_true(e_sc.act(Step("kept", 5)) is Ok(_))
+  assert_true(e_sc.act(Step("pruned", 1)) is Ok(_))
+  assert_true(e_sc.jump_to_ymd(2026, 5, 31) is Ok(_))
+  assert_eq(
+    @timeline_engine.TimelineEngine::load(r_single, e_sc.save()).unwrap().view(),
+    e_sc.view(),
+  )
+
+  // 3. Narrow locked-HH:MM 2-rewind lower bound:
+  //    2026-06-01 10:00..2026-06-02, ApplyAtStart, Unreachable, 34h action -> 06-02 20:00.
+  //    Reaching 06-01 11:00 requires 2 rewinds; forging jumps_used=1 must fail.
+  let pol_2rw : @timeline_engine.EnginePolicy = {
+    ..@timeline_engine.EnginePolicy::default(),
+    action_completion: ApplyAtStart,
+    before_origin: Unreachable,
+  }
+  let r_2rw = make_r(t, d2, pol_2rw, Some(2))
+  let e2 = @timeline_engine.TimelineEngine::try_start(r_2rw).unwrap()
+  assert_true(e2.act(Step("34h", 2040)) is Ok(_)) // finishes 06-02 20:00
+  assert_true(e2.jump_to_date(t.date()) is Ok(_)) // 06-01 20:00 (1 jump -> valid!)
+  assert_true(@timeline_engine.TimelineEngine::load(r_2rw, e2.save()) is Ok(_))
+  assert_true(e2.advance_minutes(900) is Ok(_)) // 06-02 11:00
+  assert_true(e2.jump_to_date(t.date()) is Ok(_)) // 06-01 11:00 (2 jumps -> valid!)
+  let sv_2 = e2.save()
+  assert_eq(sv_2.jumps_used, 2)
+  assert_true(@timeline_engine.TimelineEngine::load(r_2rw, sv_2) is Ok(_))
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_2rw, { ..sv_2, jumps_used: 1, })
+    is Err(CorruptedSave(_)),
+  )
+
+  // 4. Anti-false-positive controls for locked-HH:MM:
+  //    (a) ClampToOrigin on same 2-day story CAN reach 06-01 11:00 in 1 jump (clamp to 10:00 + 60m)!
+  let r_clamp_1 = make_r(
+    t,
+    d2,
+    { ..pol_2rw, before_origin: ClampToOrigin, },
+    Some(1),
+  )
+  let ec1 = @timeline_engine.TimelineEngine::try_start(r_clamp_1).unwrap()
+  assert_true(ec1.act(Step("34h", 2040)) is Ok(_))
+  assert_true(ec1.jump_to_ymd(2026, 5, 31) is Ok(_)) // clamps to 06-01 10:00
+  assert_true(ec1.advance_minutes(60) is Ok(_)) // 06-01 11:00 in 1 jump!
+  assert_eq(ec1.save().jumps_used, 1)
+  assert_true(
+    @timeline_engine.TimelineEngine::load(r_clamp_1, ec1.save()) is Ok(_),
+  )
+
+  //    (b) 3-day story (06-01..06-03): action [06-01 10:00 .. 06-03 20:00] CAN reach 06-02 11:00 in 1 jump
+  //        (jump to 06-01 20:00 + advance 900 min -> 06-02 11:00)!
+  let r_3day = make_r(t, d3, pol_2rw, Some(1))
+  let e3 = @timeline_engine.TimelineEngine::try_start(r_3day).unwrap()
+  assert_true(e3.act(Step("58h", 3480)) is Ok(_)) // finishes 06-03 20:00
+  assert_true(e3.jump_to_date(t.date()) is Ok(_)) // lands 06-01 20:00 (retaining action!)
+  assert_true(e3.advance_minutes(900) is Ok(_)) // lands 06-02 11:00 in 1 jump!
+  assert_eq(e3.save().jumps_used, 1)
+  assert_true(@timeline_engine.TimelineEngine::load(r_3day, e3.save()) is Ok(_))
+}
+
+///|
+test "v0.3.2 live O(1) memory_key bucketed dedup across observe/act/rewind/load + hash collision & clone isolation" {
+  let origin = @timeline_engine.GameTime::new(2026, 6, 1, 10, 0).unwrap()
+  let max_d = @timeline_engine.CalendarDate::new(2026, 6, 5).unwrap()
+  let calls = Ref(0)
+  let clone_cm = fn(m : V32CountMem) -> V32CountMem {
+    let t : Array[String] = []
+    for s in m.tag {
+      t.push(s)
+    }
+    { id: m.id, tag: t, calls: m.calls, }
+  }
+  let rules : @timeline_engine.StoryRules[
+    Int32,
+    Int32,
+    Int32,
+    V32CountMem,
+    Int32,
+  ] = {
+    story_id: "v032.live_mem_key",
+    rules_version: "1",
+    origin,
+    max_date: max_d,
+    max_jumps: None,
+    policy: @timeline_engine.EnginePolicy::default(),
+    initial_world: fn() { 0 },
+    scheduled_events: fn(_) { [] },
+    apply_event: fn(w, _e) { { world: w, summary: "", } },
+    prepare_action: fn(_w, _t, a) {
+      Ok({ duration_minutes: 10, committed_payload: a, })
+    },
+    apply_action: fn(w, r) { { world: w + r.payload, summary: "a", } },
+    collect_live_memories: fn(_w, r) {
+      [{ id: r.payload, tag: ["act"], calls, }]
+    },
+    observe_world: fn(_w, _t, obs_id) {
+      Ok({
+        summary: "",
+        fact_id: obs_id.to_string(),
+        memories: [{ id: obs_id, tag: ["obs"], calls, }],
+      })
+    },
+    can_arrive: fn(_w, _t) { Ok(()) },
+  }
+  let mk = fn(m : V32CountMem) {
+    let prefix = if m.tag.is_empty() { "" } else { m.tag[0] }
+    prefix + ":" + m.id.to_string()
+  }
+
+  let e = @timeline_engine.TimelineEngine::try_start(
+    rules,
+    clone_memory=Some(clone_cm),
+    memory_key=Some(mk),
+  ).unwrap()
+  e.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(fn(w) { w }, max_checkpoints=0),
+  )
+
+  // 1. 2,000 distinct memories via observe() -> ZERO Eq comparisons (vs 1,999,000 without memory_key)
+  for i = 0; i < 2000; i = i + 1 {
+    let rep = e.observe(i).unwrap()
+    if i == 0 {
+      // Mutating returned added_memories must not taint engine's internal memory_buckets
+      rep.added_memories[0].tag.push("external_tamper")
+    }
+  }
+  assert_eq(e.memory_count(), 2000)
+  assert_eq(calls.val, 0)
+
+  // Duplicate of id=0 still matches clean internal ["obs"] in 1 Eq comparison!
+  assert_eq(e.observe(0).unwrap().added_memories.length(), 0)
+  assert_eq(calls.val, 1)
+
+  // 2. Rewind preserves BOTH self.memories and self.memory_buckets (Layer-2 lifetime)
+  assert_true(e.advance_minutes(1440) is Ok(_))
+  assert_true(e.act(777) is Ok(_)) // adds ("act", 777) -> still 0 extra Eq calls!
+  assert_eq(e.memory_count(), 2001)
+  assert_eq(calls.val, 1)
+  assert_true(e.jump_to_date(origin.date()) is Ok(_))
+  assert_eq(e.memory_count(), 2001)
+  let before_dup = calls.val
+  assert_eq(e.observe(1999).unwrap().added_memories.length(), 0)
+  assert_eq(calls.val - before_dup, 1)
+
+  // 3. save() -> load(memory_key=Some(mk)) rebuilds buckets cleanly (including 1-memory edge case!)
+  let loaded = @timeline_engine.TimelineEngine::load(
+    rules,
+    e.save(),
+    clone_memory=Some(clone_cm),
+    memory_key=Some(mk),
+  ).unwrap()
+  let c_after_load = calls.val
+  assert_eq(loaded.observe(1999).unwrap().added_memories.length(), 0)
+  assert_eq(calls.val - c_after_load, 1)
+  assert_eq(loaded.observe(9999).unwrap().added_memories.length(), 1)
+  assert_eq(calls.val - c_after_load, 1)
+
+  // 1-memory save load edge case: buckets must index that single memory too!
+  let e1 = @timeline_engine.TimelineEngine::try_start(
+    rules,
+    memory_key=Some(mk),
+  ).unwrap()
+  ignore(e1.observe(42).unwrap())
+  let loaded1 = @timeline_engine.TimelineEngine::load(
+    rules,
+    e1.save(),
+    memory_key=Some(mk),
+  ).unwrap()
+  assert_eq(loaded1.observe(42).unwrap().added_memories.length(), 0)
+  assert_eq(loaded1.memory_count(), 1)
+
+  // 4. Deliberate total hash collision (`fn(_) { "collide" }`) stays 100% exact via Eq fallback
+  let e_col = @timeline_engine.TimelineEngine::try_start(
+    rules,
+    memory_key=Some(fn(_) { "collide" }),
+  ).unwrap()
+  assert_eq(e_col.observe(1).unwrap().added_memories.length(), 1)
+  assert_eq(e_col.observe(2).unwrap().added_memories.length(), 1)
+  assert_eq(e_col.observe(1).unwrap().added_memories.length(), 0)
+  assert_eq(e_col.memory_count(), 2)
+}

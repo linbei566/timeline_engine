@@ -473,6 +473,7 @@ struct TimelineEngine[W, A, E, M, O] {
   clone_action : ((A) -> A)?
   clone_event : ((E) -> E)?
   clone_memory : ((M) -> M)?
+  memory_key : ((M) -> String)?
   max_events_per_minute : Int32?
   mut current_time : GameTime
   mut carry_seconds : Int32
@@ -483,6 +484,7 @@ struct TimelineEngine[W, A, E, M, O] {
   mut active_actions : Array[ActionRecord[A]]
   mut fired_event_ids : Array[String]
   memories : Array[M]
+  memory_buckets : Map[String, Array[M]]?
   mut jumps_used : Int32
   mut last_report : StepReport[A, M]?
   mut history_epoch : Int32

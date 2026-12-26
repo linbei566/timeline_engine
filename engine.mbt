@@ -1,13 +1,16 @@
 ///|
 /// Start a brand-new timeline session at `rules.origin`, optionally binding an immutable
-/// `static_events` table. Assumes valid `StoryRules` and valid `static_events`; prefer
-/// `TimelineEngine::try_start` when bounds, quotas, or static events come from external input.
+/// `static_events` table and optional `memory_key` for O(1) amortized live memory deduplication
+/// (must satisfy `m1 == m2 => memory_key(m1) == memory_key(m2)`). Assumes valid `StoryRules`
+/// and valid `static_events`; prefer `TimelineEngine::try_start` when bounds, quotas, or static
+/// events come from external input.
 pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
+  memory_key~ : ((M) -> String)? = None,
   max_events_per_minute~ : Int32? = None,
 ) -> TimelineEngine[W, A, E, M, O] {
   match validate_story_rules(rules) {
@@ -37,12 +40,17 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
     Ok(_) => ()
     Err(e) => abort(e.to_message())
   }
+  let memory_buckets : Map[String, Array[M]]? = match memory_key {
+    Some(_) => Some(Map([]))
+    None => None
+  }
   {
     rules,
     static_index,
     clone_action,
     clone_event,
     clone_memory,
+    memory_key,
     max_events_per_minute,
     current_time: rules.origin,
     carry_seconds: 0,
@@ -53,6 +61,7 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
     active_actions: [],
     fired_event_ids: [],
     memories: [],
+    memory_buckets,
     jumps_used: 0,
     last_report: None,
     history_epoch: 0,
@@ -64,15 +73,17 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
 /// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
 /// Pass optional `clone_action` / `clone_event` / `clone_memory` hooks if your domain embeds
-/// mutable containers inside `A`, `E`, or `M`, and optional `max_events_per_minute` to enforce
-/// a compositional per-game-minute runtime event cap (guaranteed identical across Frontier,
-/// Checkpoint replay, uncached replay, and `load()`).
+/// mutable containers inside `A`, `E`, or `M`, optional `memory_key` for O(1) amortized live
+/// memory deduplication (must satisfy `m1 == m2 => memory_key(m1) == memory_key(m2)`), and
+/// optional `max_events_per_minute` to enforce a compositional per-game-minute runtime event cap
+/// (guaranteed identical across Frontier, Checkpoint replay, uncached replay, and `load()`).
 pub fn[W, A, E, M, O] TimelineEngine::try_start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
+  memory_key~ : ((M) -> String)? = None,
   max_events_per_minute~ : Int32? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
@@ -102,12 +113,17 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
+  let memory_buckets : Map[String, Array[M]]? = match memory_key {
+    Some(_) => Some(Map([]))
+    None => None
+  }
   Ok({
     rules,
     static_index,
     clone_action,
     clone_event,
     clone_memory,
+    memory_key,
     max_events_per_minute,
     current_time: rules.origin,
     carry_seconds: 0,
@@ -118,6 +134,7 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     active_actions: [],
     fired_event_ids: [],
     memories: [],
+    memory_buckets,
     jumps_used: 0,
     last_report: None,
     history_epoch: 0,
@@ -346,6 +363,8 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
         self.memories,
         outcome.memories,
         self.clone_memory,
+        self.memory_key,
+        self.memory_buckets,
       )
       Ok({
         at: self.current_time,
@@ -740,6 +759,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     self.memories,
     candidate_memories,
     self.clone_memory,
+    self.memory_key,
+    self.memory_buckets,
   )
   // Commit atomically (including deferred cache telemetry).
   record_cache_step(self, cache_kind)

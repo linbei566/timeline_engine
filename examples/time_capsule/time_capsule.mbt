@@ -555,7 +555,10 @@ pub fn start_capsule_session(
   CapsuleMemory,
   CapsuleObservation,
 ] {
-  let eng = @engine.TimelineEngine::start(capsule_story_rules(config~))
+  let eng = @engine.TimelineEngine::start(
+    capsule_story_rules(config~),
+    memory_key=Some(memory_dedup_key),
+  )
   eng.enable_acceleration(capsule_acceleration_options())
   eng
 }
