@@ -21,7 +21,7 @@
 
 ### 2.1 泛型规则契约 `StoryRules[W, A, E, M, O]`
 
-根包由 [calendar.mbt](../calendar.mbt) 与 7 个职责清晰的核心模块（[types.mbt](../types.mbt)、[static_events.mbt](../static_events.mbt)、[recurrence.mbt](../recurrence.mbt)、[replay.mbt](../replay.mbt)、[acceleration.mbt](../acceleration.mbt)、[engine.mbt](../engine.mbt)、[save_load.mbt](../save_load.mbt)）组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
+根包由 [calendar.mbt](../calendar.mbt) 与 8 个职责清晰的核心模块（[types.mbt](../types.mbt)、[static_events.mbt](../static_events.mbt)、[recurrence.mbt](../recurrence.mbt)、[replay.mbt](../replay.mbt)、[acceleration.mbt](../acceleration.mbt)、[engine.mbt](../engine.mbt)、[jump.mbt](../jump.mbt)、[save_load.mbt](../save_load.mbt)）组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
 
 - `W`（World）：当前时间线世界状态（可由 `origin` 起点 + 有效行动列表完全确定性重建）
 - `A`（Action）：玩家行动载荷（作为不可变值冻结进 `ActionRecord[A]`）
@@ -70,7 +70,7 @@ flowchart LR
 
 ---
 
-## 3. 五项关键技术攻关
+## 3. 关键技术与取舍
 
 ### 3.1 O(1) 公历算法与 Checked 日历边界（`calendar.mbt`）
 
@@ -88,7 +88,7 @@ flowchart LR
 - **问题 C（存档伪造标志绕过截止点）**：如果 `load()` 盲信存档里保存的 `after_minute_events` 布尔值，恶意修改为 `false` 就能在 `AutoEventsFirst` 下把 `13:50 -> 14:00` 动作塞到 `14:00` 公开事件之前执行。
 
 **根治方案**：
-1. 引入严格单调递增的 **无钳位 `Int64` epoch 分钟水位**（彻底消除 `9999-12-31 23:59` 触顶钳位），并使用 `Map[String, Bool]` 哈希查重与原地 shadow 缓冲消除密集事件 `O(E³)` 瓶颈（实测 `E=1000` 从 `6,458 ms` 降至 `107 ms`，提速 60×）；
+1. 引入严格单调递增的 **无钳位 `Int64` epoch 分钟水位**（彻底消除 `9999-12-31 23:59` 触顶钳位），并使用 `Map[String, Int32]` 记录已触发 ID 的位置以便查重与原地 shadow 缓冲消除密集事件 `O(E³)` 瓶颈（实测 `E=1000` 从 `6,458 ms` 降至 `107 ms`，提速 60×）；
 2. 抽取统一的确定性派生函数 `expected_after_minute_events(policy, started_at, completed_at)`，live 写入与 `load()` 校验必须完全一致，彻底消灭伪造空间；
 3. `load()` 校验 `StoryRules` 合法性（并对外提供 `TimelineEngine::try_start`）、在所有策略下统一校验 `completed_at.date() <= rules.max_date`，并借助 `A : Eq` 要求 `prepare_action` 返回的 `committed_payload == rec.payload`，阻止非规范载荷混入存档。
 
@@ -136,7 +136,7 @@ sequenceDiagram
 - **双层淘汰 + 可选内存预算**：支持 `max_checkpoints` 近密远疏自动抽稀，以及可选 `estimate_world_size` + `memory_budget` 按估算体积淘汰。
 - **复杂度拆分（前沿推进 vs 检查点落点 vs 全量读取）**：
   - 活前沿正常推进（非落点步或 `max_checkpoints = 0`）仅付出单次/常数倍世界深拷贝 `O(W)` 与本步新增事件开销，不复制历史行动 `N` 或已触发事件全集 `E`（`FiredTracker` 增量试算层按 `O(K)` 合并）。
-  - 每隔固定步距 `I`（`checkpoint_interval`，默认 32）创建检查点时，需深拷贝一次世界 `O(W)` 并复制当前已触发事件列表 `O(E)`，对应均摊复制成本 `O((W + E) / I)`，最多 `C` 张检查点驻留约 `O(C · E)` 事件 ID 引用。
+  - 每隔 `I` 次行动（`checkpoint_interval`，默认 32）深拷贝一次世界 `O(W)`。每份检查点只多存一个 `fired_count`，前沿保存唯一一份有序事件 ID 和位置索引。事件历史及其检查点元数据合计 `O(E + C)`，另计冻结世界、估算与淘汰成本。
 - **方向 E 轻量只读 API**：与完整 `view()`（固有输出成本 `O(W + N + E + M)`）明确区分——提供 `clock_status()` / `*_count()`（`O(1)`，零拷贝零重放）、`world_snapshot()`（加速态 `O(W)`，与 `N/E/M` 解耦）、`recent_actions(limit)`（`O(min(N, limit))`），以及带 `history_epoch` 修订号的 `actions_since(known_epoch, after_seq)`（`O(Δ)`，回溯失效时自动返回 `FullResync`）。
 
 ### 3.7 封装收紧、静态事件索引二路归并、周期辅助与 E2 免重复重放（v0.3.0）
@@ -154,12 +154,33 @@ sequenceDiagram
 
 ---
 
+<a id="minute-jumps"></a>
+
+### 3.8 同日回拨、预览与事件前缀复用
+
+以[温室案例](../examples/greenhouse/greenhouse_test.mbt)为例，开阀耗时 5 分钟，正午先结算事件。11:55 开始会错过浇水，次日植物枯萎。调用 `preview_jump_to_time` 预览回到 11:54 会撤销哪次操作、哪些事件。实际回拨后，在 11:54 开阀，次日植物存活，角色同时保留两次观察结果。
+
+| 接口 | 时间和状态语义 |
+|---|---|
+| `jump_to_date` / `preview_jump_to_date` | 保留当前时分，按原有 `same_day_jump` 决定同日为无操作或拒绝。 |
+| `jump_to_time` / `preview_jump_to_time` | 由宿主显式传 `minute_jumps=true` 开启，否则返回 `ArrivalBlocked`。允许同日改变时分，目标早于起点时服从 `before_origin`。实际移动一次计费一次并清零秒余量，落点等于当前分钟则保留余量且不扣次数。 |
+| 预览 | 与提交共用事务和 `can_arrive` 校验，返回的 `jump_consumed` 表示若提交是否扣次数。预览不会覆盖上次报告、修改缓存统计或推进历史版本。真正提交时重新试算。回调仍会执行，宿主应在提交成功后处理外部副作用。 |
+| `max_time=Some(t)` | 可选的最后一天截止时刻，包含该分钟的第 0 秒。配置时要求落在 `max_date` 且不早于起点。读档、静态事件、按秒或分钟推进、行动完成、两类跳转都检查同一边界。跳转清零秒余量，等待和行动保留余量。省略上限则保持旧版整日语义。 |
+
+**存档契约**　继续使用 v2 格式。宿主在 `start`、`try_start`、`load` 传入相同的时间选项，并在变更配置时更新 `rules_version`，跟静态日程一样。仅按日期跳转时，保留原有末日与锁时分回拨下界。允许精确跳转后，末日内也能回到一条 `ApplyAtStart` 行动的中途。序号缺口、时间重叠在同一处合并计一次，在不同处累加。若行动已经在最后一个可达分钟生效，后面就不可能再有被裁掉的行动。
+
+**为什么能共享事件历史**　已提交行动的生效时刻单调不减。[跳转实现](../jump.mbt)用二分查找保留最后一个生效时刻不晚于目标的行动，同分钟的行动一起保留。被裁掉的所有行动都在目标之后才生效。对确定性规则，目标之前及当分钟已结算的事件必然与原事件流前缀一致。只有在行动前缀匹配且检查点的已结算时刻不晚于目标时才能使用它，避免提前看到耗时行动后半段的事件。
+
+活前沿记录每个 ID 的零基序号。检查点重放只认位置小于 `fired_count` 的旧事件，新触发的 ID 临时写入独立增量表。每个事件后重新查询动态源。引擎逐条核对重放区间的 ID，成功提交时才截断历史、移除失效索引并清理检查点。后续分支可以在另一个时间重新触发同一个 ID。
+
+**成本**　定位行动边界为 `O(log N)`，找检查点最坏扫描 `C` 个。其余成本来自世界克隆、检查点到目标的重放、被撤销的行动和事件，以及输出报告。未命中检查点时从起点重放。历史重建省去逐事件诊断日志分配，实时前进只报告本步新增事件。详见[两轮基准](rewind-benchmark.md)和[分支一致性验证](../minute_parity_test.mbt)。
+
 ## 4. 明确的设计边界与演进路线（不夸大承诺）
 
 | 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
 |---|---|---|
 | **存档安全边界与校验范围** | 纯客户端存档校验提供**结构检查、版本检查、规则一致性、确定性重放与部分历史可达性必要条件筛查**（如 `jumps_used == 0` 连续序号、不相交缺口/重叠下界、末日保留动作与多日 `ApplyAtStart` 锁时分 2 次回溯下界），**不宣称证明任意手工篡改存档的完整历史可达性**，亦不替代服务端反作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
 | **泛型载荷、深拷贝与 `memory_key` 契约** | `TimelineEngine` 内部全封闭；默认约定 `A`/`E`/`M` 为不可变值类型，含可变容器时必须通过可选 `clone_action`/`clone_event`/`clone_memory` 实现全边界深隔离，且 `clone_memory` 须保持 `Eq` 与 `memory_key` 输出一致；只读回调不得原地篡改 `W`。<br>启用可选 `memory_key`（`start`/`try_start`/`load`）时，调用方须保证键函数**确定、稳定、无副作用**且满足 `m1 == m2 => memory_key(m1) == memory_key(m2)`；良好键分布下单次去重期望 `O(1)`，桶内扫描最坏 `O(B)`（`B` 为桶长），全碰撞时累计插入退化至 `O(M²)`；未提供 `memory_key` 保持旧版线性查找；`load()` 须重新传入 `memory_key` 才能恢复索引加速 | 未来若语言层出现通用深拷 trait 可进一步简化接入 |
-| **长历史、检查点与高事件密度复杂度** | 加速态活前沿非落点步推进与 `world_snapshot()` 为 `O(W)`（不随 `N`、`E` 增长），`clock_status()` 为 `O(1)`，`view()` 固有输出成本为 `O(W + N + E + M)`；开启检查点时每 `I` 步落点额外付出 `O(W + E)` 快照复制（均摊 `O((W + E) / I)`，上限 `C` 张检查点驻留 `O(C · E)`）；固定日程接入 `static_events` 后窗口查找由 `O(E²)` 降至 `O(log E + K)`；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `O(W)` 深拷贝成本；v0.4+ 可评估只读前缀共享以消除检查点 `O(E / I)` 复制 |
+| **长历史、检查点与高事件密度复杂度** | 加速态活前沿非落点步推进与 `world_snapshot()` 为 `O(W)`（不随 `N`、`E` 增长），`clock_status()` 为 `O(1)`，`view()` 固有输出成本为 `O(W + N + E + M)`；每 `I` 步快照复制 `O(W)`，检查点各自仅存一个事件计数；固定日程接入 `static_events` 后窗口查找由 `O(E²)` 降至 `O(log E + K)`；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `O(W)` 深拷贝成本 |
 | **事件调度表达力与终止性** | 固定/周期日程走 `generate_recurring_events` + `static_events`，可取消/世界依赖事件走 `scheduled_events(world)`，二路归并逐事件重算并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | v0.4 视真实游戏需求演进通用 JSON 编解码工具、窗口感知惰性周期事件源与可选 TimelineDiff |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |

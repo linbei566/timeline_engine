@@ -2,7 +2,7 @@
 
 A zero-dependency, deterministic **game-clock and timeline causality replay engine** written in [MoonBit](https://www.moonbitlang.com/), targeting JavaScript (ESM), WebAssembly (`wasm` / `wasm-gc`), and native backends.
 
-It is designed for time-travel narrative games, multi-day life simulations, and management games that need **calendar-date jumping, deterministic backward truncation & replay, high-density static + dynamic event scheduling, isolated data lifetimes, and browser-ready JS interop**.
+It is designed for time-travel narrative games, multi-day life simulations, and management games that need **calendar-date and opt-in minute jumps, deterministic backward truncation & replay, high-density static + dynamic event scheduling, isolated data lifetimes, and browser-ready JS interop**.
 
 > **Deep-Dive Docs**: [Architecture, Core Techniques & Trade-offs (`docs/DESIGN.md`)](docs/DESIGN.md) · [Verification Harness, Multi-Round AI Red-Team Log & Benchmarks (`docs/VERIFICATION.md`)](docs/VERIFICATION.md)
 
@@ -130,6 +130,47 @@ test "quick start: rewind and rewrite causality" {
 
 ---
 
+## Minute jumps and previews (unreleased)
+
+The greenhouse checks soil moisture at noon. Opening the valve takes five minutes.
+With events first, starting at **11:55** misses the check. Rewind and start at
+**11:54** to see the plant survive. Try the [executable example](examples/greenhouse/greenhouse_test.mbt)
+with `moon test examples/greenhouse/greenhouse_test.mbt --target js`.
+
+```moonbit nocheck
+///|
+/// Call with the quick-start garden rules and schedule.
+fn preview_example(
+  rules : @timeline_engine.StoryRules[
+    GardenWorld,
+    GardenAction,
+    GardenEvent,
+    GardenMemory,
+    GardenObs,
+  ],
+  static_schedule : Array[@timeline_engine.ScheduledEvent[GardenEvent]],
+) -> Unit raise {
+  let end_time = @timeline_engine.GameTime::parse("2026-12-31 22:00").unwrap()
+  let game = @timeline_engine.TimelineEngine::start(
+    rules,
+    static_events=static_schedule,
+    minute_jumps=true,
+    max_time=Some(end_time),
+  )
+  let target = @timeline_engine.GameTime::parse("2026-07-01 11:54").unwrap()
+  let preview = game.preview_jump_to_time(target).unwrap()
+  assert_eq(game.clock_status().current_time, rules.origin)
+  assert_true(game.jump_to_time(target).unwrap() == preview)
+}
+```
+
+- `jump_to_date` and `preview_jump_to_date` keep HH:MM and respect the same-day policy. Exact-time calls require `minute_jumps=true`, allow same-day moves and treat the current minute as a no-op.
+- A preview returns the prospective `StepReport`, including whether a jump would be spent. It leaves the clock, quota, last report, history, memories, checkpoints and counters untouched. Rule callbacks still run and must be deterministic and free of external side effects.
+- `max_time=Some(t)` is an inclusive cutoff at `HH:MM:00` on the final day. It applies to jumps, waiting, action completion, static schedule validation and loading. Omit it for the original full-day limit.
+- Keep `SaveData` v2. Like schedules, these two options are host configuration. Pass the same values to `load` and change the story's `rules_version` when changing them. Existing date-only sessions keep the original validation rules.
+
+[Implementation notes](docs/DESIGN.md#minute-jumps) · [Reproduce the long-history benchmark](docs/rewind-benchmark.md)
+
 ## Core Design: Three Data Lifetimes
 
 | Layer | Examples | Rewind to an Earlier Date | Load an Older Save |
@@ -139,11 +180,11 @@ test "quick start: rewind and rewrite causality" {
 | **Layer 3: Cross-Save Guide** | Witnessed branches & parent-child paths | Managed by host outside engine; accumulates forever | Never overwritten by loading old saves; engine rules never read it |
 
 ### Key Guarantees
-- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `static_events.mbt`, `recurrence.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `save_load.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
+- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `static_events.mbt`, `recurrence.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `jump.mbt`, `save_load.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
 - **Compile-Time Encapsulation & O(1) Gregorian Calendar (`v0.3.0`)**: `TimelineEngine` is a fully opaque type (no external field mutation backdoors; read state via `clock_status()`, `world_snapshot()`, `memories_snapshot()`, `rules_meta()`, `recent_actions()`, `actions_since()`, `view()`). `CalendarDate` and `GameTime` are read-only `pub struct`s (field reads & pattern matching allowed; external construction must go through validated `new` / `parse` / `try_*` APIs). Includes O(1) `CalendarDate::weekday()` / `GameTime::weekday()` (`Mon..Sun`), `GameTime::try_add_days()`, and optional `clone_action` / `clone_event` / `clone_memory` hooks on `start` / `try_start` / `load` for full deep-clone isolation whenever `A`/`E`/`M` embed mutable containers.
 - **High-Density Static Event Index & 2-Way Dynamic Merge (`v0.3.0`)**: Pass immutable fixed schedules via `static_events=` to `start` / `try_start` / `load` (`O(E log E)` build, `O(log E + K)` window lookup via sorted array + binary search) while keeping genuinely cancellable / world-dependent events in `rules.scheduled_events(world)`. Enforces three causal iron laws: (1) **never batch** static + dynamic events (dynamic source is re-queried after every single applied event; same-minute tie-breaking uses MoonBit's `String::compare` shortlex order consistently across static and dynamic sources for full `v0.2.2` compatibility), (2) **reject any static/dynamic ID collision** (`Err(EventIdConflict(_))`) atomically at `start`/`try_start`, `act()` commit, and event stepping, and (3) **never persist cursors in `SaveData`** (ephemeral cursors always reconstruct from `Int64` epoch-minute watermark + `fired_set`).
 - **Pure Standalone Recurrence Helper (`v0.3.0`, `recurrence.mbt`)**: Declaratively expand `Daily`, `EveryNDays(n)` (phase-anchored), `Weekly(days)`, and non-drifting `Monthly(day, Skip | ClampToMonthEnd)` (e.g., Jan 31 → Feb 28/29 → Mar 31) into deterministic `ScheduledEvent[E]` lists with explicit `max_events` budget protection (`Err(RecurrenceBudgetExceeded(_))`, never silent truncation).
-- **Opt-In Incremental Frontier + Bounded Checkpoints (`v0.2.0` + `v0.3.0` E2 + `v0.3.1` `FiredTracker`)**: Call `enable_acceleration(AccelerationOptions::new(clone_world_deep, ...))` for runtime-only Incremental Frontier advancement + near-dense/far-sparse frozen checkpoints. Distinguish steady-state Frontier steps (`O(W)` world deep-copy, copy-free `O(K)` event delta merge, independent of `N` and `E`), periodic Checkpoint creation at interval `I` (extra `O(W)` world copy + `O(E)` `fired_event_ids` snapshot copy, amortized `O((W + E) / I)`), full `view()` (`O(W + N + E + M)`), and lightweight reads (`clock_status()` `O(1)`, `world_snapshot()` `O(W)`, `recent_actions(L)` `O(min(N, L))`, `actions_since()` `O(Δ)`). Since `v0.3.0` (Direction E2), enabling acceleration immediately after `TimelineEngine::load()` adopts the engine's trusted loaded world directly with **0 redundant full replay**.
+- **Opt-In Incremental Frontier + Bounded Checkpoints (`v0.2.0` + `v0.3.0` E2 + `v0.3.1` `FiredTracker`)**: Call `enable_acceleration(AccelerationOptions::new(clone_world_deep, ...))` for runtime-only Incremental Frontier advancement + near-dense/far-sparse frozen checkpoints. Distinguish steady-state Frontier steps (`O(W)` world deep-copy, copy-free `O(K)` event delta merge, independent of `N` and `E`), periodic Checkpoint creation at interval `I` (extra `O(W)` world copy + one `O(1)` event prefix count, amortized snapshot copying `O((W + 1) / I)`), full `view()` (`O(W + N + E + M)`), and lightweight reads (`clock_status()` `O(1)`, `world_snapshot()` `O(W)`, `recent_actions(L)` `O(min(N, L))`, `actions_since()` `O(Δ)`). Since `v0.3.0` (Direction E2), enabling acceleration immediately after `TimelineEngine::load()` adopts the engine's trusted loaded world directly with **0 redundant full replay**.
 - **Optional Bucket-Indexed Memory Deduplication (`v0.3.2`, `memory_key`)**: Pass optional `memory_key=Some(kf)` to `start` / `try_start` / `load` to index Layer-2 memories alongside the authoritative `memories` list. Caller contract: `kf` must be **deterministic, stable, and side-effect-free**, satisfying `m1 == m2 => kf(m1) == kf(m2)`; when `M` embeds mutable containers, pair with a deep-copy `clone_memory` preserving both `Eq` and `kf`. Under well-distributed keys, live dedup is **expected `O(1)`** per lookup (and `load()` verification expected `O(M)`); worst-case bucket scan is **`O(B)`** (`B` = bucket length), degrading to **`O(M²)`** cumulative comparisons under full key collision. Omitting `memory_key` keeps the legacy linear scan; callers must **re-pass `memory_key` to `load()`** to restore indexed live deduplication.
 - **Versioned Save Envelopes (`SaveData`, `format_version = 2` Unchanged)**: Full backward compatibility with `v0.2.x` and `v0.3.x` saves. Provides **structural validation, version/story/quota/policy binding, deterministic historical replay, and sound necessary-condition screening** (e.g., canonical `committed_payload`, `after_minute_events` consistency, disjoint sequence-gap / `ApplyAtStart` overlap / `max_date` / multi-day locked-HH:MM lower bounds), without claiming a complete historical reachability proof for arbitrary tampered saves.
 
@@ -201,6 +242,8 @@ test "quick start: rewind and rewrite causality" {
 | [温室浇水](examples/greenhouse/greenhouse_test.mbt) | 第 1 天未开阀，跳到第 3 天，植物枯萎。 | 回到第 1 天开阀，再跳到第 3 天，植物存活。 |
 | [小卖部账本](examples/shop_ledger/shop_ledger_test.mbt) | 提价后未补货，第 10 天扣租后现金余额为 **−50**。 | 回到第 3 天调价并补货，同一结算期末现金余额为 **320**。 |
 
+**本轮新增** · [分钟跳转与只读预览](jump.mbt)支持在同一天内回拨。温室案例展示了开阀相差一分钟如何改变结局。[长历史基准](docs/rewind-benchmark.md)给出 12,000 条行动与 12,000 个事件下的实测和复现命令。
+
 **申报范围外的扩展**包括[增量推进与回溯检查点](acceleration.mbt)、[静态事件索引](static_events.mbt)、[周期事件生成](recurrence.mbt)和[记忆分桶去重](replay.mbt)。第四个示例[班级沙盒](examples/class_sandbox/class_sandbox_test.mbt)演示了玩家如何通过聊天改变未来事件。可按[复现步骤](#reproducible-commands)运行测试和网页演示。
 
 ---
@@ -232,7 +275,7 @@ All four example modules live under `examples/` and plug into the exact same unm
 
 Full reproducible methodology, commit-anchored audit trace, raw logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md) and [`docs/evidence/audit-trace.md`](docs/evidence/audit-trace.md).
 
-- **Multi-Target Test Suite**: **82/82** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in pinned-toolchain Linux/Windows/macOS CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, optional bucket-indexed `memory_key` deduplication (expected `O(1)` under good key distribution, exact `Eq` collision fallback) across `start`/`try_start`/`load`/`act`/`observe`, uniform read-only `W` callback isolation & deferred failed-transaction telemetry (including failed `observe()`), mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, disjoint sequence-gap / `ApplyAtStart` / multi-day locked-HH:MM (2/3/4/5-day + waiting 1-jump controls) / `max_date` / single-day necessary-condition screening & duplicate-memory save checks, `StepReport` array isolation, `FiredTracker` copy-free Frontier delta overlay, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **Released v0.3.2 multi-target test suite**: **82/82** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in pinned-toolchain Linux/Windows/macOS CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, optional bucket-indexed `memory_key` deduplication (expected `O(1)` under good key distribution, exact `Eq` collision fallback) across `start`/`try_start`/`load`/`act`/`observe`, uniform read-only `W` callback isolation & deferred failed-transaction telemetry (including failed `observe()`), mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, disjoint sequence-gap / `ApplyAtStart` / multi-day locked-HH:MM (2/3/4/5-day + waiting 1-jump controls) / `max_date` / single-day necessary-condition screening & duplicate-memory save checks, `StepReport` array isolation, `FiredTracker` copy-free Frontier delta overlay, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
 - **In-Repo Reproducible Exhaustive & Cross-Version Harnesses (with Raw Logs & CI Execution)**:
   - **All 3,652,059 Gregorian dates** (`0001-01-01` .. `9999-12-31`) + **4,096** random event-source migration scenarios (**262,144** steps + **8,192** E2 load checks across 16 policies × 64 seeds × 4 splits): **0 failures**, bit-identical FNV-1a checksums across `wasm-gc` and `js` — re-run via `moon run cmd/verify --target wasm-gc --release` ([raw log](docs/evidence/verify-harness.log)).
   - **768** cross-version scenarios (**49,152** steps) diffing frozen **`v0.2.2` (`a54ed04`)** directly against current `HEAD` + `StaticEventIndex`: **bit-for-bit identical SHA-256 transcripts** — re-run via `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc` ([raw log](docs/evidence/cross-version-v022.log)).
@@ -244,7 +287,7 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
     - `E = 5,000`: full sweep `12,808.24 ms → 6.11 ms` (**2,096.1×**), 100× stepped acts `12,870.36 ms → 9.30 ms` (**1,384.1×**), index build `3.48 ms` (`v0.3.0` historical performance-mode baseline: `1,544.90 → 1.98 ms` / `1,620.24 → 26.91 ms`).
   - **Fired-Event Scaling — Checkpoints OFF vs Checkpoints ON (`v0.3.1`–`v0.3.2` World-Only Snapshot + Copy-Free `FiredTracker` Delta Overlay)**:
     - **Checkpoints OFF (`max_checkpoints = 0`, Frontier-only)**: steady-state reads and `act(0)` stay `O(W)` (independent of `E` up to `50,000` already-fired events — `v0.3.1` `5,000`-event baseline `1,000× world_snapshot()` `39.89 ms → 0.073 ms` **~546×**, `200× act(0)` `78.33 ms → 0.293 ms` **~267×**; `v0.3.2` `50,000`-event independent probe `200× act(0)` `1.97 ms`, `1,000× world_snapshot()` `0.22–0.28 ms`).
-    - **Checkpoints ON (default `checkpoint_interval = 32, max_checkpoints = 32`)**: `world_snapshot()` stays `O(W)` (flat across `E = 0..50,000`), while every `I`-th `act()` creates a frozen checkpoint copying `O(W)` world + `O(E)` `fired_event_ids` (amortized `O((W + E) / I)`, `200× act(0)` grows linearly from `2.59 ms` at `E = 5,000` to `18.76 ms` at `E = 50,000` across 6 checkpoint snapshots).
+    - **Historical v0.3.2 results, before prefix sharing** ([new measurements](docs/rewind-benchmark.md)). **Checkpoints ON (default `checkpoint_interval = 32, max_checkpoints = 32`)**: `world_snapshot()` stays `O(W)` (flat across `E = 0..50,000`), while every `I`-th `act()` creates a frozen checkpoint copying `O(W)` world + `O(E)` `fired_event_ids` (amortized `O((W + E) / I)`, `200× act(0)` grows linearly from `2.59 ms` at `E = 5,000` to `18.76 ms` at `E = 50,000` across 6 checkpoint snapshots).
   - **Bucketed `memory_key` Scaling (`v0.3.2`, Expected `O(1)` vs Collision Worst-Case `O(B)` / `O(M²)`)**:
     - With well-distributed unique keys (`memory_key = Some(...)` on `start`/`try_start`/`load`): `10,000` distinct Layer-2 memories drop cumulative `Eq` checks from **`49,995,000` → `0`** (`17.99 ms` vs `980.62 ms` unkeyed, **54.5×**; `load()` `2.80 ms` vs `973.44 ms`, **347.9×**); `50,000` distinct memories finish in **`66.37 ms`** (`load()` **`18.98 ms`**). Under deliberate full collision (all keys identical), worst-case degrades to legacy linear `O(B)` / `O(M²)` (`955.33 ms` at `10,000`, matching unkeyed `980.62 ms`).
   - **Long-History Scaling (`v0.2.0` Frontier + Checkpoints, `v0.3.2` `6cbba19` log)**:
@@ -263,8 +306,12 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 ├── replay.mbt                     # Unified 2-way static+dynamic event merge, Int64 monotonic watermark & load validator
 ├── acceleration.mbt               # Opt-in Incremental Frontier (E2 zero-double-replay), bounded checkpoints & eviction
 ├── engine.mbt                     # Constructors, lightweight reads (clock_status/world_snapshot/memories_snapshot/rules_meta) & ops
+├── jump.mbt                       # Transactional date and minute jumps, previews and prefix rewind
 ├── save_load.mbt                  # Versioned SaveData (format_version = 2) export & validated restoration
 ├── calendar_wbtest.mbt            # Package-internal whitebox calendar defense-in-depth tests
+├── minute_jump_test.mbt           # Cutoff, carry, previews and save validation
+├── minute_parity_test.mbt         # Branch reuse and generated accelerated vs. full replay traces
+├── replay_wbtest.mbt              # Event prefix ownership and isolation
 ├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
 ├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.3.2)
@@ -281,6 +328,7 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 ├── cmd/
 │   ├── main/                      # Headless CLI demo (runs without browser)
 │   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
+│   ├── bench_rewind/              # Long-prefix rewind and forward benchmark
 │   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
 ├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_*) + target-conditional JS type guards
 ├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + ESM package.json + Layer 3 guide_store.js
@@ -288,6 +336,7 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
 │   ├── check-bridge.mjs           # 40 automated adversarial probes (29 legacy tc_* + 11 v0.3 class_sandbox & guide probes)
 │   ├── verify-cross-version.mjs   # Frozen git tag v0.2.2 vs HEAD 768-scenario / 49,152-step SHA-256 differential verifier
+│   ├── bench-rewind.mjs           # Same workload on a local baseline commit and the working tree
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/

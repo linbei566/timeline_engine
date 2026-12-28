@@ -9,11 +9,43 @@ fn[E] empty_static_index() -> StaticEventIndex[E] {
 }
 
 ///|
+/// A minute cutoff can narrow the final day only. Keep one validator for
+/// constructors, loading and standalone schedule validation, even for [].
+fn validate_max_time(
+  origin : GameTime,
+  max_date : CalendarDate,
+  max_time : GameTime?,
+) -> Result[Unit, EngineError] {
+  if max_time is Some(limit) {
+    if !limit.is_valid() || limit.date() != max_date || limit < origin {
+      return Err(
+        CorruptedSave("max_time must be on max_date and at or after origin"),
+      )
+    }
+  }
+  Ok(())
+}
+
+///|
+fn exceeds_end(
+  time : GameTime,
+  max_date : CalendarDate,
+  max_time : GameTime?,
+  carry~ : Int32 = 0,
+) -> Bool {
+  match max_time {
+    Some(limit) => time > limit || (time == limit && carry > 0)
+    None => time.date() > max_date
+  }
+}
+
+///|
 fn[E] build_static_event_index(
   origin : GameTime,
   max_date : CalendarDate,
   events : Array[ScheduledEvent[E]],
   clone_event~ : ((E) -> E)? = None,
+  max_time~ : GameTime? = None,
 ) -> Result[StaticEventIndex[E], EngineError] {
   if !origin.is_valid() {
     return Err(CorruptedSave("story rules origin is not a valid calendar time"))
@@ -25,6 +57,9 @@ fn[E] build_static_event_index(
   }
   if origin.date() > max_date {
     return Err(CorruptedSave("story rules origin date exceeds max_date"))
+  }
+  if validate_max_time(origin, max_date, max_time) is Err(e) {
+    return Err(e)
   }
   if events.is_empty() {
     return Ok(empty_static_index())
@@ -49,11 +84,9 @@ fn[E] build_static_event_index(
         ),
       )
     }
-    if ev.at.date() > max_date {
+    if exceeds_end(ev.at, max_date, max_time) {
       return Err(
-        InvalidStaticEvent(
-          "static event '" + ev.id + "' exceeds rules.max_date",
-        ),
+        InvalidStaticEvent("static event '" + ev.id + "' exceeds timeline end"),
       )
     }
     if id_set.contains(ev.id) {
@@ -63,18 +96,11 @@ fn[E] build_static_event_index(
     cloned.push(clone_scheduled_event(clone_event, ev))
   }
   cloned.sort_by(fn(a, b) {
-    let ma = a.at.to_epoch_minutes()
-    let mb = b.at.to_epoch_minutes()
-    if ma < mb {
-      -1
-    } else if ma > mb {
-      1
-    } else if a.id < b.id {
-      -1
-    } else if a.id > b.id {
-      1
+    let cmp = Compare::compare(a.at, b.at)
+    if cmp == 0 {
+      Compare::compare(a.id, b.id)
     } else {
-      0
+      cmp
     }
   })
   let entry_minutes : Array[Int64] = []
@@ -86,13 +112,15 @@ fn[E] build_static_event_index(
 
 ///|
 /// Validate a static event table against `(origin, max_date)` without constructing an engine.
-/// Rejects invalid calendar timestamps, `at <= origin`, `at.date() > max_date`, and duplicate IDs.
+/// Rejects invalid timestamps, `at <= origin`, events after the inclusive
+/// end (optionally `max_time` on `max_date`), and duplicate IDs.
 pub fn[E] validate_static_events(
   origin : GameTime,
   max_date : CalendarDate,
   events : Array[ScheduledEvent[E]],
+  max_time~ : GameTime? = None,
 ) -> Result[Unit, EngineError] {
-  match build_static_event_index(origin, max_date, events) {
+  match build_static_event_index(origin, max_date, events, max_time~) {
     Err(e) => Err(e)
     Ok(_) => Ok(())
   }
@@ -104,35 +132,24 @@ pub fn[E] validate_static_events(
 pub fn[W, A, E, M, O] validate_rules_and_events(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  max_time~ : GameTime? = None,
 ) -> Result[Unit, EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
   let idx = match
-    build_static_event_index(rules.origin, rules.max_date, static_events) {
+    build_static_event_index(
+      rules.origin,
+      rules.max_date,
+      static_events,
+      max_time~,
+    ) {
     Err(e) => return Err(e)
     Ok(s) => s
   }
   let init_dyn = (rules.scheduled_events)((rules.initial_world)())
-  let dyn_seen : Map[String, Bool] = Map([])
-  for i = 0; i < init_dyn.length(); i = i + 1 {
-    let ev = init_dyn[i]
-    if idx.id_set.contains(ev.id) {
-      return Err(
-        EventIdConflict(
-          "dynamic event id '" + ev.id + "' collides with static event index",
-        ),
-      )
-    }
-    if dyn_seen.contains(ev.id) {
-      return Err(
-        EventIdConflict("duplicate dynamic event id at initial world: " + ev.id),
-      )
-    }
-    dyn_seen[ev.id] = true
-  }
-  Ok(())
+  check_dynamic_event_conflicts(idx, init_dyn)
 }
 
 ///|

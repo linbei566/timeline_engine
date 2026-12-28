@@ -7,6 +7,8 @@
 /// lookup under well-distributed keys, worst-case `O(B)` per bucket scan (`B` = bucket length;
 /// `O(M^2)` cumulative under full key collision); omitting `memory_key` keeps the legacy linear
 /// scan. Re-pass `memory_key` when calling `TimelineEngine::load` to restore indexed dedup.
+/// Opt in to exact jumps with `minute_jumps=true`. `max_time=Some(t)` sets an inclusive
+/// end instant on max_date. Bind both to your rules_version and pass them again on load.
 /// Assumes valid `StoryRules` and valid `static_events`; prefer `TimelineEngine::try_start`
 /// when bounds, quotas, or static events come from external input.
 pub fn[W, A, E, M, O] TimelineEngine::start(
@@ -17,64 +19,28 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
   clone_memory~ : ((M) -> M)? = None,
   memory_key~ : ((M) -> String)? = None,
   max_events_per_minute~ : Int32? = None,
+  minute_jumps~ : Bool = false,
+  max_time~ : GameTime? = None,
 ) -> TimelineEngine[W, A, E, M, O] {
-  match validate_story_rules(rules) {
-    Ok(_) => ()
-    Err(e) => abort(e.to_message())
-  }
-  match validate_max_events_per_minute(max_events_per_minute) {
-    Ok(_) => ()
-    Err(e) => abort(e.to_message())
-  }
-  let static_index = match
-    build_static_event_index(
-      rules.origin,
-      rules.max_date,
-      static_events,
-      clone_event~,
-    ) {
-    Ok(idx) => idx
-    Err(e) => abort(e.to_message())
-  }
-  let init_world = (rules.initial_world)()
   match
-    check_dynamic_event_conflicts(
-      static_index,
-      (rules.scheduled_events)(init_world),
+    TimelineEngine::try_start(
+      rules,
+      static_events~,
+      clone_action~,
+      clone_event~,
+      clone_memory~,
+      memory_key~,
+      max_events_per_minute~,
+      minute_jumps~,
+      max_time~,
     ) {
-    Ok(_) => ()
+    Ok(eng) => eng
     Err(e) => abort(e.to_message())
-  }
-  let memory_buckets : Map[String, Array[M]]? = match memory_key {
-    Some(_) => Some(Map([]))
-    None => None
-  }
-  {
-    rules,
-    static_index,
-    clone_action,
-    clone_event,
-    clone_memory,
-    memory_key,
-    max_events_per_minute,
-    current_time: rules.origin,
-    carry_seconds: 0,
-    world: init_world,
-    world_watermark_min: rules.origin.to_epoch_minutes() + 1L,
-    world_trusted_for_frontier: true,
-    next_seq: 1,
-    active_actions: [],
-    fired_event_ids: [],
-    memories: [],
-    memory_buckets,
-    jumps_used: 0,
-    last_report: None,
-    history_epoch: 0,
-    accel: None,
   }
 }
 
 ///|
+/// Same minute-jump and end-time options as `start`.
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
 /// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
 /// Pass optional `clone_action` / `clone_event` / `clone_memory` hooks if your domain embeds
@@ -93,6 +59,8 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
   clone_memory~ : ((M) -> M)? = None,
   memory_key~ : ((M) -> String)? = None,
   max_events_per_minute~ : Int32? = None,
+  minute_jumps~ : Bool = false,
+  max_time~ : GameTime? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
@@ -108,6 +76,7 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
       rules.max_date,
       static_events,
       clone_event~,
+      max_time~,
     ) {
     Err(e) => return Err(e)
     Ok(idx) => idx
@@ -133,6 +102,8 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     clone_memory,
     memory_key,
     max_events_per_minute,
+    minute_jumps,
+    max_time,
     current_time: rules.origin,
     carry_seconds: 0,
     world: init_world,
@@ -388,6 +359,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
 fn[W, A, E, M, O] advance_minutes_i64(
   self : TimelineEngine[W, A, E, M, O],
   minutes : Int64,
+  carry~ : Int32,
 ) -> Result[StepReport[A, M], EngineError] {
   if minutes < 0L {
     return Err(NegativeDuration)
@@ -414,38 +386,50 @@ fn[W, A, E, M, O] advance_minutes_i64(
     None => return Err(AfterMaxDate)
     Some(t) => t
   }
-  if to_time.date() > self.rules.max_date {
+  if exceeds_end(to_time, self.rules.max_date, self.max_time, carry~) {
     return Err(AfterMaxDate)
   }
+  forward_to(self, to_time, jump=false, preview=false)
+}
+
+///|
+/// Advances and forward jumps evaluate the same isolated suffix. The latter
+/// additionally validate arrival and discard fractional seconds on commit.
+fn[W, A, E, M, O] forward_to(
+  self : TimelineEngine[W, A, E, M, O],
+  to_time : GameTime,
+  jump~ : Bool,
+  preview~ : Bool,
+) -> Result[StepReport[A, M], EngineError] {
+  let from_time = self.current_time
   let (shadow_world, tracker, start_wm, cache_kind) = match
     scratch_current_for_mutation(self) {
     Err(e) => return Err(e)
     Ok(res) => res
   }
   let logs : Array[TriggeredEventLog] = []
-  let cur_ev_min : Ref[Int64] = Ref(0L)
-  let has_cur_ev_min : Ref[Bool] = Ref(false)
-  let cur_min_events : Ref[Int32] = Ref(0)
+  let scan = EventScan::live(self, tracker, logs)
   let next_world = match
-    run_forward_window_in_place(
+    scan.settle(
       self.rules,
       self.static_index,
       self.clone_event,
-      self.max_events_per_minute,
-      cur_ev_min,
-      has_cur_ev_min,
-      cur_min_events,
       shadow_world,
-      tracker,
-      logs,
       start_wm,
       to_time.to_epoch_minutes(),
     ) {
     Err(e) => return Err(e)
     Ok(nw) => nw
   }
-  record_cache_step(self, cache_kind)
-  commit_step_world_and_frontier(self, next_world, tracker, to_time, false)
+  if jump {
+    if (self.rules.can_arrive)(
+        clone_for_readonly_callback(self, next_world),
+        to_time,
+      )
+      is Err(reason) {
+      return Err(ArrivalBlocked(reason))
+    }
+  }
   let report : StepReport[A, M] = {
     direction: Forward,
     from_time,
@@ -455,8 +439,17 @@ fn[W, A, E, M, O] advance_minutes_i64(
     pruned_actions: [],
     added_memories: [],
     action_summary: None,
-    jump_consumed: false,
+    jump_consumed: jump,
   }
+  if preview {
+    return Ok(report)
+  }
+  if jump {
+    self.carry_seconds = 0
+    self.jumps_used = self.jumps_used + 1
+  }
+  record_cache_step(self, cache_kind)
+  commit_step_world_and_frontier(self, next_world, tracker, to_time, false)
   self.last_report = Some(
     clone_step_report_with(report, self.clone_action, self.clone_memory),
   )
@@ -470,7 +463,7 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_minutes(
   self : TimelineEngine[W, A, E, M, O],
   minutes : Int32,
 ) -> Result[StepReport[A, M], EngineError] {
-  advance_minutes_i64(self, minutes.to_int64())
+  advance_minutes_i64(self, minutes.to_int64(), carry=self.carry_seconds)
 }
 
 ///|
@@ -494,6 +487,14 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
   if whole_minutes == 0L {
     // Sub-minute carry accumulation does not cross a game-minute boundary and
     // preserves the previous meaningful `last_step_report()`.
+    if exceeds_end(
+        self.current_time,
+        self.rules.max_date,
+        self.max_time,
+        carry=rem_secs,
+      ) {
+      return Err(AfterMaxDate)
+    }
     self.carry_seconds = rem_secs
     return Ok({
       direction: NoChange,
@@ -507,14 +508,7 @@ pub fn[W, A, E, M, O] TimelineEngine::advance_seconds(
       jump_consumed: false,
     })
   }
-  match self.current_time.try_add_minutes(whole_minutes) {
-    None => return Err(AfterMaxDate)
-    Some(target) =>
-      if target.date() > self.rules.max_date {
-        return Err(AfterMaxDate)
-      }
-  }
-  match advance_minutes_i64(self, whole_minutes) {
+  match advance_minutes_i64(self, whole_minutes, carry=rem_secs) {
     Err(e) => Err(e)
     Ok(report) => {
       self.carry_seconds = rem_secs
@@ -578,7 +572,12 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     None => return Err(AfterMaxDate)
     Some(t) => t
   }
-  if completed_at.date() > self.rules.max_date {
+  if exceeds_end(
+      completed_at,
+      self.rules.max_date,
+      self.max_time,
+      carry=self.carry_seconds,
+    ) {
     return Err(AfterMaxDate)
   }
   let after_minute_events = expected_after_minute_events(
@@ -595,167 +594,83 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   }
   let mut w = shadow_world
   let logs : Array[TriggeredEventLog] = []
-  let cur_ev_min : Ref[Int64] = Ref(0L)
-  let has_cur_ev_min : Ref[Bool] = Ref(false)
-  let cur_min_events : Ref[Int32] = Ref(0)
-  let mut action_summary = ""
+  let scan = EventScan::live(self, tracker, logs)
   let from_min = from_time.to_epoch_minutes()
   let comp_min = completed_at.to_epoch_minutes()
-  match self.rules.policy.action_completion {
-    ApplyAtStart => {
-      let act_out = (self.rules.apply_action)(
-        w,
-        clone_action_record(self.clone_action, record),
-      )
-      w = act_out.world
-      action_summary = act_out.summary
-      if comp_min > from_min {
-        w = match
-          run_forward_window_in_place(
-            self.rules,
-            self.static_index,
-            self.clone_event,
-            self.max_events_per_minute,
-            cur_ev_min,
-            has_cur_ev_min,
-            cur_min_events,
-            w,
-            tracker,
-            logs,
-            from_min + 1L,
-            comp_min,
-          ) {
-          Err(e) => return Err(e)
-          Ok(nw) => nw
-        }
-      }
-    }
-    ApplyAtCompletion =>
-      match self.rules.policy.same_minute_order {
-        AutoEventsFirst => {
-          if comp_min > from_min {
-            w = match
-              run_forward_window_in_place(
-                self.rules,
-                self.static_index,
-                self.clone_event,
-                self.max_events_per_minute,
-                cur_ev_min,
-                has_cur_ev_min,
-                cur_min_events,
-                w,
-                tracker,
-                logs,
-                from_min + 1L,
-                comp_min,
-              ) {
-              Err(e) => return Err(e)
-              Ok(nw) => nw
-            }
-            // Re-validate preconditions and canonical payload idempotency at completion time
-            // so live `act()` and `load()` enforce identical rules.
-            match
-              (self.rules.prepare_action)(
-                clone_for_readonly_callback(self, w),
-                completed_at,
-                clone_val(self.clone_action, record.payload),
-              ) {
-              Err(reason) => return Err(ActionRejected(reason))
-              Ok(p_end) =>
-                if p_end.committed_payload != record.payload {
-                  return Err(
-                    ActionRejected(
-                      "completion-time prepare_action returned non-canonical committed_payload",
-                    ),
-                  )
-                }
-            }
-          }
-          let act_out = (self.rules.apply_action)(
-            w,
-            clone_action_record(self.clone_action, record),
-          )
-          w = act_out.world
-          action_summary = act_out.summary
-        }
-        ActionsFirst => {
-          if comp_min > from_min {
-            let before_end_min = comp_min - 1L
-            if before_end_min > from_min {
-              w = match
-                run_forward_window_in_place(
-                  self.rules,
-                  self.static_index,
-                  self.clone_event,
-                  self.max_events_per_minute,
-                  cur_ev_min,
-                  has_cur_ev_min,
-                  cur_min_events,
-                  w,
-                  tracker,
-                  logs,
-                  from_min + 1L,
-                  before_end_min,
-                ) {
-                Err(e) => return Err(e)
-                Ok(nw) => nw
-              }
-            }
-            match
-              (self.rules.prepare_action)(
-                clone_for_readonly_callback(self, w),
-                completed_at,
-                clone_val(self.clone_action, record.payload),
-              ) {
-              Err(reason) => return Err(ActionRejected(reason))
-              Ok(p_end) =>
-                if p_end.committed_payload != record.payload {
-                  return Err(
-                    ActionRejected(
-                      "completion-time prepare_action returned non-canonical committed_payload",
-                    ),
-                  )
-                }
-            }
-          }
-          let act_out = (self.rules.apply_action)(
-            w,
-            clone_action_record(self.clone_action, record),
-          )
-          w = act_out.world
-          action_summary = act_out.summary
-          if comp_min > from_min {
-            w = match
-              run_forward_window_in_place(
-                self.rules,
-                self.static_index,
-                self.clone_event,
-                self.max_events_per_minute,
-                cur_ev_min,
-                has_cur_ev_min,
-                cur_min_events,
-                w,
-                tracker,
-                logs,
-                comp_min,
-                comp_min,
-              ) {
-              Err(e) => return Err(e)
-              Ok(nw) => nw
-            }
-          }
-        }
-      }
+  // Split (from_min, comp_min] exactly where the action takes effect. In
+  // ActionsFirst mode its completion minute belongs to the second window.
+  let apply_at_end = self.rules.policy.action_completion == ApplyAtCompletion
+  let before_action = if !apply_at_end {
+    from_min
+  } else if after_minute_events {
+    comp_min
+  } else {
+    comp_min - 1L
   }
-  // Verify the final candidate world introduces no duplicate dynamic IDs or static/dynamic
-  // collisions BEFORE committing (guarantees 100% parity between Frontier and replay).
-  match
-    check_dynamic_event_conflicts(
-      self.static_index,
-      (self.rules.scheduled_events)(w),
-    ) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
+  if before_action > from_min {
+    w = match
+      scan.settle(
+        self.rules,
+        self.static_index,
+        self.clone_event,
+        w,
+        from_min + 1L,
+        before_action,
+      ) {
+      Err(e) => return Err(e)
+      Ok(nw) => nw
+    }
+  }
+  if apply_at_end && comp_min > from_min {
+    // Recheck completion-time preconditions after the first window, even
+    // when a one-minute ActionsFirst step had an empty first window.
+    match
+      (self.rules.prepare_action)(
+        clone_for_readonly_callback(self, w),
+        completed_at,
+        clone_val(self.clone_action, record.payload),
+      ) {
+      Err(reason) => return Err(ActionRejected(reason))
+      Ok(p_end) =>
+        if p_end.committed_payload != record.payload {
+          return Err(
+            ActionRejected(
+              "completion-time prepare_action returned non-canonical committed_payload",
+            ),
+          )
+        }
+    }
+  }
+  let act_out = (self.rules.apply_action)(
+    w,
+    clone_action_record(self.clone_action, record),
+  )
+  w = act_out.world
+  let action_summary = act_out.summary
+  if comp_min > before_action {
+    w = match
+      scan.settle(
+        self.rules,
+        self.static_index,
+        self.clone_event,
+        w,
+        before_action + 1L,
+        comp_min,
+      ) {
+      Err(e) => return Err(e)
+      Ok(nw) => nw
+    }
+  } else {
+    // A post-action scan already checks these IDs at its last iteration.
+    // Check explicitly only when there was no such window.
+    match
+      check_dynamic_event_conflicts(
+        self.static_index,
+        (self.rules.scheduled_events)(w),
+      ) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
   }
   // Collect new persistent memories ONLY during live execution (never during replay),
   // passing an isolated world copy when accelerated so read-only callbacks cannot taint Frontier.
@@ -791,335 +706,4 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     clone_step_report_with(report, self.clone_action, self.clone_memory),
   )
   Ok(report)
-}
-
-///|
-/// Transactional calendar-date jump: preserves current hour:minute,
-/// dry-runs world arrival & story constraints, and commits atomically on success.
-/// On failure, world, history, memories, jump count, and clock remain completely unchanged.
-pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(
-  self : TimelineEngine[W, A, E, M, O],
-  target_date : CalendarDate,
-) -> Result[StepReport[A, M], EngineError] {
-  if !target_date.is_valid() {
-    return Err(InvalidDate(target_date.format()))
-  }
-  let from_time = self.current_time
-  if target_date == from_time.date() {
-    match self.rules.policy.same_day_jump {
-      NoOp => {
-        let report : StepReport[A, M] = {
-          direction: NoChange,
-          from_time,
-          to_time: from_time,
-          triggered_events: [],
-          invalidated_event_ids: [],
-          pruned_actions: [],
-          added_memories: [],
-          action_summary: None,
-          jump_consumed: false,
-        }
-        self.last_report = Some(
-          clone_step_report_with(report, self.clone_action, self.clone_memory),
-        )
-        return Ok(report)
-      }
-      Reject => return Err(SameDayRejected)
-    }
-  }
-  if target_date > self.rules.max_date {
-    return Err(AfterMaxDate)
-  }
-  let mut target_time = match from_time.try_with_date(target_date) {
-    Some(t) => t
-    None => return Err(InvalidDate(target_date.format()))
-  }
-  if target_time < self.rules.origin {
-    match self.rules.policy.before_origin {
-      Unreachable => return Err(BeforeOrigin)
-      ClampToOrigin => target_time = self.rules.origin
-    }
-  }
-  if target_time == from_time {
-    let report : StepReport[A, M] = {
-      direction: NoChange,
-      from_time,
-      to_time: from_time,
-      triggered_events: [],
-      invalidated_event_ids: [],
-      pruned_actions: [],
-      added_memories: [],
-      action_summary: None,
-      jump_consumed: false,
-    }
-    self.last_report = Some(
-      clone_step_report_with(report, self.clone_action, self.clone_memory),
-    )
-    return Ok(report)
-  }
-  if self.jumps_used >= max_i32 || self.history_epoch >= max_i32 {
-    return Err(NoJumpsRemaining)
-  }
-  match self.rules.max_jumps {
-    Some(limit) => if self.jumps_used >= limit { return Err(NoJumpsRemaining) }
-    None => ()
-  }
-  // Dry-run candidate world on an isolated copy (from Frontier/Checkpoint when accelerated,
-  // or full replay otherwise). Never mutates self, telemetry, or checkpoints before `can_arrive` passes.
-  if target_time > from_time {
-    let (cand_world, cand_tracker, logs, cache_kind) = match self.accel {
-      Some(cache) =>
-        if frontier_matches_current(self, cache) {
-          let start_w = (cache.options.clone_world_deep)(cache.frontier.world)
-          let tracker = FiredTracker::overlay(cache.frontier.fired_set)
-          let delta_logs : Array[TriggeredEventLog] = []
-          let cur_ev_min : Ref[Int64] = Ref(0L)
-          let has_cur_ev_min : Ref[Bool] = Ref(false)
-          let cur_min_events : Ref[Int32] = Ref(0)
-          let next_w = match
-            run_forward_window_in_place(
-              self.rules,
-              self.static_index,
-              self.clone_event,
-              self.max_events_per_minute,
-              cur_ev_min,
-              has_cur_ev_min,
-              cur_min_events,
-              start_w,
-              tracker,
-              delta_logs,
-              cache.frontier.watermark_min,
-              target_time.to_epoch_minutes(),
-            ) {
-            Err(e) => return Err(e)
-            Ok(nw) => nw
-          }
-          (next_w, tracker, delta_logs, HitFrontier)
-        } else {
-          let (cw, cf, cfs, all_logs, _) = match
-            replay_world_to_internal(
-              self.rules,
-              self.static_index,
-              self.clone_action,
-              self.clone_event,
-              self.max_events_per_minute,
-              self.active_actions,
-              target_time,
-            ) {
-            Err(e) => return Err(e)
-            Ok(res) => res
-          }
-          let prev_fired_set = fired_map_from_array(self.fired_event_ids)
-          let delta_logs : Array[TriggeredEventLog] = []
-          for i = 0; i < all_logs.length(); i = i + 1 {
-            let ev = all_logs[i]
-            if !prev_fired_set.contains(ev.id) {
-              delta_logs.push(ev)
-            }
-          }
-          (cw, FiredTracker::owned(cf, cfs), delta_logs, RanFullReplay)
-        }
-      None => {
-        let (cw, cf, cfs, all_logs, _) = match
-          replay_world_to_internal(
-            self.rules,
-            self.static_index,
-            self.clone_action,
-            self.clone_event,
-            self.max_events_per_minute,
-            self.active_actions,
-            target_time,
-          ) {
-          Err(e) => return Err(e)
-          Ok(res) => res
-        }
-        let prev_fired_set = fired_map_from_array(self.fired_event_ids)
-        let delta_logs : Array[TriggeredEventLog] = []
-        for i = 0; i < all_logs.length(); i = i + 1 {
-          let ev = all_logs[i]
-          if !prev_fired_set.contains(ev.id) {
-            delta_logs.push(ev)
-          }
-        }
-        (cw, FiredTracker::owned(cf, cfs), delta_logs, NoCache)
-      }
-    }
-    match
-      (self.rules.can_arrive)(
-        clone_for_readonly_callback(self, cand_world),
-        target_time,
-      ) {
-      Err(reason) => return Err(ArrivalBlocked(reason))
-      Ok(_) => ()
-    }
-    // Commit atomically (carry_seconds strictly resets to 0 per v0.1.0 semantics).
-    record_cache_step(self, cache_kind)
-    self.carry_seconds = 0
-    self.jumps_used = self.jumps_used + 1
-    commit_step_world_and_frontier(
-      self, cand_world, cand_tracker, target_time, false,
-    )
-    let report : StepReport[A, M] = {
-      direction: Forward,
-      from_time,
-      to_time: target_time,
-      triggered_events: logs,
-      invalidated_event_ids: [],
-      pruned_actions: [],
-      added_memories: [],
-      action_summary: None,
-      jump_consumed: true,
-    }
-    self.last_report = Some(
-      clone_step_report_with(report, self.clone_action, self.clone_memory),
-    )
-    Ok(report)
-  } else {
-    // Backward jump: partition active_actions into retained vs pruned.
-    let kept : Array[ActionRecord[A]] = []
-    let pruned : Array[ActionRecord[A]] = []
-    for i = 0; i < self.active_actions.length(); i = i + 1 {
-      let rec = self.active_actions[i]
-      if rec.effective_time(self.rules.policy.action_completion) <= target_time {
-        kept.push(rec)
-      } else {
-        pruned.push(rec)
-      }
-    }
-    let target_min = target_time.to_epoch_minutes()
-    let (cand_world, cand_fired, cand_fired_set, cache_kind) = match
-      self.accel {
-      Some(cache) =>
-        match find_best_checkpoint(cache.checkpoints, kept, target_min) {
-          Some(cp) => {
-            let start_w = (cache.options.clone_world_deep)(cp.world)
-            match
-              replay_world_from_state(
-                self.rules,
-                self.static_index,
-                self.clone_action,
-                self.clone_event,
-                self.max_events_per_minute,
-                start_w,
-                cp.fired_event_ids,
-                cp.watermark_min,
-                kept,
-                cp.prefix_len,
-                target_time,
-              ) {
-              Err(e) => return Err(e)
-              Ok((cw, cf, cfs, _, _)) => (cw, cf, cfs, HitCheckpoint)
-            }
-          }
-          None =>
-            match
-              replay_world_to_internal(
-                self.rules,
-                self.static_index,
-                self.clone_action,
-                self.clone_event,
-                self.max_events_per_minute,
-                kept,
-                target_time,
-              ) {
-              Err(e) => return Err(e)
-              Ok((cw, cf, cfs, _, _)) => (cw, cf, cfs, RanFullReplay)
-            }
-        }
-      None =>
-        match
-          replay_world_to_internal(
-            self.rules,
-            self.static_index,
-            self.clone_action,
-            self.clone_event,
-            self.max_events_per_minute,
-            kept,
-            target_time,
-          ) {
-          Err(e) => return Err(e)
-          Ok((cw, cf, cfs, _, _)) => (cw, cf, cfs, NoCache)
-        }
-    }
-    match
-      (self.rules.can_arrive)(
-        clone_for_readonly_callback(self, cand_world),
-        target_time,
-      ) {
-      Err(reason) => return Err(ArrivalBlocked(reason))
-      Ok(_) => ()
-    }
-    let invalidated : Array[String] = []
-    for i = 0; i < self.fired_event_ids.length(); i = i + 1 {
-      let old_id = self.fired_event_ids[i]
-      if !cand_fired_set.contains(old_id) {
-        invalidated.push(old_id)
-      }
-    }
-    // Commit atomically ONLY AFTER can_arrive succeeds:
-    // - deferred cache telemetry incremented ONLY on commit
-    // - memories preserved intact, jumps_used increments once, carry_seconds resets to 0
-    // - history_epoch increments so actions_since callers know to resync
-    // - invalidated checkpoints pruned ONLY NOW (never before transaction commits)
-    record_cache_step(self, cache_kind)
-    self.active_actions = kept
-    self.carry_seconds = 0
-    self.jumps_used = self.jumps_used + 1
-    self.history_epoch = self.history_epoch + 1
-    match self.accel {
-      None => ()
-      Some(cache) => {
-        let valid_cps : Array[FrozenCheckpoint[W]] = []
-        for i = 0; i < cache.checkpoints.length(); i = i + 1 {
-          let cp = cache.checkpoints[i]
-          if checkpoint_matches_prefix(cp, kept, target_min) {
-            valid_cps.push(cp)
-          }
-        }
-        cache.checkpoints = valid_cps
-        cache.actions_since_checkpoint = 0
-      }
-    }
-    commit_step_world_and_frontier(
-      self,
-      cand_world,
-      FiredTracker::owned(cand_fired, cand_fired_set),
-      target_time,
-      false,
-    )
-    let report : StepReport[A, M] = {
-      direction: Backward,
-      from_time,
-      to_time: target_time,
-      triggered_events: [],
-      invalidated_event_ids: invalidated,
-      pruned_actions: pruned,
-      added_memories: [],
-      action_summary: None,
-      jump_consumed: true,
-    }
-    self.last_report = Some(
-      clone_step_report_with(report, self.clone_action, self.clone_memory),
-    )
-    Ok(report)
-  }
-}
-
-///|
-/// Convenience wrapper that parses raw (year, month, day) before performing transactional jump.
-pub fn[W, A, E, M, O] TimelineEngine::jump_to_ymd(
-  self : TimelineEngine[W, A, E, M, O],
-  year : Int32,
-  month : Int32,
-  day : Int32,
-) -> Result[StepReport[A, M], EngineError] {
-  match CalendarDate::new(year, month, day) {
-    None =>
-      Err(
-        InvalidDate(
-          year.to_string() + "-" + month.to_string() + "-" + day.to_string(),
-        ),
-      )
-    Some(date) => self.jump_to_date(date)
-  }
 }

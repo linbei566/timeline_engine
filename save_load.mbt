@@ -114,6 +114,46 @@ fn[A] min_rewinds_for_apply_at_start_overlap(
 }
 
 ///|
+/// A gap and an ApplyAtStart overlap at the same boundary can share one
+/// rewind. Exact jumps lift the locked-HH:MM restriction, but cannot prune
+/// anything after an action already effective at the last reachable minute.
+fn[A] rewind_cost(
+  policy : EnginePolicy,
+  origin : GameTime,
+  end_time : GameTime,
+  minute_jumps : Bool,
+  prev : ActionRecord[A],
+  target : GameTime,
+) -> Result[Int64, EngineError] {
+  let eff = prev.effective_time(policy.action_completion)
+  if eff >= end_time {
+    return Err(CorruptedSave("rewind after final instant is unreachable"))
+  }
+  if minute_jumps {
+    return Ok(1L)
+  }
+  if eff.date() == end_time.date() &&
+    !can_rewind_retaining_last_day_eff(policy, origin, eff) {
+    return Err(
+      CorruptedSave("rewind after retained max_date action is unreachable"),
+    )
+  }
+  if target < prev.completed_at {
+    Ok(
+      min_rewinds_for_apply_at_start_overlap(
+        policy,
+        origin,
+        end_time.date(),
+        prev,
+        target,
+      ),
+    )
+  } else {
+    Ok(1L)
+  }
+}
+
+///|
 /// Restore a session cleanly from a `SaveData` envelope, optionally binding an immutable
 /// `static_events` table (must match the static events used by the story), optional
 /// deep-clone hooks (`clone_action`, `clone_event`, `clone_memory`) for mutable payloads,
@@ -131,6 +171,8 @@ fn[A] min_rewinds_for_apply_at_start_overlap(
 ///   `O(M^2)` linear scan and leaves the loaded session on linear live deduplication (callers
 ///   must re-pass `memory_key` to `load()` to restore indexed live deduplication).
 ///
+/// Pass the same minute_jumps and max_time options used by start. Like origin,
+/// max_date and schedules, these are host rules: version changes with rules_version.
 /// Validation scope: verifies `format_version`, `story_id`, `rules_version`, quota/policy
 /// binding, static events, memory uniqueness, bounds, deterministic historical replay, and
 /// sound necessary-condition screening for chronological/rewind bounds (not a complete proof
@@ -147,6 +189,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
   clone_memory~ : ((M) -> M)? = None,
   memory_key~ : ((M) -> String)? = None,
   max_events_per_minute~ : Int32? = None,
+  minute_jumps~ : Bool = false,
+  max_time~ : GameTime? = None,
 ) -> Result[TimelineEngine[W, A, E, M, O], EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
@@ -162,6 +206,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       rules.max_date,
       static_events,
       clone_event~,
+      max_time~,
     ) {
     Err(e) => return Err(e)
     Ok(idx) => idx
@@ -214,7 +259,12 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     return Err(CorruptedSave("saved current_time is not a valid calendar time"))
   }
   if data.current_time < rules.origin ||
-    data.current_time.date() > rules.max_date {
+    exceeds_end(
+      data.current_time,
+      rules.max_date,
+      max_time,
+      carry=data.carry_seconds,
+    ) {
     return Err(CorruptedSave("saved current_time out of bounds"))
   }
   if data.carry_seconds < 0 || data.carry_seconds >= 60 {
@@ -230,20 +280,37 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       }
     None => ()
   }
-  // A calendar jump can only consume `jumps_used` if a valid target date != current_date
-  // exists that lands on a different timestamp without hitting BeforeOrigin/AfterMaxDate.
-  let can_ever_jump = if rules.origin.date() < rules.max_date {
-    true
-  } else {
-    rules.policy.before_origin == ClampToOrigin &&
-    rules.origin.date().to_epoch_days() > min_epoch_days &&
-    (rules.origin.hour < 23 || rules.origin.minute < 59)
+  let end_time = match max_time {
+    Some(t) => t
+    None =>
+      GameTime::new(
+        rules.max_date.year,
+        rules.max_date.month,
+        rules.max_date.day,
+        23,
+        59,
+      ).unwrap()
   }
+  // A calendar jump needs a full day of reachable time or a clamp from
+  // a later minute. Exact jumps only need two distinct permitted instants.
+  let span = end_time.to_epoch_minutes() - rules.origin.to_epoch_minutes()
+  let can_ever_jump = span >= 1440L ||
+    (
+      span > 0L &&
+      (
+        minute_jumps ||
+        (
+          rules.policy.before_origin == ClampToOrigin &&
+          (
+            rules.origin.date().to_epoch_days() > min_epoch_days ||
+            end_time.date() > rules.origin.date()
+          )
+        )
+      )
+    )
   if !can_ever_jump && data.jumps_used > 0 {
     return Err(
-      CorruptedSave(
-        "saved jumps_used is unreachable in a single-day unjumpable story",
-      ),
+      CorruptedSave("saved jumps_used is unreachable in an unjumpable story"),
     )
   }
   // Verify actions are chronologically valid, consistent with policy, reachable under jumps_used,
@@ -271,12 +338,12 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     if rec.started_at < rules.origin || rec.completed_at < rec.started_at {
       return Err(CorruptedSave("invalid action timestamps"))
     }
-    if rec.completed_at.date() > rules.max_date {
+    if exceeds_end(rec.completed_at, rules.max_date, max_time) {
       return Err(
         CorruptedSave(
           "action #" +
           rec.seq.to_string() +
-          " completed_at exceeds rules.max_date",
+          " completed_at exceeds timeline end",
         ),
       )
     }
@@ -298,59 +365,22 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       None => ()
       Some(prev_rec) => {
         let has_seq_gap = rec.seq.to_int64() > prev_rec.seq.to_int64() + 1L
-        let prev_eff = prev_rec.effective_time(rules.policy.action_completion)
-        match rules.policy.action_completion {
-          ApplyAtCompletion => {
-            if rec.started_at < prev_rec.completed_at {
-              return Err(CorruptedSave("overlapping action timestamps"))
-            }
-            if has_seq_gap {
-              if prev_eff.date() == rules.max_date &&
-                !can_rewind_retaining_last_day_eff(
-                  rules.policy,
-                  rules.origin,
-                  prev_eff,
-                ) {
-                return Err(
-                  CorruptedSave(
-                    "action sequence gap after retained max_date action is unreachable",
-                  ),
-                )
-              }
-              min_rewinds = min_rewinds + 1L
-            }
-          }
-          ApplyAtStart => {
-            let has_overlap = rec.started_at < prev_rec.completed_at
-            if (has_seq_gap || has_overlap) &&
-              prev_eff.date() == rules.max_date &&
-              !can_rewind_retaining_last_day_eff(
-                rules.policy,
-                rules.origin,
-                prev_eff,
-              ) {
-              return Err(
-                CorruptedSave(
-                  "ApplyAtStart rewind after retained max_date action is unreachable",
-                ),
-              )
-            }
-            // Take max(gap_need, overlap_need) at the same boundary so one rewind
-            // (or two locked-HH:MM rewinds) explaining both gap & overlap is never double-counted.
-            let boundary_need = if has_overlap {
-              min_rewinds_for_apply_at_start_overlap(
-                rules.policy,
-                rules.origin,
-                rules.max_date,
-                prev_rec,
-                rec.started_at,
-              )
-            } else if has_seq_gap {
-              1L
-            } else {
-              0L
-            }
-            min_rewinds = min_rewinds + boundary_need
+        let overlap = rec.started_at < prev_rec.completed_at
+        if overlap && rules.policy.action_completion == ApplyAtCompletion {
+          return Err(CorruptedSave("overlapping action timestamps"))
+        }
+        if has_seq_gap || overlap {
+          match
+            rewind_cost(
+              rules.policy,
+              rules.origin,
+              end_time,
+              minute_jumps,
+              prev_rec,
+              rec.started_at,
+            ) {
+            Err(e) => return Err(e)
+            Ok(cost) => min_rewinds = min_rewinds + cost
           }
         }
       }
@@ -378,28 +408,20 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
       let has_tail_gap = data.next_seq.to_int64() > prev_rec.seq.to_int64() + 1L
       let has_tail_incomplete = rules.policy.action_completion == ApplyAtStart &&
         data.current_time < prev_rec.completed_at
-      let prev_eff = prev_rec.effective_time(rules.policy.action_completion)
-      if (has_tail_gap || has_tail_incomplete) &&
-        prev_eff.date() == rules.max_date &&
-        !can_rewind_retaining_last_day_eff(rules.policy, rules.origin, prev_eff) {
-        return Err(
-          CorruptedSave("rewind after retained max_date action is unreachable"),
-        )
+      if has_tail_gap || has_tail_incomplete {
+        match
+          rewind_cost(
+            rules.policy,
+            rules.origin,
+            end_time,
+            minute_jumps,
+            prev_rec,
+            data.current_time,
+          ) {
+          Err(e) => return Err(e)
+          Ok(cost) => min_rewinds = min_rewinds + cost
+        }
       }
-      let tail_need = if has_tail_incomplete {
-        min_rewinds_for_apply_at_start_overlap(
-          rules.policy,
-          rules.origin,
-          rules.max_date,
-          prev_rec,
-          data.current_time,
-        )
-      } else if has_tail_gap {
-        1L
-      } else {
-        0L
-      }
-      min_rewinds = min_rewinds + tail_need
     }
   }
   if min_rewinds > data.jumps_used.to_int64() {
@@ -415,7 +437,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     Err(e) => return Err(e)
     Ok(b) => b
   }
-  let (rebuilt_world, rebuilt_fired, _, fin_wm) = match
+  let (rebuilt_world, rebuilt_fired, fin_wm) = match
     replay_and_validate_to(
       rules,
       static_index,
@@ -436,6 +458,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     clone_memory,
     memory_key,
     max_events_per_minute,
+    minute_jumps,
+    max_time,
     current_time: data.current_time,
     carry_seconds: data.carry_seconds,
     world: rebuilt_world,

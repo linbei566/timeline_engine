@@ -5,6 +5,13 @@ All notable changes to `linbei566/timeline_engine` are documented in this file.
 
 ---
 
+## [Unreleased]
+
+- Added opt-in `jump_to_time`, read-only previews for both jump modes and an optional inclusive final instant. Pass `minute_jumps` and `max_time` consistently at session creation and load. Existing date-only rules and the v2 save layout remain the default.
+- Replaced per-checkpoint event-list copies with prefix counts and an indexed frontier. Rewinds binary-search action history, replay a borrowed prefix view and trim discarded suffixes only after arrival validation.
+- Unified event windows across live actions, forward jumps, replay and load. Historical reconstruction skips diagnostic logs. Static schedule sorting compares calendar fields directly.
+- Added a one-minute greenhouse outcome example, generated branch/reload parity tests and a [local A/B benchmark](docs/rewind-benchmark.md).
+
 ## [0.3.2] - 2026-12-27
 
 ### Added

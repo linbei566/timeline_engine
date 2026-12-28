@@ -4,14 +4,21 @@
 
 ---
 
+## 工作区新增验证（未发布）
+
+- JS、Wasm、Wasm-GC 的 Debug 和 Release 各跑过 92 项测试。Native 通过 `moon check --target all --deny-warn`，本轮 Windows 本地环境缺少 MSVC，未执行 Native 测试。
+- [分钟边界](../minute_jump_test.mbt)覆盖截止秒、配额、回拨裁剪、可变报告和存档校验。[分支对照](../minute_parity_test.mbt)用两种同分钟顺序 × 两种行动生效策略，每组 160 步，对照加速与全量回放，并逐步重新读档。[温室测试](../examples/greenhouse/greenhouse_test.mbt)演示相差一分钟的两种结局。
+- 3,652,059 天公历校验、4,096 场景的 262,144 步差分、8,192 次读档加速检查通过。对照 `v0.2.2` 的 49,152 步输出一致。Web 桥接 Debug 和 Release 各通过 40 项探针。
+- 用 `node scripts/bench-rewind.mjs` 复跑[保留长历史前缀的基准](rewind-benchmark.md)。下方历史版本表保留各次提交时测得的数字。
+
 ## 1. 可重复自动化验证闭环（Verification Harness）
 
-每次代码改动均须通过同一套可重复验证流水线（本地与 GitHub Actions 完全一致）：
+以下是完整验证流水线。各次本地实测的后端范围单独记录。
 
 ```mermaid
 flowchart TD
   A["1. 静态门禁<br/>moon check --deny-warn"] --> B["2. 格式化与接口纯净度<br/>moon fmt & moon info<br/>git status --porcelain --untracked-files=all"]
-  B --> C["3. 全后端单元测试（82/82）<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
+  B --> C["3. 全后端单元测试<br/>Native / JS / Wasm / Wasm-GC<br/>Debug & Release 双配置"]
   C --> D["4. CLI 端到端冒烟<br/>moon run cmd/main --target js"]
   D --> E["5. Web 桥接与存储对抗探针（40/40）<br/>build-web.mjs (--debug & --release)<br/>check-bridge.mjs 双模式实跑"]
   E --> F["6. 发包清单校验 & 性能基准<br/>moon package --list<br/>moon run cmd/bench --target js --release<br/>node scripts/bench.mjs"]
@@ -46,7 +53,7 @@ moon package --list
 ### 远端 CI 实测记录
 
 - 工作流配置：[`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml)（已固定官方 MoonBit 工具链版本 **`1.0.0-rc3+59b6157b9`** 并做版本强断言，且随每次 CI 直接执行 `cmd/verify` 与 `scripts/verify-cross-version.mjs`）。
-- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 82/82 测试、未跟踪 `.mbti` 漂移检查、CLI、`cmd/verify` 全量历法与 4,096 场景差分、`v0.2.2` 跨版本 SHA-256 对拍以及 debug/release 双模式 40 项桥接探针；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿，`v0.3.0` 对应 PR #1 CI [Run #51782966171](https://github.com/linbei566/timeline_engine/actions/runs/51782966171) 与三平台固定工具链全绿 [Run #51813168581](https://github.com/linbei566/timeline_engine/actions/runs/51813168581)，`v0.3.1` 对应双平台全绿 [Run #51940424045](https://github.com/linbei566/timeline_engine/actions/runs/51940424045)）。
+- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI、`cmd/verify` 全量历法与 4,096 场景差分、`v0.2.2` 跨版本 SHA-256 对拍以及 debug/release 双模式 40 项桥接探针；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿，`v0.3.0` 对应 PR #1 CI [Run #51782966171](https://github.com/linbei566/timeline_engine/actions/runs/51782966171) 与三平台固定工具链全绿 [Run #51813168581](https://github.com/linbei566/timeline_engine/actions/runs/51813168581)，`v0.3.1` 对应双平台全绿 [Run #51940424045](https://github.com/linbei566/timeline_engine/actions/runs/51940424045)）。
 - `v0.1.0`～`v0.3.1` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Releases），并在全新空白工程通过 `moon add linbei566/timeline_engine@0.3.1` 完成洁净室验装。
 - **明确未自动化项**：`macos-latest` 因免费 runner 队列频繁超时被设为 `workflow_dispatch` 手动触发，未随每次 push 自动执行。
 
@@ -120,7 +127,7 @@ moon package --list
 | 专项维度 | 配置 / 分布 | 实测结果（JS Release） | 复杂度与边界解读 |
 |---|---|---|---|
 | **已触发事件扩展：关闭检查点** | `max_checkpoints = 0`（仅活前沿），`E = 5,000 → 50,000` | `5,000` 事件（`v0.3.1` 历史基线）：1,000× `world_snapshot()` `39.89 → 0.073 ms`（~546×），200× `act(0)` `78.33 → 0.293 ms`（~267×）；<br>`50,000` 事件（`e8e17a4` 独立实测）：200× `act(0)` **`1.97 ms`**，1,000× `world_snapshot()` **`0.22–0.28 ms`** | 活前沿步进与 `world_snapshot()` 仅付 `O(W)`，与已触发事件数 `E` 完全解耦 |
-| **已触发事件扩展：开启检查点** | 默认 `checkpoint_interval = 32, max_checkpoints = 32`，`E = 5,000 → 20,000 → 50,000` | 200× `act(0)`（含 6 次检查点落点，`e8e17a4` 独立实测）：`2.59 ms → 14.27 ms → 18.76 ms`；`world_snapshot()` 仍平直 `0.22–0.28 ms` | 每 `I` 步落点需复制 `O(W)` 世界与 `O(E)` 已触发事件列表（均摊 `O((W + E) / I)`，驻留 `O(C · E)`） |
+| **已触发事件扩展：开启检查点（v0.3.2 历史数据）** | 默认 `checkpoint_interval = 32, max_checkpoints = 32`，`E = 5,000 → 20,000 → 50,000` | 200× `act(0)`（含 6 次检查点落点，`e8e17a4` 独立实测）：`2.59 ms → 14.27 ms → 18.76 ms`；`world_snapshot()` 仍平直 `0.22–0.28 ms` | 每 `I` 步落点需复制 `O(W)` 世界与 `O(E)` 已触发事件列表（均摊 `O((W + E) / I)`，驻留 `O(C · E)`） |
 | **记忆桶化去重：`memory_key`** | `N = 10,000` / `50,000`（`e8e17a4` 独立多轮中位数） | `10,000` 条：唯一键 **`17.99 ms`**（`Eq=0`，`load()` **`2.80 ms`**） vs 64 桶碰撞 **`40.68 ms`**（`Eq=776,256`） vs 全碰撞 `955.33 ms`（`Eq=49,995,000`） vs 未开键 `980.62 ms`；<br>`50,000` 条：唯一键 **`66.37 ms`**（`load()` **`18.98 ms`**，净增堆 `+13.05 MB`）、高频重复 **`17.16 ms`**；全碰撞与未开键在 `8 s` 上限截断于 ~2.9 万条 | 良好键分布期望 `O(1)`，桶内最坏 `O(B)`，全碰撞退化为 `O(M²)`（未比旧路径更慢）；`load()` 需重传 `memory_key` 才能维持索引 |
 
 #### D. 真实 `time_capsule` 网页桥接、跨版本黄金裁判与全套探针（`6cbba19` 实测）

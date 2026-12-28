@@ -176,8 +176,6 @@ fn[W, A, E, M, O] clone_for_readonly_callback(
 }
 
 ///|
-
-///|
 /// Pure world-only snapshot helper (never clones `fired_event_ids`) with deferred cache telemetry.
 /// Callers such as `observe()` commit the returned `CacheStepKind` via `record_cache_step` ONLY
 /// upon success so failed observations never drift `acceleration_stats()`.
@@ -199,7 +197,7 @@ fn[W, A, E, M, O] snapshot_world_only_deferred(
             self.active_actions,
             self.current_time,
           ) {
-          Ok((w, _, _, _, _)) => (w, RanFullReplay)
+          Ok((w, _, _, _)) => (w, RanFullReplay)
           Err(_) =>
             ((cache.options.clone_world_deep)(self.world), RanFullReplay)
         }
@@ -215,7 +213,7 @@ fn[W, A, E, M, O] snapshot_world_only_deferred(
           self.active_actions,
           self.current_time,
         ) {
-        Ok((w, _, _, _, _)) => (w, NoCache)
+        Ok((w, _, _, _)) => (w, NoCache)
         Err(_) => {
           self.world_trusted_for_frontier = false
           (self.world, NoCache)
@@ -257,7 +255,7 @@ fn[W, A, E, M, O] snapshot_current_world(
             self.active_actions,
             self.current_time,
           ) {
-          Ok((w, fired, _, _, _)) => (w, fired)
+          Ok((w, fired, _, _)) => (w, fired)
           Err(_) =>
             (
               (cache.options.clone_world_deep)(self.world),
@@ -276,7 +274,7 @@ fn[W, A, E, M, O] snapshot_current_world(
           self.active_actions,
           self.current_time,
         ) {
-        Ok((w, fired, _, _, _)) => (w, fired)
+        Ok((w, fired, _, _)) => (w, fired)
         Err(_) => {
           self.world_trusted_for_frontier = false
           (self.world, clone_strings(self.fired_event_ids))
@@ -293,70 +291,51 @@ fn[W, A, E, M, O] snapshot_current_world(
 fn[W, A, E, M, O] scratch_current_for_mutation(
   self : TimelineEngine[W, A, E, M, O],
 ) -> Result[(W, FiredTracker, Int64, CacheStepKind), EngineError] {
-  let default_wm = self.current_time.to_epoch_minutes() + 1L
-  match self.accel {
-    Some(cache) =>
-      if frontier_matches_current(self, cache) {
-        Ok(
-          (
-            (cache.options.clone_world_deep)(cache.frontier.world),
-            FiredTracker::overlay(cache.frontier.fired_set),
-            cache.frontier.watermark_min,
-            HitFrontier,
-          ),
-        )
-      } else {
-        match
-          replay_world_to_internal(
-            self.rules,
-            self.static_index,
-            self.clone_action,
-            self.clone_event,
-            self.max_events_per_minute,
-            self.active_actions,
-            self.current_time,
-          ) {
-          Err(e) => Err(e)
-          Ok((w, fired, fired_set, _, fin_wm)) =>
-            Ok(
-              (
-                w,
-                FiredTracker::owned(fired, fired_set),
-                max_i64(fin_wm, default_wm),
-                RanFullReplay,
-              ),
-            )
-        }
-      }
-    None =>
-      match
-        replay_world_to_internal(
-          self.rules,
-          self.static_index,
-          self.clone_action,
-          self.clone_event,
-          self.max_events_per_minute,
-          self.active_actions,
-          self.current_time,
-        ) {
-        Err(e) => Err(e)
-        Ok((w, fired, fired_set, _, fin_wm)) =>
-          Ok(
-            (
-              w,
-              FiredTracker::owned(fired, fired_set),
-              max_i64(fin_wm, default_wm),
-              NoCache,
-            ),
-          )
-      }
+  if self.accel is Some(cache) && frontier_matches_current(self, cache) {
+    return Ok(
+      (
+        (cache.options.clone_world_deep)(cache.frontier.world),
+        FiredTracker::overlay(
+          cache.frontier.fired_set,
+          cache.frontier.fired_event_ids.length(),
+        ),
+        cache.frontier.watermark_min,
+        HitFrontier,
+      ),
+    )
+  }
+  match
+    replay_world_to_internal(
+      self.rules,
+      self.static_index,
+      self.clone_action,
+      self.clone_event,
+      self.max_events_per_minute,
+      self.active_actions,
+      self.current_time,
+    ) {
+    Err(e) => Err(e)
+    Ok((w, fired, fired_set, fin_wm)) =>
+      Ok(
+        (
+          w,
+          FiredTracker::owned(fired, fired_set),
+          fin_wm,
+          if self.accel is Some(_) {
+            RanFullReplay
+          } else {
+            NoCache
+          },
+        ),
+      )
   }
 }
 
 ///|
 /// Commit a verified transaction's world and fired-event tracker into both `self` and
 /// `cache.frontier`. When `tracker.overlay == true`, only the O(K) newly fired IDs are
-/// appended to the committed frontier array and hash set (avoiding O(E) full copies).
+/// appended during forward play. A verified checkpoint rewind truncates the
+/// corresponding tail in place, preserving the borrowed prefix and its positions.
 fn[W, A, E, M, O] commit_step_world_and_frontier(
   self : TimelineEngine[W, A, E, M, O],
   committed_world : W,
@@ -375,11 +354,23 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
     Some(cache) => {
       let prefix_len = self.active_actions.length()
       let last_seq = last_seq_of(self.active_actions)
-      if tracker.overlay {
+      if tracker.overlay &&
+        tracker.prefix_len < cache.frontier.fired_event_ids.length() {
+        // Checkpoint replay already verified the rebuilt suffix against
+        // the frontier. Reuse it in place and forget only IDs past target.
+        let count = tracker.prefix_len + tracker.added_ids.length()
+        let ids = cache.frontier.fired_event_ids
+        for i = count; i < ids.length(); i = i + 1 {
+          cache.frontier.fired_set.remove(ids[i])
+        }
+        ids.truncate(count)
+        self.fired_event_ids = ids
+      } else if tracker.overlay {
         for i = 0; i < tracker.added_ids.length(); i = i + 1 {
           let id = tracker.added_ids[i]
           cache.frontier.fired_event_ids.push(id)
-          cache.frontier.fired_set[id] = true
+          cache.frontier.fired_set[id] = cache.frontier.fired_event_ids.length() -
+            1
         }
         self.fired_event_ids = cache.frontier.fired_event_ids
       } else {
@@ -407,7 +398,7 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
             settled_through_min: settled_min,
             watermark_min: next_wm,
             world: cp_world,
-            fired_event_ids: clone_strings(cache.frontier.fired_event_ids),
+            fired_count: cache.frontier.fired_event_ids.length(),
             estimated_units: est_units,
           })
           cache.actions_since_checkpoint = 0
@@ -421,7 +412,7 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
 ///|
 fn[W, A] checkpoint_matches_prefix(
   cp : FrozenCheckpoint[W],
-  kept : Array[ActionRecord[A]],
+  kept : ArrayView[ActionRecord[A]],
   target_min : Int64,
 ) -> Bool {
   if cp.prefix_len > kept.length() || cp.settled_through_min > target_min {
@@ -437,27 +428,18 @@ fn[W, A] checkpoint_matches_prefix(
 ///|
 fn[W, A] find_best_checkpoint(
   cps : Array[FrozenCheckpoint[W]],
-  kept : Array[ActionRecord[A]],
+  kept : ArrayView[ActionRecord[A]],
   target_min : Int64,
 ) -> FrozenCheckpoint[W]? {
-  let mut best : FrozenCheckpoint[W]? = None
+  // Creation only appends, eviction preserves order and rewind drops a suffix.
+  // The newest compatible checkpoint therefore has the longest action prefix.
   for i = cps.length() - 1; i >= 0; i = i - 1 {
     let cp = cps[i]
     if checkpoint_matches_prefix(cp, kept, target_min) {
-      match best {
-        None => best = Some(cp)
-        Some(cur) =>
-          if cp.prefix_len > cur.prefix_len ||
-            (
-              cp.prefix_len == cur.prefix_len &&
-              cp.settled_through_min > cur.settled_through_min
-            ) {
-            best = Some(cp)
-          }
-      }
+      return Some(cp)
     }
   }
-  best
+  None
 }
 
 ///|
@@ -494,7 +476,7 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
         self.active_actions,
         self.current_time,
       ) {
-      Ok((rw, rf, rfs, _, fin_wm)) => {
+      Ok((rw, rf, rfs, fin_wm)) => {
         self.world = rw
         self.fired_event_ids = rf
         let wm = max_i64(fin_wm, settled_min + 1L)
@@ -549,7 +531,7 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
       settled_through_min: settled_min,
       watermark_min: next_wm,
       world: cp_world,
-      fired_event_ids: clone_strings(clean_fired),
+      fired_count: clean_fired.length(),
       estimated_units: estimate_units_for(options, cp_world),
     })
     evict_checkpoints_if_needed(cache)

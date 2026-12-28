@@ -127,7 +127,7 @@ pub fn EngineError::to_message(self : EngineError) -> String {
     NegativeDuration => "Duration must not be negative"
     SameDayRejected => "Jumping to the same calendar day is rejected by policy"
     BeforeOrigin => "Target time is earlier than story origin"
-    AfterMaxDate => "Target date exceeds rules.max_date"
+    AfterMaxDate => "Target exceeds the configured timeline end"
     NoJumpsRemaining => "No timeline jumps remaining"
     ArrivalBlocked(r) => "Arrival blocked: " + r
     ActionRejected(r) => "Action rejected: " + r
@@ -401,7 +401,8 @@ priv struct FrozenCheckpoint[W] {
   settled_through_min : Int64
   watermark_min : Int64
   world : W
-  fired_event_ids : Array[String]
+  // Events form an immutable prefix of the active timeline until this checkpoint is evicted.
+  fired_count : Int32
   estimated_units : Int64
 }
 
@@ -414,7 +415,7 @@ priv struct FrontierState[W] {
   mut watermark_min : Int64
   mut world : W
   mut fired_event_ids : Array[String]
-  mut fired_set : Map[String, Bool]
+  mut fired_set : Map[String, Int32]
 }
 
 ///|
@@ -424,7 +425,9 @@ priv struct FrontierState[W] {
 /// tracker is discarded with zero mutation, and on commit only `added_ids` (O(K)) are merged.
 /// When `overlay == false`, `base_set` and `added_ids` are owned by the replay and mutated directly.
 priv struct FiredTracker {
-  base_set : Map[String, Bool]
+  // Stable zero-based positions let a checkpoint borrow just its own prefix.
+  base_set : Map[String, Int32]
+  prefix_len : Int32
   delta_set : Map[String, Bool]
   added_ids : Array[String]
   overlay : Bool
@@ -475,13 +478,15 @@ struct TimelineEngine[W, A, E, M, O] {
   clone_memory : ((M) -> M)?
   memory_key : ((M) -> String)?
   max_events_per_minute : Int32?
+  minute_jumps : Bool
+  max_time : GameTime?
   mut current_time : GameTime
   mut carry_seconds : Int32
   mut world : W
   mut world_watermark_min : Int64
   mut world_trusted_for_frontier : Bool
   mut next_seq : Int32
-  mut active_actions : Array[ActionRecord[A]]
+  active_actions : Array[ActionRecord[A]]
   mut fired_event_ids : Array[String]
   memories : Array[M]
   memory_buckets : Map[String, Array[M]]?

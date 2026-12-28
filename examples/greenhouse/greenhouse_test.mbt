@@ -54,3 +54,44 @@ test "audit: huge WaitHours rejected instead of wrapping to zero or 44 minutes" 
   assert_true(eng.act(WaitHours(1073741824)) is Err(ActionRejected(_)))
   assert_true(eng.act(WaitHours(71582789)) is Err(ActionRejected(_)))
 }
+
+///|
+/// Opening the valve takes five minutes. With AutoEventsFirst, starting at
+/// 11:55 misses the noon check, while 11:54 changes tomorrow's outcome.
+test "greenhouse: preview rewinding one minute across the last safe valve start" {
+  let noon = @engine.GameTime::parse("2026-04-02 12:00").unwrap()
+  let end = noon.try_add_days(1).unwrap()
+  let rules = {
+    ..@greenhouse.greenhouse_story_rules(),
+    max_date: end.date(),
+    rules_version: "minute-demo",
+  }
+  let eng = @engine.TimelineEngine::start(
+    rules,
+    static_events=@greenhouse.greenhouse_static_events(),
+    minute_jumps=true,
+    max_time=Some(end),
+  )
+  ignore(eng.jump_to_time(noon.try_add_minutes(-5L).unwrap()).unwrap())
+  ignore(eng.act(OpenValve).unwrap())
+  assert_eq(eng.world_snapshot().moisture, 5)
+  ignore(eng.jump_to_time(end).unwrap())
+  ignore(eng.observe(InspectPlant).unwrap())
+  assert_eq(eng.world_snapshot().plant, Wilted)
+
+  let safe = noon.try_add_minutes(-6L).unwrap()
+  let preview = eng.preview_jump_to_time(safe).unwrap()
+  assert_eq(preview.invalidated_event_ids, ["day2_check", "day3_settlement"])
+  assert_eq(preview.pruned_actions[0].payload, OpenValve)
+  assert_eq(eng.clock_status().current_time, end)
+  assert_eq(eng.jump_to_time(safe).unwrap(), preview)
+  ignore(eng.act(OpenValve).unwrap())
+  ignore(eng.jump_to_time(end).unwrap())
+  ignore(eng.observe(InspectPlant).unwrap())
+  assert_eq(eng.world_snapshot().plant, Thriving)
+  assert_eq(eng.memories_snapshot(), [
+    SawPlantOutcome(Wilted),
+    SawPlantOutcome(Thriving),
+  ])
+  assert_true(eng.advance_seconds(1) is Err(AfterMaxDate))
+}
