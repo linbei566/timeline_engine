@@ -233,98 +233,6 @@ fn max_i64(a : Int64, b : Int64) -> Int64 {
 }
 
 ///|
-/// Unified 2-way event selector merging the immutable `StaticEventIndex` (`O(log E + K)`)
-/// with freshly queried dynamic events from `rules.scheduled_events(world)`.
-/// Rejects any dynamic event whose ID collides with the static index instead of silently
-/// letting either source shadow the other.
-fn[E] pick_next_event_unified(
-  static_index : StaticEventIndex[E],
-  static_cursor : Ref[Int32],
-  dynamic_events : Array[ScheduledEvent[E]],
-  origin_min : Int64,
-  min_inclusive : Int64,
-  max_inclusive : Int64,
-  fired : FiredTracker,
-) -> Result[(ScheduledEvent[E], Int64)?, EngineError] {
-  let has_static = !static_index.entries.is_empty()
-  // Always detect static/dynamic collisions AND duplicate dynamic IDs across all emitted
-  // dynamic events first (zero-allocation fast path when dynamic_events.length() <= 2).
-  let n_dyn = dynamic_events.length()
-  let dyn_seen : Map[String, Bool]? = if n_dyn > 2 {
-    Some(Map([]))
-  } else {
-    None
-  }
-  let mut best_dyn : ScheduledEvent[E]? = None
-  let mut best_dyn_min = 0L
-  let window_open = max_inclusive >= min_inclusive
-  for i = 0; i < n_dyn; i = i + 1 {
-    let ev = dynamic_events[i]
-    if has_static && static_index.id_set.contains(ev.id) {
-      return Err(
-        EventIdConflict(
-          "dynamic event id '" + ev.id + "' collides with static event index",
-        ),
-      )
-    }
-    match dyn_seen {
-      Some(seen) => {
-        if seen.contains(ev.id) {
-          return Err(EventIdConflict("duplicate dynamic event id: " + ev.id))
-        }
-        seen[ev.id] = true
-      }
-      None =>
-        if n_dyn == 2 && i == 1 && dynamic_events[0].id == ev.id {
-          return Err(EventIdConflict("duplicate dynamic event id: " + ev.id))
-        }
-    }
-    if !window_open || fired.contains(ev.id) || !ev.at.is_valid() {
-      continue
-    }
-    let ev_min = ev.at.to_epoch_minutes()
-    if ev_min > origin_min && ev_min >= min_inclusive && ev_min <= max_inclusive {
-      match best_dyn {
-        None => {
-          best_dyn = Some(ev)
-          best_dyn_min = ev_min
-        }
-        Some(cur_best) =>
-          if ev_min < best_dyn_min ||
-            (ev_min == best_dyn_min && ev.id < cur_best.id) {
-            best_dyn = Some(ev)
-            best_dyn_min = ev_min
-          }
-      }
-    }
-  }
-  if !window_open {
-    return Ok(None)
-  }
-  let best_static = peek_next_static_event(
-    static_index, static_cursor, min_inclusive, max_inclusive, fired,
-  )
-  match best_static {
-    None =>
-      match best_dyn {
-        None => Ok(None)
-        Some(d) => Ok(Some((d, best_dyn_min)))
-      }
-    Some(s) => {
-      let s_min = static_index.entry_minutes[static_cursor.val]
-      if best_dyn is Some(d) &&
-        (best_dyn_min < s_min || (best_dyn_min == s_min && d.id < s.id)) {
-        return Ok(Some((d, best_dyn_min)))
-      }
-      // This cursor lives only for this transaction. Advance it when returning
-      // a static event so the next lookup need not check that ID again.
-      static_cursor.val = static_cursor.val + 1
-      Ok(Some((s, s_min)))
-    }
-  }
-}
-
-///|
 fn validate_max_events_per_minute(limit : Int32?) -> Result[Unit, EngineError] {
   match limit {
     Some(n) =>
@@ -344,7 +252,9 @@ fn validate_max_events_per_minute(limit : Int32?) -> Result[Unit, EngineError] {
 ///|
 /// Share one static index cursor and event budget across all windows in a
 /// transaction. Only live steps materialize diagnostic logs.
-priv struct EventScan {
+priv struct EventScan[E] {
+  mut recurring : @pq.PriorityQueue[Occurrence]?
+  mut dynamic : DynamicCursor[E]?
   origin_min : Int64
   static_cursor : Ref[Int32]
   max_events_per_minute : Int32?
@@ -355,15 +265,17 @@ priv struct EventScan {
 }
 
 ///|
-fn EventScan::new(
+fn[E] EventScan::new(
   origin_min : Int64,
   max_events_per_minute : Int32?,
   fired : FiredTracker,
   logs~ : Array[TriggeredEventLog]? = None,
-) -> EventScan {
+) -> EventScan[E] {
   {
     origin_min,
     static_cursor: Ref(0),
+    recurring: None,
+    dynamic: None,
     max_events_per_minute,
     cur_ev_min: 0L,
     cur_min_events: 0,
@@ -377,7 +289,7 @@ fn[W, A, E, M, O] EventScan::live(
   engine : TimelineEngine[W, A, E, M, O],
   fired : FiredTracker,
   logs : Array[TriggeredEventLog],
-) -> EventScan {
+) -> EventScan[E] {
   EventScan::new(
     engine.rules.origin.to_epoch_minutes(),
     engine.max_events_per_minute,
@@ -388,8 +300,8 @@ fn[W, A, E, M, O] EventScan::live(
 
 ///|
 /// Carry the per-minute cap across an action boundary, including the Unix epoch.
-fn EventScan::check_budget(
-  self : EventScan,
+fn[E] EventScan::check_budget(
+  self : EventScan[E],
   ev_min : Int64,
 ) -> Result[Unit, EngineError] {
   if self.max_events_per_minute is Some(cap) {
@@ -416,9 +328,9 @@ fn EventScan::check_budget(
 /// Even a closed window validates IDs, so a zero-minute action cannot hide a
 /// collision by immediately cancelling it with another action.
 fn[W, A, E, M, O] EventScan::settle(
-  self : EventScan,
+  self : EventScan[E],
   rules : StoryRules[W, A, E, M, O],
-  static_index : StaticEventIndex[E],
+  static_index : ScheduleIndex[W, E],
   clone_event : ((E) -> E)?,
   start_world : W,
   min_inclusive : Int64,
@@ -428,21 +340,12 @@ fn[W, A, E, M, O] EventScan::settle(
   let mut watermark = min_inclusive
   while true {
     match
-      pick_next_event_unified(
-        static_index,
-        self.static_cursor,
-        (rules.scheduled_events)(w),
-        self.origin_min,
-        watermark,
-        max_inclusive,
-        self.fired,
+      self.next_event(
+        rules, static_index, clone_event, w, watermark, max_inclusive,
       ) {
       Err(e) => return Err(e)
       Ok(None) => break
       Ok(Some((ev, ev_min))) => {
-        if self.check_budget(ev_min) is Err(e) {
-          return Err(e)
-        }
         let outcome = (rules.apply_event)(
           w,
           clone_scheduled_event(clone_event, ev),
@@ -465,7 +368,7 @@ fn[W, A, E, M, O] EventScan::settle(
 /// that minute open for the next window. Each action boundary is converted once.
 fn[W, A, E, M, O] replay_world_from_state(
   rules : StoryRules[W, A, E, M, O],
-  static_index : StaticEventIndex[E],
+  static_index : ScheduleIndex[W, E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
   max_events_per_minute : Int32?,
@@ -522,7 +425,7 @@ fn[W, A, E, M, O] replay_world_from_state(
 /// and honoring each record's `after_minute_events` boundary even at 9999-12-31 23:59.
 fn[W, A, E, M, O] replay_world_to_internal(
   rules : StoryRules[W, A, E, M, O],
-  static_index : StaticEventIndex[E],
+  static_index : ScheduleIndex[W, E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
   max_events_per_minute : Int32?,
@@ -555,7 +458,7 @@ fn[W, A, E, M, O] replay_world_to_internal(
 /// (never reading future memories), returning final watermark for direct Frontier handoff (E2).
 fn[W, A : Eq, E, M, O] replay_and_validate_to(
   rules : StoryRules[W, A, E, M, O],
-  static_index : StaticEventIndex[E],
+  static_index : ScheduleIndex[W, E],
   clone_action : ((A) -> A)?,
   clone_event : ((E) -> E)?,
   max_events_per_minute : Int32?,

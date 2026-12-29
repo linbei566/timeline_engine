@@ -8,7 +8,19 @@ It is designed for time-travel narrative games, multi-day life simulations, and 
 
 **MoonBit 黑客松** · [申报目标、交付对照与三个场景的验收结果](#hackathon-deliverables)
 
-![Interactive Web Demo Preview](docs/demo-preview.png)
+### 温室时间线实验室 · 源码版
+
+同一棵植物，分支 A 在 11:55 开始浇水，分支 B 提早 1 分钟。点选一条分支，拖动时钟，预览会撤销哪些行动，再试着改变结果。页面直接调用 MoonBit 引擎，可对照两条独立历史，也能在本机实测一万次行动。
+
+```sh
+node scripts/build-web.mjs --release
+node scripts/serve-web.mjs
+# http://127.0.0.1:4173/lab.html
+```
+
+![Greenhouse timeline debugger showing a one-minute fork](docs/lab-preview.png)
+
+[周期调度与分支接口](docs/scheduling.md) · [MoonBit 演示代码](web_bridge/lab.mbt) · [原班级沙盒预览](docs/demo-preview.png)
 
 ---
 
@@ -130,6 +142,12 @@ test "quick start: rewind and rewrite causality" {
 
 ---
 
+## Lazy schedules and independent branches (unreleased)
+
+Pass `recurring_rules=[rule]` at start and load to seek directly to the first eligible occurrence. Use `dynamic_revision=Some(key)` only when equal keys guarantee an unchanged dynamic schedule, including payloads. Leaving the key out keeps the default re-query after every transition.
+
+`game.fork()` returns a separate session with the same clock, history, memories and spent quota. `game.diff(branch)` compares typed worlds, the common action prefix, differing action suffixes and event IDs without spending a jump. See the [contracts, measurements and tests](docs/scheduling.md).
+
 ## Minute jumps and previews (unreleased)
 
 The greenhouse checks soil moisture at noon. Opening the valve takes five minutes.
@@ -180,9 +198,9 @@ fn preview_example(
 | **Layer 3: Cross-Save Guide** | Witnessed branches & parent-child paths | Managed by host outside engine; accumulates forever | Never overwritten by loading old saves; engine rules never read it |
 
 ### Key Guarantees
-- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `static_events.mbt`, `recurrence.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `jump.mbt`, `save_load.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
+- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `static_events.mbt`, `recurrence.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `jump.mbt`, `save_load.mbt`, `schedule.mbt`, `recurrence_seek.mbt`, `branch.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
 - **Compile-Time Encapsulation & O(1) Gregorian Calendar (`v0.3.0`)**: `TimelineEngine` is a fully opaque type (no external field mutation backdoors; read state via `clock_status()`, `world_snapshot()`, `memories_snapshot()`, `rules_meta()`, `recent_actions()`, `actions_since()`, `view()`). `CalendarDate` and `GameTime` are read-only `pub struct`s (field reads & pattern matching allowed; external construction must go through validated `new` / `parse` / `try_*` APIs). Includes O(1) `CalendarDate::weekday()` / `GameTime::weekday()` (`Mon..Sun`), `GameTime::try_add_days()`, and optional `clone_action` / `clone_event` / `clone_memory` hooks on `start` / `try_start` / `load` for full deep-clone isolation whenever `A`/`E`/`M` embed mutable containers.
-- **High-Density Static Event Index & 2-Way Dynamic Merge (`v0.3.0`)**: Pass immutable fixed schedules via `static_events=` to `start` / `try_start` / `load` (`O(E log E)` build, `O(log E + K)` window lookup via sorted array + binary search) while keeping genuinely cancellable / world-dependent events in `rules.scheduled_events(world)`. Enforces three causal iron laws: (1) **never batch** static + dynamic events (dynamic source is re-queried after every single applied event; same-minute tie-breaking uses MoonBit's `String::compare` shortlex order consistently across static and dynamic sources for full `v0.2.2` compatibility), (2) **reject any static/dynamic ID collision** (`Err(EventIdConflict(_))`) atomically at `start`/`try_start`, `act()` commit, and event stepping, and (3) **never persist cursors in `SaveData`** (ephemeral cursors always reconstruct from `Int64` epoch-minute watermark + `fired_set`).
+- **High-Density Static Event Index & 2-Way Dynamic Merge (`v0.3.0`)**: Pass immutable fixed schedules via `static_events=` to `start` / `try_start` / `load` (`O(E log E)` build, `O(log E + K)` window lookup via sorted array + binary search) while keeping genuinely cancellable / world-dependent events in `rules.scheduled_events(world)`. Enforces three causal iron laws: (1) **never batch** static + dynamic events (by default the dynamic source is re-queried after every single applied event; same-minute tie-breaking uses MoonBit's `String::compare` shortlex order consistently across static and dynamic sources for full `v0.2.2` compatibility), (2) **reject any static/dynamic ID collision** (`Err(EventIdConflict(_))`) atomically at `start`/`try_start`, `act()` commit, and event stepping, and (3) **never persist cursors in `SaveData`** (ephemeral cursors always reconstruct from `Int64` epoch-minute watermark + `fired_set`).
 - **Pure Standalone Recurrence Helper (`v0.3.0`, `recurrence.mbt`)**: Declaratively expand `Daily`, `EveryNDays(n)` (phase-anchored), `Weekly(days)`, and non-drifting `Monthly(day, Skip | ClampToMonthEnd)` (e.g., Jan 31 → Feb 28/29 → Mar 31) into deterministic `ScheduledEvent[E]` lists with explicit `max_events` budget protection (`Err(RecurrenceBudgetExceeded(_))`, never silent truncation).
 - **Opt-In Incremental Frontier + Bounded Checkpoints (`v0.2.0` + `v0.3.0` E2 + `v0.3.1` `FiredTracker`)**: Call `enable_acceleration(AccelerationOptions::new(clone_world_deep, ...))` for runtime-only Incremental Frontier advancement + near-dense/far-sparse frozen checkpoints. Distinguish steady-state Frontier steps (`O(W)` world deep-copy, copy-free `O(K)` event delta merge, independent of `N` and `E`), periodic Checkpoint creation at interval `I` (extra `O(W)` world copy + one `O(1)` event prefix count, amortized snapshot copying `O((W + 1) / I)`), full `view()` (`O(W + N + E + M)`), and lightweight reads (`clock_status()` `O(1)`, `world_snapshot()` `O(W)`, `recent_actions(L)` `O(min(N, L))`, `actions_since()` `O(Δ)`). Since `v0.3.0` (Direction E2), enabling acceleration immediately after `TimelineEngine::load()` adopts the engine's trusted loaded world directly with **0 redundant full replay**.
 - **Optional Bucket-Indexed Memory Deduplication (`v0.3.2`, `memory_key`)**: Pass optional `memory_key=Some(kf)` to `start` / `try_start` / `load` to index Layer-2 memories alongside the authoritative `memories` list. Caller contract: `kf` must be **deterministic, stable, and side-effect-free**, satisfying `m1 == m2 => kf(m1) == kf(m2)`; when `M` embeds mutable containers, pair with a deep-copy `clone_memory` preserving both `Eq` and `kf`. Under well-distributed keys, live dedup is **expected `O(1)`** per lookup (and `load()` verification expected `O(M)`); worst-case bucket scan is **`O(B)`** (`B` = bucket length), degrading to **`O(M²)`** cumulative comparisons under full key collision. Omitting `memory_key` keeps the legacy linear scan; callers must **re-pass `memory_key` to `load()`** to restore indexed live deduplication.
@@ -303,7 +321,10 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 ├── types.mbt                      # Opaque TimelineEngine, RulesMeta, EnginePolicy, StoryRules, SaveData, AccelerationOptions
 ├── static_events.mbt              # Immutable sorted StaticEventIndex[E], O(log E + K) binary search & rule validators
 ├── recurrence.mbt                 # Pure standalone RecurringRule helper (Daily/EveryNDays/Weekly/Monthly + budget guard)
-├── replay.mbt                     # Unified 2-way static+dynamic event merge, Int64 monotonic watermark & load validator
+├── replay.mbt                     # Shared event scan, monotonic minute watermark & load validator
+├── schedule.mbt                   # Static, recurring & dynamic merge plus per-scan revision index
+├── recurrence_seek.mbt            # Calendar seek without materializing skipped occurrences
+├── branch.mbt                     # Isolated session fork and typed TimelineDiff
 ├── acceleration.mbt               # Opt-in Incremental Frontier (E2 zero-double-replay), bounded checkpoints & eviction
 ├── engine.mbt                     # Constructors, lightweight reads (clock_status/world_snapshot/memories_snapshot/rules_meta) & ops
 ├── jump.mbt                       # Transactional date and minute jumps, previews and prefix rewind
@@ -328,6 +349,7 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 ├── cmd/
 │   ├── main/                      # Headless CLI demo (runs without browser)
 │   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
+│   ├── bench_schedule/            # 100-year calendar and a changing 2,048-event schedule
 │   ├── bench_rewind/              # Long-prefix rewind and forward benchmark
 │   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
 ├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_*) + target-conditional JS type guards
@@ -368,10 +390,11 @@ moon run cmd/verify --target wasm-gc --release
 node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 
 # 4. Build MoonBit -> JS ESM bundle (debug & release), run 40 adversarial probes, and run benchmarks
-node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
-node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
+node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
+node scripts/build-web.mjs --release && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
 moon run cmd/bench --target js --release
 node scripts/bench.mjs
+moon run cmd/bench_schedule --target js --release
 
 # 5. Verify mooncakes.io package manifest and launch the interactive browser micro-sandbox
 moon package --list
@@ -385,14 +408,14 @@ node scripts/serve-web.mjs
 
 - **Client-side save contract**: Validation guarantees structural, version, rule consistency, deterministic replay, and sound necessary-condition screening for chronological/rewind bounds (not a complete proof of full historical reachability for arbitrary tampered saves); competitive online anti-cheat requires server-authoritative counters and signatures.
 - **CI runner coverage**: `ubuntu-latest` and `windows-latest` run automatically on every push/PR; `macos-latest` is kept as manual `workflow_dispatch` to avoid free-tier queue cancellations.
-- **Planned for v0.4+**: Generic JSON codec toolkit (distilled from `time_capsule` + `class_sandbox`), window-aware lazy recurring event source interface, and optional timeline diff helper driven by real playable game needs.
+- **Remaining work**: A generic JSON codec toolkit beyond the existing story-specific codecs. Branch storage, labels and merge policy stay with the host.
 
 ---
 
 ## Credits & Multi-AI Engineering Collaboration
 
 - **Project Direction, Game Mechanics & Final Sign-Off**: `@linbei566`
-- **ChatGPT（Codex）** — 核心架构设计、技术评审、独立审计与性能优化方案
+- **[Codex](https://github.com/codex)** — 核心架构与性能优化、分钟跳转、周期调度、分支对比、温室调试页与回归验证
 - **Gemini（Antigravity）** — 引擎核心与示例实现、高自由度微沙盒、网页桥接、前端持久化、自动化测试与基准工程
 - **DeepSeek（Deepseek Harness）** — 独立参考模型黑盒模糊测试（10,240 组 / 53.2 万次随机操作）、极限历法边界挖掘与破坏性黑盒审计
 

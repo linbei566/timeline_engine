@@ -1,8 +1,7 @@
 ///|
 /// Pure, standalone recurring-event generator (`v0.3.0`, Direction C).
-/// Intentionally decoupled from the core scheduler: hosts generate bounded deterministic
-/// `ScheduledEvent[E]` arrays for a known date range (feeding static event indices or
-/// domain logic) with explicit budget protection against runaway multi-century expansion.
+/// Generate a bounded array for inspection or static binding. For an on-demand
+/// schedule, pass the rules directly as recurring_rules to start, try_start or load.
 
 ///|
 /// Strategy when a monthly recurrence targets a day (e.g. 31) that does not exist
@@ -27,6 +26,8 @@ pub(all) enum RecurrencePattern {
 ///|
 /// Configuration for generating deterministic bounded `ScheduledEvent[E]` instances.
 /// Each emitted event gets canonical ID `rule_id + "@" + at.format()`.
+/// A lazy binding reserves this ID pattern even on skipped dates. Use unique
+/// rule IDs and deterministic payload factories safe to call during replay.
 pub(all) struct RecurringRule[E] {
   rule_id : String
   pattern : RecurrencePattern

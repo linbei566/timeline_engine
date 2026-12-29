@@ -4,11 +4,6 @@
 /// and never serialized into `SaveData`.
 
 ///|
-fn[E] empty_static_index() -> StaticEventIndex[E] {
-  { entries: [], entry_minutes: [], id_set: Map([]), }
-}
-
-///|
 /// A minute cutoff can narrow the final day only. Keep one validator for
 /// constructors, loading and standalone schedule validation, even for [].
 fn validate_max_time(
@@ -40,13 +35,15 @@ fn exceeds_end(
 }
 
 ///|
-fn[E] build_static_event_index(
+fn[W, E] build_schedule_index(
   origin : GameTime,
   max_date : CalendarDate,
   events : Array[ScheduledEvent[E]],
   clone_event~ : ((E) -> E)? = None,
+  recurring_rules~ : Array[RecurringRule[E]] = [],
+  dynamic_revision~ : ((W) -> Int64)? = None,
   max_time~ : GameTime? = None,
-) -> Result[StaticEventIndex[E], EngineError] {
+) -> Result[ScheduleIndex[W, E], EngineError] {
   if !origin.is_valid() {
     return Err(CorruptedSave("story rules origin is not a valid calendar time"))
   }
@@ -61,8 +58,19 @@ fn[E] build_static_event_index(
   if validate_max_time(origin, max_date, max_time) is Err(e) {
     return Err(e)
   }
-  if events.is_empty() {
-    return Ok(empty_static_index())
+  let recurring_ids : Map[String, Bool] = Map([])
+  let recurring = []
+  for rule in recurring_rules {
+    if validate_recurring_rule(rule, 0) is Err(e) {
+      return Err(e)
+    }
+    if recurring_ids.contains(rule.rule_id) {
+      return Err(
+        EventIdConflict("duplicate recurring rule id: " + rule.rule_id),
+      )
+    }
+    recurring_ids[rule.rule_id] = true
+    recurring.push(freeze_recurring_rule(rule))
   }
   let id_set : Map[String, Bool] = Map([])
   let cloned : Array[ScheduledEvent[E]] = []
@@ -89,25 +97,30 @@ fn[E] build_static_event_index(
         InvalidStaticEvent("static event '" + ev.id + "' exceeds timeline end"),
       )
     }
+    if reserved_occurrence_id(recurring_ids, ev.id) {
+      return Err(
+        EventIdConflict("static event conflicts with recurring rule: " + ev.id),
+      )
+    }
     if id_set.contains(ev.id) {
       return Err(EventIdConflict("duplicate static event id: " + ev.id))
     }
     id_set[ev.id] = true
     cloned.push(clone_scheduled_event(clone_event, ev))
   }
-  cloned.sort_by(fn(a, b) {
-    let cmp = Compare::compare(a.at, b.at)
-    if cmp == 0 {
-      Compare::compare(a.id, b.id)
-    } else {
-      cmp
-    }
-  })
+  cloned.sort_by(compare_events)
   let entry_minutes : Array[Int64] = []
   for i = 0; i < cloned.length(); i = i + 1 {
     entry_minutes.push(cloned[i].at.to_epoch_minutes())
   }
-  Ok({ entries: cloned, entry_minutes, id_set, })
+  Ok({
+    entries: cloned,
+    entry_minutes,
+    id_set,
+    recurring,
+    recurring_ids,
+    dynamic_revision,
+  })
 }
 
 ///|
@@ -120,7 +133,13 @@ pub fn[E] validate_static_events(
   events : Array[ScheduledEvent[E]],
   max_time~ : GameTime? = None,
 ) -> Result[Unit, EngineError] {
-  match build_static_event_index(origin, max_date, events, max_time~) {
+  let index : Result[ScheduleIndex[Unit, E], EngineError] = build_schedule_index(
+    origin,
+    max_date,
+    events,
+    max_time~,
+  )
+  match index {
     Err(e) => Err(e)
     Ok(_) => Ok(())
   }
@@ -132,17 +151,19 @@ pub fn[E] validate_static_events(
 pub fn[W, A, E, M, O] validate_rules_and_events(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  recurring_rules~ : Array[RecurringRule[E]] = [],
   max_time~ : GameTime? = None,
 ) -> Result[Unit, EngineError] {
   match validate_story_rules(rules) {
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  let idx = match
-    build_static_event_index(
+  let idx : ScheduleIndex[W, E] = match
+    build_schedule_index(
       rules.origin,
       rules.max_date,
       static_events,
+      recurring_rules~,
       max_time~,
     ) {
     Err(e) => return Err(e)
@@ -154,64 +175,58 @@ pub fn[W, A, E, M, O] validate_rules_and_events(
 
 ///|
 /// Verify that dynamic events emitted for a candidate world have no duplicate IDs and
-/// do not collide with the immutable `StaticEventIndex`.
-/// Uses a zero-allocation fast path when `dynamic_events.length() <= 2`.
-fn[E] check_dynamic_event_conflicts(
-  static_index : StaticEventIndex[E],
+/// do not collide with the bound schedule index.
+/// Up to two dynamic candidates need no temporary ID map.
+fn[W, E] check_dynamic_event_conflicts(
+  static_index : ScheduleIndex[W, E],
   dynamic_events : Array[ScheduledEvent[E]],
 ) -> Result[Unit, EngineError] {
-  let has_static = !static_index.entries.is_empty()
-  let n = dynamic_events.length()
-  if n == 0 {
-    return Ok(())
+  let seen : Map[String, Bool]? = if dynamic_events.length() > 2 {
+    Some(Map([]))
+  } else {
+    None
   }
-  if n == 1 {
-    let ev = dynamic_events[0]
-    if has_static && static_index.id_set.contains(ev.id) {
-      return Err(
-        EventIdConflict(
-          "dynamic event id '" + ev.id + "' collides with static event index",
-        ),
-      )
+  for i = 0; i < dynamic_events.length(); i = i + 1 {
+    if validate_dynamic_id(static_index, dynamic_events, i, seen) is Err(e) {
+      return Err(e)
     }
-    return Ok(())
   }
-  if n == 2 {
-    let e0 = dynamic_events[0]
-    let e1 = dynamic_events[1]
-    if has_static && static_index.id_set.contains(e0.id) {
-      return Err(
-        EventIdConflict(
-          "dynamic event id '" + e0.id + "' collides with static event index",
-        ),
-      )
-    }
-    if has_static && static_index.id_set.contains(e1.id) {
-      return Err(
-        EventIdConflict(
-          "dynamic event id '" + e1.id + "' collides with static event index",
-        ),
-      )
-    }
-    if e0.id == e1.id {
-      return Err(EventIdConflict("duplicate dynamic event id: " + e1.id))
-    }
-    return Ok(())
+  Ok(())
+}
+
+///|
+/// Check every emitted ID, including those outside this time window. Dynamic
+/// events may disappear and return; recurring rules own their entire namespace.
+fn[W, E] validate_dynamic_id(
+  index : ScheduleIndex[W, E],
+  events : Array[ScheduledEvent[E]],
+  i : Int32,
+  seen : Map[String, Bool]?,
+) -> Result[Unit, EngineError] {
+  let id = events[i].id
+  if !index.entries.is_empty() && index.id_set.contains(id) {
+    return Err(
+      EventIdConflict(
+        "dynamic event id '" + id + "' collides with static event index",
+      ),
+    )
   }
-  let seen : Map[String, Bool] = Map([])
-  for i = 0; i < n; i = i + 1 {
-    let ev = dynamic_events[i]
-    if has_static && static_index.id_set.contains(ev.id) {
-      return Err(
-        EventIdConflict(
-          "dynamic event id '" + ev.id + "' collides with static event index",
-        ),
-      )
+  if reserved_occurrence_id(index.recurring_ids, id) {
+    return Err(
+      EventIdConflict("dynamic event conflicts with recurring rule: " + id),
+    )
+  }
+  match seen {
+    Some(set) => {
+      if set.contains(id) {
+        return Err(EventIdConflict("duplicate dynamic event id: " + id))
+      }
+      set[id] = true
     }
-    if seen.contains(ev.id) {
-      return Err(EventIdConflict("duplicate dynamic event id: " + ev.id))
-    }
-    seen[ev.id] = true
+    None =>
+      if i == 1 && events[0].id == id {
+        return Err(EventIdConflict("duplicate dynamic event id: " + id))
+      }
   }
   Ok(())
 }
@@ -236,8 +251,8 @@ fn lower_bound_i64(arr : Array[Int64], start : Int32, target : Int64) -> Int32 {
 ///|
 /// Peek the earliest unfired static event in `[min_inclusive, max_inclusive]`,
 /// advancing the ephemeral local `cursor_ref` monotonically in O(log E + K).
-fn[E] peek_next_static_event(
-  index : StaticEventIndex[E],
+fn[W, E] peek_next_static_event(
+  index : ScheduleIndex[W, E],
   cursor_ref : Ref[Int32],
   min_inclusive : Int64,
   max_inclusive : Int64,
@@ -271,4 +286,14 @@ fn[E] peek_next_static_event(
     return Some(ev)
   }
   None
+}
+
+///|
+fn[E] compare_events(a : ScheduledEvent[E], b : ScheduledEvent[E]) -> Int32 {
+  let cmp = Compare::compare(a.at, b.at)
+  if cmp == 0 {
+    Compare::compare(a.id, b.id)
+  } else {
+    cmp
+  }
 }

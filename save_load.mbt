@@ -171,7 +171,8 @@ fn[A] rewind_cost(
 ///   `O(M^2)` linear scan and leaves the loaded session on linear live deduplication (callers
 ///   must re-pass `memory_key` to `load()` to restore indexed live deduplication).
 ///
-/// Pass the same minute_jumps and max_time options used by start. Like origin,
+/// Rebind the same recurring_rules, minute_jumps and max_time used by start.
+/// dynamic_revision is an optional per-scan optimization with the same contract as start. Like origin,
 /// max_date and schedules, these are host rules: version changes with rules_version.
 /// Validation scope: verifies `format_version`, `story_id`, `rules_version`, quota/policy
 /// binding, static events, memory uniqueness, bounds, deterministic historical replay, and
@@ -184,6 +185,8 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
   rules : StoryRules[W, A, E, M, O],
   data : SaveData[A, M],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  recurring_rules~ : Array[RecurringRule[E]] = [],
+  dynamic_revision~ : ((W) -> Int64)? = None,
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
@@ -201,10 +204,12 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     Ok(_) => ()
   }
   let static_index = match
-    build_static_event_index(
+    build_schedule_index(
       rules.origin,
       rules.max_date,
       static_events,
+      recurring_rules~,
+      dynamic_revision~,
       clone_event~,
       max_time~,
     ) {

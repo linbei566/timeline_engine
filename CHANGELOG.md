@@ -7,6 +7,10 @@ All notable changes to `linbei566/timeline_engine` are documented in this file.
 
 ## [Unreleased]
 
+- Schedule recurring rules on demand and optionally index the current dynamic list by a host-provided revision. Existing callers retain the eager generator and default dynamic re-query semantics.
+- Fork an independent session, compare typed states and histories, and inspect fired event IDs without touching cache telemetry. No serialized format changes.
+- Added the standalone greenhouse debugger at `/lab.html`, [scheduler measurements](docs/scheduling.md) and JS regression checks for both build profiles.
+
 - Added opt-in `jump_to_time`, read-only previews for both jump modes and an optional inclusive final instant. Pass `minute_jumps` and `max_time` consistently at session creation and load. Existing date-only rules and the v2 save layout remain the default.
 - Replaced per-checkpoint event-list copies with prefix counts and an indexed frontier. Rewinds binary-search action history, replay a borrowed prefix view and trim discarded suffixes only after arrival validation.
 - Unified event windows across live actions, forward jumps, replay and load. Historical reconstruction skips diagnostic logs. Static schedule sorting compares calendar fields directly.

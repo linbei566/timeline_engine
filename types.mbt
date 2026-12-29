@@ -199,6 +199,8 @@ pub(all) struct ObservationReport[M] {
 ///   emit unique `id`s per distinct event occurrence, and have finitely many reachable dynamic
 ///   events in any finite time window (pass `max_events_per_minute=Some(n)` to
 ///   `start`/`try_start`/`load` for a compositional per-minute runtime event cap).
+///   With dynamic_revision, equal adjacent keys must imply an identical event list
+///   (including payloads). Otherwise omit the option for full re-query.
 ///   Events with `at <= origin` or invalid timestamps are never triggered, and once an `id`
 ///   fires on the active timeline it will not fire again unless invalidated by a backward jump.
 /// - `prepare_action`: must be deterministic, read-only on `W`, and idempotent on
@@ -457,11 +459,14 @@ pub(all) struct RulesMeta {
 }
 
 ///|
-/// Immutable sorted index of static scheduled events bound at session start or load.
-priv struct StaticEventIndex[E] {
+/// Session-owned schedule metadata. Cursors belong to individual scans.
+priv struct ScheduleIndex[W, E] {
   entries : Array[ScheduledEvent[E]]
   entry_minutes : Array[Int64]
   id_set : Map[String, Bool]
+  recurring : Array[RecurringRule[E]]
+  recurring_ids : Map[String, Bool]
+  dynamic_revision : ((W) -> Int64)?
 }
 
 ///|
@@ -472,7 +477,7 @@ priv struct StaticEventIndex[E] {
 /// `last_step_report()`, `static_event_count()`, and `acceleration_stats()`.
 struct TimelineEngine[W, A, E, M, O] {
   rules : StoryRules[W, A, E, M, O]
-  static_index : StaticEventIndex[E]
+  static_index : ScheduleIndex[W, E]
   clone_action : ((A) -> A)?
   clone_event : ((E) -> E)?
   clone_memory : ((M) -> M)?

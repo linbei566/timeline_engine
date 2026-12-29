@@ -11,9 +11,15 @@
 /// end instant on max_date. Bind both to your rules_version and pass them again on load.
 /// Assumes valid `StoryRules` and valid `static_events`; prefer `TimelineEngine::try_start`
 /// when bounds, quotas, or static events come from external input.
+/// Pass recurring_rules to schedule by calendar without expanding future events.
+/// With dynamic_revision=Some(key), the engine can reuse a sorted dynamic list
+/// within one scan while key(world) stays equal. The key MUST change whenever
+/// any event ID, time, or payload changes. Default: re-query after each change.
 pub fn[W, A, E, M, O] TimelineEngine::start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  recurring_rules~ : Array[RecurringRule[E]] = [],
+  dynamic_revision~ : ((W) -> Int64)? = None,
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
@@ -26,6 +32,8 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
     TimelineEngine::try_start(
       rules,
       static_events~,
+      recurring_rules~,
+      dynamic_revision~,
       clone_action~,
       clone_event~,
       clone_memory~,
@@ -40,7 +48,7 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 }
 
 ///|
-/// Same minute-jump and end-time options as `start`.
+/// Same recurrence, dynamic revision, minute-jump and end-time options as `start`.
 /// Checked constructor validating `rules.origin`, `rules.max_date`, `origin <= max_date`,
 /// non-negative `rules.max_jumps`, and any optional `static_events` before starting a session.
 /// Pass optional `clone_action` / `clone_event` / `clone_memory` hooks if your domain embeds
@@ -54,6 +62,8 @@ pub fn[W, A, E, M, O] TimelineEngine::start(
 pub fn[W, A, E, M, O] TimelineEngine::try_start(
   rules : StoryRules[W, A, E, M, O],
   static_events~ : Array[ScheduledEvent[E]] = [],
+  recurring_rules~ : Array[RecurringRule[E]] = [],
+  dynamic_revision~ : ((W) -> Int64)? = None,
   clone_action~ : ((A) -> A)? = None,
   clone_event~ : ((E) -> E)? = None,
   clone_memory~ : ((M) -> M)? = None,
@@ -71,10 +81,12 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     Ok(_) => ()
   }
   let static_index = match
-    build_static_event_index(
+    build_schedule_index(
       rules.origin,
       rules.max_date,
       static_events,
+      recurring_rules~,
+      dynamic_revision~,
       clone_event~,
       max_time~,
     ) {
@@ -161,6 +173,15 @@ pub fn[W, A, E, M, O] TimelineEngine::memories_snapshot(
   self : TimelineEngine[W, A, E, M, O],
 ) -> Array[M] {
   clone_memories_with(self.clone_memory, self.memories)
+}
+
+///|
+/// Number of lazy rules bound to this engine, independent of their horizons.
+/// static_event_count() continues to count only materialized static entries.
+pub fn[W, A, E, M, O] TimelineEngine::recurring_rule_count(
+  self : TimelineEngine[W, A, E, M, O],
+) -> Int32 {
+  self.static_index.recurring.length()
 }
 
 ///|
@@ -706,4 +727,12 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     clone_step_report_with(report, self.clone_action, self.clone_memory),
   )
   Ok(report)
+}
+
+///|
+/// Isolated IDs in firing order. No world replay or cache access.
+pub fn[W, A, E, M, O] TimelineEngine::fired_events_snapshot(
+  self : TimelineEngine[W, A, E, M, O],
+) -> Array[String] {
+  clone_strings(self.fired_event_ids)
 }

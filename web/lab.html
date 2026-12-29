@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>温室里的两条时间线 · MoonBit Timeline Engine</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./lab.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5h5c6 0 5 18 11 18h4M4 23h5c6 0 5-18 11-18h4"/><circle cx="4" cy="5" r="2"/><circle cx="4" cy="23" r="2"/></svg>MoonBit <span>/</span> Timeline Engine</div>
+    <a href="./">班级时间胶囊 ↗</a>
+  </header>
+  <section class="intro">
+    <div><h1>温室里的两条时间线</h1>
+      <p>开阀需要 5 分钟。4 月 2 日正午先结算湿度，再完成同分钟的行动。提早一分钟，会改变什么？</p></div>
+    <button id="reset">↺ 恢复示例</button>
+  </section>
+  <div class="cases" role="group" aria-label="选择要操作的分支">
+    <button id="a" data-branch="A"></button>
+    <button id="b" data-branch="B"></button>
+  </div>
+  <section class="panel">
+    <div class="bar">
+      <h2><b id="which">A</b> 调试时间线</h2>
+      <div class="clock">
+        <button id="minus" aria-label="提前一分钟">−</button>
+        <output id="time" for="target"></output>
+        <button id="plus" aria-label="推迟一分钟">+</button>
+      </div>
+    </div>
+    <div class="ruler">
+      <input type="range" id="target" min="0" max="3120" value="1674" aria-label="预览跳转时刻">
+      <div class="marks"><span>4 月 1 日 · 08:00</span><span>4 月 2 日 · 正午</span><span>4 月 3 日 · 正午</span></div>
+    </div>
+    <div class="shortcuts">
+      <button data-offset="1674">提前开阀 · 11:54</button>
+      <button data-offset="1675">临界点 · 11:55</button>
+      <button data-offset="1680">查看当日结算</button>
+      <button data-offset="3120">查看最终结算</button>
+    </div>
+    <div class="plan" aria-live="polite"><strong>预览</strong><span id="preview">正在加载引擎…</span></div>
+    <div class="actions">
+      <button id="jump" class="primary">确认跳转</button>
+      <button id="valve">开阀</button>
+      <button id="fork">复制到另一分支</button>
+      <span id="message" role="status"></span>
+    </div>
+  </section>
+  <section class="inspector">
+    <div><h2>行动与事件</h2><ol id="history"></ol></div>
+    <div><h2>运行统计</h2><dl id="stats"></dl>
+      <button id="stress">实测 10,000 次行动</button>
+      <p id="timing" role="status">在独立时间线中执行，回拨 100 分钟并检查剩余行动数。</p>
+    </div>
+  </section>
+  <footer>MoonBit 本地运算 · 刷新页面恢复示例，独立于游戏存档。</footer>
+</main>
+<script type="module" src="./lab.js"></script>
+</body>
+</html>

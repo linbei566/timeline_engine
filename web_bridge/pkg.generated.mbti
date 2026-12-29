@@ -2,6 +2,10 @@
 package "linbei566/timeline_engine/web_bridge"
 
 // Values
+pub fn lab_run(String, String, Int32) -> String
+
+pub fn lab_stress() -> Int32
+
 pub fn sb_accel_stats() -> String
 
 pub fn sb_actions_since(Int32, Int32) -> String

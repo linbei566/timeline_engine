@@ -21,7 +21,7 @@
 
 ### 2.1 泛型规则契约 `StoryRules[W, A, E, M, O]`
 
-根包由 [calendar.mbt](../calendar.mbt) 与 8 个职责清晰的核心模块（[types.mbt](../types.mbt)、[static_events.mbt](../static_events.mbt)、[recurrence.mbt](../recurrence.mbt)、[replay.mbt](../replay.mbt)、[acceleration.mbt](../acceleration.mbt)、[engine.mbt](../engine.mbt)、[jump.mbt](../jump.mbt)、[save_load.mbt](../save_load.mbt)）组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
+根包由 [calendar.mbt](../calendar.mbt) 与以下核心模块（[types.mbt](../types.mbt)、[static_events.mbt](../static_events.mbt)、[recurrence.mbt](../recurrence.mbt)、[replay.mbt](../replay.mbt)、[acceleration.mbt](../acceleration.mbt)、[engine.mbt](../engine.mbt)、[jump.mbt](../jump.mbt)、[save_load.mbt](../save_load.mbt)、[schedule.mbt](../schedule.mbt)、[recurrence_seek.mbt](../recurrence_seek.mbt)、[branch.mbt](../branch.mbt)）组成，**不包含任何具体游戏剧情或领域状态**。任何业务只需实现 5 个泛型类型参数与规则回调：
 
 - `W`（World）：当前时间线世界状态（可由 `origin` 起点 + 有效行动列表完全确定性重建）
 - `A`（Action）：玩家行动载荷（作为不可变值冻结进 `ActionRecord[A]`）
@@ -146,7 +146,7 @@ sequenceDiagram
 - **编译期封装收紧（方向 A）**：`TimelineEngine` 转为完全不透明类型（外部零可见字段，彻底封堵绕过 `view()` 篡改内部容器的后门），补充只读 `memories_snapshot()`、`rules_meta()`、`static_event_count()`；`CalendarDate` / `GameTime` 转为只读 `pub struct`，移除 6 个旧未校验方法。
 - **静态事件索引与三条因果铁律（方向 B，`static_events.mbt` + `replay.mbt`）**：
   - `start` / `try_start` / `load` 接收可选 `static_events` 参数，初始化时严格校验（拒绝非法时间、`at <= origin`、`at.date() > max_date` 及内部重复 ID），深拷贝脱离调用方数组并按 `(epoch_min, id)` 一次排序构建不可变 `StaticEventIndex[E]`（建表 `O(E log E)`，窗口定位 `O(log E + K)`）。
-  - **铁律一（禁止分批预排）**：每执行完一条事件后立即重新调用 `rules.scheduled_events(world)` 并与静态索引当前最早未触发项按 `(epoch_min, id)` 二路归并，确保同分钟静态事件可以取消或催生动态事件。（注：同分钟平局比较 `a.id < b.id` 沿用 MoonBit 标准 `String::compare` 短字典序 shortlex——先比长度再比 UTF-16 码元，静态表排序与动态挑选 100% 一致并与 `v0.2.2` 行为完全兼容；若需纯字母序，建议同组事件使用定长前缀 ID。）
+  - **铁律一（禁止分批预排）**：默认每执行完一条事件后立即重新调用 `rules.scheduled_events(world)` 并与静态索引当前最早未触发项按 `(epoch_min, id)` 二路归并，确保同分钟静态事件可以取消或催生动态事件。（注：同分钟平局比较 `a.id < b.id` 沿用 MoonBit 标准 `String::compare` 短字典序 shortlex——先比长度再比 UTF-16 码元，静态表排序与动态挑选 100% 一致并与 `v0.2.2` 行为完全兼容；若需纯字母序，建议同组事件使用定长前缀 ID。）
   - **铁律二（禁止静动态 ID 碰撞）**：`start` / `try_start` 初始化、`act()` 提交前以及事件窗口推进的任意时刻，只要动态源出现与静态索引同名 ID 即立即返回 `Err(EventIdConflict(_))` 并原子回滚，确保加速前沿与未加速重放 100% 等价且绝不泄漏未克隆私有引用。
   - **铁律三（游标不入档 & 空操作 ≠ 取消）**：静态索引游标仅作内存临时加速，绝不写入 `SaveData`；可被玩家阻止的事件继续由动态源驱动，被取消后绝不在 `fired_event_ids` 留幽灵记录。
 - **独立纯周期生成模块（方向 C，`recurrence.mbt`）**：提供 `Daily`（复用 `EveryNDays(1)`）、相位锚定的 `EveryNDays(n)`、`Weekly(days)` 及无漂移 `Monthly(day, Skip | ClampToMonthEnd)`（1 月 31 日跨 2 月后 3 月精准回归 31 日），内置显式 `max_events` 预算上限防爆（超限报 `RecurrenceBudgetExceeded`，绝不静默截断）。
@@ -175,6 +175,10 @@ sequenceDiagram
 
 **成本**　定位行动边界为 `O(log N)`，找检查点最坏扫描 `C` 个。其余成本来自世界克隆、检查点到目标的重放、被撤销的行动和事件，以及输出报告。未命中检查点时从起点重放。历史重建省去逐事件诊断日志分配，实时前进只报告本步新增事件。详见[两轮基准](rewind-benchmark.md)和[分支一致性验证](../minute_parity_test.mbt)。
 
+### 3.9 惰性日程与独立分支
+
+[调度与分支设计](scheduling.md)说明三路事件合并、动态日程版本键、惰性周期定位，以及如何比较两段具有相同序号的分支历史。可运行[温室实验室](../web/lab.html)或在命令行执行 `moon run cmd/bench_schedule --target js --release`。
+
 ## 4. 明确的设计边界与演进路线（不夸大承诺）
 
 | 主题 | 当前明确契约 | 后续演进方向（Roadmap） |
@@ -182,5 +186,5 @@ sequenceDiagram
 | **存档安全边界与校验范围** | 纯客户端存档校验提供**结构检查、版本检查、规则一致性、确定性重放与部分历史可达性必要条件筛查**（如 `jumps_used == 0` 连续序号、不相交缺口/重叠下界、末日保留动作与多日 `ApplyAtStart` 锁时分 2 次回溯下界），**不宣称证明任意手工篡改存档的完整历史可达性**，亦不替代服务端反作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
 | **泛型载荷、深拷贝与 `memory_key` 契约** | `TimelineEngine` 内部全封闭；默认约定 `A`/`E`/`M` 为不可变值类型，含可变容器时必须通过可选 `clone_action`/`clone_event`/`clone_memory` 实现全边界深隔离，且 `clone_memory` 须保持 `Eq` 与 `memory_key` 输出一致；只读回调不得原地篡改 `W`。<br>启用可选 `memory_key`（`start`/`try_start`/`load`）时，调用方须保证键函数**确定、稳定、无副作用**且满足 `m1 == m2 => memory_key(m1) == memory_key(m2)`；良好键分布下单次去重期望 `O(1)`，桶内扫描最坏 `O(B)`（`B` 为桶长），全碰撞时累计插入退化至 `O(M²)`；未提供 `memory_key` 保持旧版线性查找；`load()` 须重新传入 `memory_key` 才能恢复索引加速 | 未来若语言层出现通用深拷 trait 可进一步简化接入 |
 | **长历史、检查点与高事件密度复杂度** | 加速态活前沿非落点步推进与 `world_snapshot()` 为 `O(W)`（不随 `N`、`E` 增长），`clock_status()` 为 `O(1)`，`view()` 固有输出成本为 `O(W + N + E + M)`；每 `I` 步快照复制 `O(W)`，检查点各自仅存一个事件计数；固定日程接入 `static_events` 后窗口查找由 `O(E²)` 降至 `O(log E + K)`；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `O(W)` 深拷贝成本 |
-| **事件调度表达力与终止性** | 固定/周期日程走 `generate_recurring_events` + `static_events`，可取消/世界依赖事件走 `scheduled_events(world)`，二路归并逐事件重算并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | v0.4 视真实游戏需求演进通用 JSON 编解码工具、窗口感知惰性周期事件源与可选 TimelineDiff |
+| **事件调度表达力与终止性** | 固定事件用 `static_events`，周期事件用 `recurring_rules`，可取消事件用 `scheduled_events(world)`，三路逐事件合并并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | 评估通用 JSON 编解码工具与宿主分支持久化需求 |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |
