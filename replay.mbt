@@ -120,11 +120,19 @@ fn[A] clone_action_records(
   cloner : ((A) -> A)?,
   arr : Array[ActionRecord[A]],
 ) -> Array[ActionRecord[A]] {
-  let out : Array[ActionRecord[A]] = []
-  for i = 0; i < arr.length(); i = i + 1 {
-    out.push(clone_action_record(cloner, arr[i]))
+  copy_action_slice(cloner, arr[:])
+}
+
+///|
+fn[A] copy_action_slice(
+  cloner : ((A) -> A)?,
+  arr : ArrayView[ActionRecord[A]],
+) -> Array[ActionRecord[A]] {
+  match cloner {
+    None => arr.to_owned()
+    Some(_) =>
+      Array::makei(arr.length(), fn(i) { clone_action_record(cloner, arr[i]) })
   }
-  out
 }
 
 ///|
@@ -207,11 +215,7 @@ fn[T : Eq] append_unique_with(
 
 ///|
 fn clone_strings(arr : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  for i = 0; i < arr.length(); i = i + 1 {
-    out.push(arr[i])
-  }
-  out
+  arr.copy()
 }
 
 ///|

@@ -4,13 +4,13 @@
 
 ---
 
-## 工作区新增验证（未发布）
+## v0.4.0 本地验证
 
-- JS、Wasm、Wasm-GC 的 Debug 和 Release 各跑过 104 项测试。Native 通过 `moon check --target all --deny-warn`，本轮 Windows 本地环境缺少 MSVC，未执行 Native 测试。
+- JS、Wasm、Wasm-GC 的 Debug 和 Release 各跑过 105 项测试。Native 通过 `moon check --target all --deny-warn`，本轮 Windows 本地环境缺少 MSVC，未执行 Native 测试。
 - [按日历定位](../recurrence_seek_wbtest.mbt)、[混合调度](../lazy_parity_test.mbt)、[分支隔离](../branch_test.mbt)和[实验室 JS 探针](../scripts/check-lab.mjs)覆盖本轮改动。另在 Edge 以 1280×900 和 375×812 视口验证两条分支、回拨、开阀、覆盖副本和独立一万步场景。见[复现步骤](scheduling.md)。
 - [分钟边界](../minute_jump_test.mbt)覆盖截止秒、配额、回拨裁剪、可变报告和存档校验。[分支对照](../minute_parity_test.mbt)用两种同分钟顺序 × 两种行动生效策略，每组 160 步，对照加速与全量回放，并逐步重新读档。[温室测试](../examples/greenhouse/greenhouse_test.mbt)演示相差一分钟的两种结局。
 - 3,652,059 天公历校验、4,096 场景的 262,144 步差分、8,192 次读档加速检查通过。对照 `v0.2.2` 的 49,152 步输出一致。Web 桥接 Debug 和 Release 各通过 40 项探针。
-- 用 `node scripts/bench-rewind.mjs` 复跑[保留长历史前缀的基准](rewind-benchmark.md)。下方历史版本表保留各次提交时测得的数字。
+- 用 `node scripts/bench-rewind.mjs` 复跑[保留长历史前缀的基准](rewind-benchmark.md)。新增 12,000 和 24,000 条历史只保留 144 条的深回拨对照，以及[深浅回拨后重新触发与读档测试](../deep_rewind_test.mbt)。下方历史版本表保留各次提交时测得的数字。
 
 ## 1. 可重复自动化验证闭环（Verification Harness）
 

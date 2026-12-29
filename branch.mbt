@@ -73,17 +73,6 @@ pub fn[W, A, E, M, O] TimelineEngine::fork(
 }
 
 ///|
-fn[A] branch_suffix(
-  actions : Array[ActionRecord[A]],
-  start : Int32,
-  clone_action : ((A) -> A)?,
-) -> Array[ActionRecord[A]] {
-  Array::makei(actions.length() - start, fn(i) {
-    clone_action_record(clone_action, actions[start + i])
-  })
-}
-
-///|
 /// Compare two sessions without recording cache hits, executing live actions
 /// or touching the clock. Compares rule metadata and time/budget options.
 /// As with load(), the host must version changes to callbacks and schedules.
@@ -125,8 +114,8 @@ pub fn[W, A : Eq, E, M, O] TimelineEngine::diff(
     left_time: self.current_time,
     right_time: other.current_time,
     common_actions,
-    left_actions: branch_suffix(left, common_actions, self.clone_action),
-    right_actions: branch_suffix(right, common_actions, other.clone_action),
+    left_actions: copy_action_slice(self.clone_action, left[common_actions:]),
+    right_actions: copy_action_slice(other.clone_action, right[common_actions:]),
     left_only_event_ids: self.fired_event_ids.filter(fn(id) {
       !right_fired.contains(id)
     }),

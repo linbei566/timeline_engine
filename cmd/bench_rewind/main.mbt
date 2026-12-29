@@ -108,17 +108,97 @@ fn median_us(ms : Array[Double]) -> Int32 {
 }
 
 ///|
-fn main {
-  let rules = scenario(@engine.GameTime::new(2012, 1, 1, 0, 0).unwrap())
-  let events : Array[@engine.ScheduledEvent[Int32]] = Array::makei(12000, fn(
-    i,
-  ) {
+fn hourly_events(
+  origin : @engine.GameTime,
+  n : Int32,
+) -> Array[@engine.ScheduledEvent[Int32]] {
+  let events : Array[@engine.ScheduledEvent[Int32]] = Array::makei(n, fn(i) {
     {
       id: "hour-" + i.to_string(),
-      at: rules.origin.try_add_minutes((i + 1).to_int64() * 60L).unwrap(),
+      at: origin.try_add_minutes((i + 1).to_int64() * 60L).unwrap(),
       payload: 1,
     }
   })
+  events
+}
+
+///|
+/// Retain 144 events of 12k or 24k. Both runs target the same minute, with
+/// either a usable checkpoint at hour 120 or an explicitly cleared cache.
+fn deep_sample(
+  rules : @engine.StoryRules[Int32, Int32, Int32, Unit, Unit],
+  events : Array[@engine.ScheduledEvent[Int32]],
+  hit : Bool,
+) -> Double {
+  let e = @engine.TimelineEngine::start(rules, static_events=events)
+  e.enable_acceleration(
+    @engine.AccelerationOptions::new(
+      fn(w) { w },
+      checkpoint_interval=120,
+      max_checkpoints=events.length() / 24,
+    ),
+  )
+  for _ in events {
+    ignore(e.act(3).unwrap())
+  }
+  if !hit {
+    e.clear_checkpoints()
+  }
+  let target = rules.origin.date().try_add_days(6).unwrap()
+  let start = now_ms()
+  let report = e.jump_to_date(target).unwrap()
+  let elapsed = now_ms() - start
+  let dropped = events.length() - 144
+  let stats = e.acceleration_stats()
+  if stats.checkpoint_hits != (if hit { 1 } else { 0 }) ||
+    stats.full_replays != (if hit { 0 } else { 1 }) ||
+    report.pruned_actions.length() != dropped ||
+    report.invalidated_event_ids.length() != dropped ||
+    report.invalidated_event_ids[0] != events[144].id ||
+    report.invalidated_event_ids[dropped - 1] != events[events.length() - 1].id ||
+    e.world_snapshot() != 144 * 4 ||
+    e.active_action_count() != 144 {
+    abort("deep rewind mismatch")
+  }
+  let next = e.advance_minutes(60).unwrap()
+  if next.triggered_events.length() != 1 ||
+    next.triggered_events[0].id != events[144].id {
+    abort("discarded event did not refire")
+  }
+  elapsed
+}
+
+///|
+fn measure_deep(origin : @engine.GameTime, n : Int32) -> Unit {
+  let rules = {
+    ..scenario(origin),
+    max_date: origin.date().try_add_days(n / 24).unwrap(),
+  }
+  let events = hourly_events(origin, n)
+  let hits = []
+  let misses = []
+  for round = 0; round < 9; round = round + 1 {
+    for mode in 0..<2 {
+      let hit = (round + mode) % 2 == 0
+      let ms = deep_sample(rules, events, hit)
+      if round >= 2 {
+        if hit {
+          hits.push(ms)
+        } else {
+          misses.push(ms)
+        }
+      }
+    }
+  }
+  println(
+    "deep n=\{n} keep=144 (us per jump) hit=\{median_us(hits)} miss=\{median_us(misses)}",
+  )
+}
+
+///|
+fn main {
+  let rules = scenario(@engine.GameTime::new(2012, 1, 1, 0, 0).unwrap())
+  let events = hourly_events(rules.origin, 12000)
   let full_back = []
   let full_forward = []
   let cached_back = []
@@ -147,4 +227,6 @@ fn main {
   println(
     "accelerated rewind=\{median_us(cached_back)} forward=\{median_us(cached_forward)}",
   )
+  measure_deep(rules.origin, 12000)
+  measure_deep(rules.origin, 24000)
 }

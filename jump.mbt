@@ -244,14 +244,10 @@ fn[W, A, E, M, O] rewind_to(
       )
     }
   }
-  let invalidated : Array[String] = []
-  for i = fired_count; i < self.fired_event_ids.length(); i = i + 1 {
-    invalidated.push(self.fired_event_ids[i])
-  }
-  let pruned = []
-  for i = n; i < self.active_actions.length(); i = i + 1 {
-    pruned.push(clone_action_record(self.clone_action, self.active_actions[i]))
-  }
+  // Copy the two report suffixes once at their final sizes. A preview must
+  // own the returned arrays even though the engine retains its entire history.
+  let invalidated = self.fired_event_ids[fired_count:].to_owned()
+  let pruned = copy_action_slice(self.clone_action, self.active_actions[n:])
   let report : StepReport[A, M] = {
     direction: Backward,
     from_time: self.current_time,

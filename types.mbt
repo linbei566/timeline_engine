@@ -376,7 +376,8 @@ pub(all) enum ActionDelta[A] {
 /// Read-only cache hits (`view()`, `world_snapshot()`) record diagnostic `frontier_hits`
 /// without mutating timeline, world, history, or memory state; successful `observe()` records
 /// `frontier_hits` (and may append Layer-2 memories), whereas ALL failed transactions (`act`,
-/// `advance_minutes`, `advance_seconds`, `jump_to_date`, `observe`) leave every counter unchanged.
+/// `advance_minutes`, `advance_seconds`, `jump_to_date`, `jump_to_time`, `observe`) leave every
+/// counter unchanged. Neither `preview_jump_to_date` nor `preview_jump_to_time` counts as a hit.
 #derive(Eq, Debug)
 pub(all) struct AccelerationStats {
   enabled : Bool

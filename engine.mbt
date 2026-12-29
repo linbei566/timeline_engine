@@ -333,7 +333,8 @@ pub fn[W, A, E, M, O] TimelineEngine::view(
 
 ///|
 /// Return an isolated copy of the most recent `StepReport` emitted by `act`,
-/// `advance_minutes`, `advance_seconds`, or `jump_to_date`.
+/// `advance_minutes`, `advance_seconds` (whole minutes), `jump_to_date`, or `jump_to_time`.
+/// Previews, failures and sub-minute seconds accumulation preserve the previous report.
 pub fn[W, A, E, M, O] TimelineEngine::last_step_report(
   self : TimelineEngine[W, A, E, M, O],
 ) -> StepReport[A, M]? {

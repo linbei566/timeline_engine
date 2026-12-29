@@ -334,8 +334,8 @@ fn[W, A, E, M, O] scratch_current_for_mutation(
 ///|
 /// Commit a verified transaction's world and fired-event tracker into both `self` and
 /// `cache.frontier`. When `tracker.overlay == true`, only the O(K) newly fired IDs are
-/// appended during forward play. A verified checkpoint rewind truncates the
-/// corresponding tail in place, preserving the borrowed prefix and its positions.
+/// appended during forward play. A verified checkpoint rewind updates the
+/// positional index using whichever side of the cut is smaller.
 fn[W, A, E, M, O] commit_step_world_and_frontier(
   self : TimelineEngine[W, A, E, M, O],
   committed_world : W,
@@ -356,15 +356,21 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
       let last_seq = last_seq_of(self.active_actions)
       if tracker.overlay &&
         tracker.prefix_len < cache.frontier.fired_event_ids.length() {
-        // Checkpoint replay already verified the rebuilt suffix against
-        // the frontier. Reuse it in place and forget only IDs past target.
+        // Rewind already verified the entire retained prefix. Rebuild from
+        // it on deep cuts to avoid deleting most of a once-large hash table.
         let count = tracker.prefix_len + tracker.added_ids.length()
         let ids = cache.frontier.fired_event_ids
-        for i = count; i < ids.length(); i = i + 1 {
-          cache.frontier.fired_set.remove(ids[i])
+        if count < ids.length() - count {
+          let kept = ids[:count].to_owned()
+          cache.frontier.fired_set = fired_map_from_array(kept)
+          cache.frontier.fired_event_ids = kept
+        } else {
+          for i = count; i < ids.length(); i = i + 1 {
+            cache.frontier.fired_set.remove(ids[i])
+          }
+          ids.truncate(count)
         }
-        ids.truncate(count)
-        self.fired_event_ids = ids
+        self.fired_event_ids = cache.frontier.fired_event_ids
       } else if tracker.overlay {
         for i = 0; i < tracker.added_ids.length(); i = i + 1 {
           let id = tracker.added_ids[i]

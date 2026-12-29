@@ -29,7 +29,7 @@ node scripts/serve-web.mjs
 Add the package from [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine):
 
 ```bash
-moon add linbei566/timeline_engine
+moon add linbei566/timeline_engine@0.4.0
 ```
 
 Import `"linbei566/timeline_engine"` in your `moon.pkg` and plug any pure domain state into `StoryRules` (with optional `v0.3.0` immutable `static_events` and `v0.2.0` opt-in Frontier + Checkpoint acceleration):
@@ -142,13 +142,13 @@ test "quick start: rewind and rewrite causality" {
 
 ---
 
-## Lazy schedules and independent branches (unreleased)
+## Lazy schedules and independent branches (v0.4.0)
 
 Pass `recurring_rules=[rule]` at start and load to seek directly to the first eligible occurrence. Use `dynamic_revision=Some(key)` only when equal keys guarantee an unchanged dynamic schedule, including payloads. Leaving the key out keeps the default re-query after every transition.
 
 `game.fork()` returns a separate session with the same clock, history, memories and spent quota. `game.diff(branch)` compares typed worlds, the common action prefix, differing action suffixes and event IDs without spending a jump. See the [contracts, measurements and tests](docs/scheduling.md).
 
-## Minute jumps and previews (unreleased)
+## Minute jumps and previews (v0.4.0)
 
 The greenhouse checks soil moisture at noon. Opening the valve takes five minutes.
 With events first, starting at **11:55** misses the check. Rewind and start at
@@ -335,7 +335,7 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 ├── replay_wbtest.mbt              # Event prefix ownership and isolation
 ├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
-├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.3.2)
+├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.4.0)
 ├── docs/
 │   ├── DESIGN.md                  # Architecture, causality invariants, static-index iron laws, and explicit trade-offs
 │   ├── VERIFICATION.md            # Verification harness, multi-round AI red-team log, and benchmark tables
@@ -350,7 +350,7 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 │   ├── main/                      # Headless CLI demo (runs without browser)
 │   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
 │   ├── bench_schedule/            # 100-year calendar and a changing 2,048-event schedule
-│   ├── bench_rewind/              # Long-prefix rewind and forward benchmark
+│   ├── bench_rewind/              # Short and deep rewind benchmarks
 │   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
 ├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_*) + target-conditional JS type guards
 ├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + ESM package.json + Layer 3 guide_store.js
