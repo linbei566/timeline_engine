@@ -28,6 +28,10 @@ try {
   assert.ok(!existsSync(join(engine, 'web', 'gen')), 'Generated output leaked into the ZIP');
   script('build-web', '--release');
   script('check-package');
+  const routes = run(engine, 'moon', 'run', 'cmd/routes', '--target', 'js', '--release');
+  const routeDoc = readFileSync(join(engine, 'docs/routes.md'), 'utf8').replaceAll('\r\n', '\n');
+  const sample = routeDoc.match(/\x60{3}console\n([^]*?)\x60{3}/)?.[1];
+  assert.equal(routes.replaceAll('\r\n', '\n').trim(), sample?.trim(), 'Route example differs from documentation');
   script('check-lab');
   script('check-bridge');
   script('check-maze');
@@ -67,8 +71,9 @@ try {
   testExample('quickstart', 'demo_test.mbt', blocks('README.md'));
   testExample('garden', 'garden_test.mbt', [gardenPkg, garden]);
   testExample('simulation_demo', 'valve_test.mbt', blocks('docs/simulation.md'));
+  testExample('route_demo', 'valve_rank_test.mbt', blocks('docs/routes.md'));
   testExample('json_save', 'save_test.mbt', blocks('docs/save-json.md', '## 自定义格式'));
-  console.log('PASS moon.work: README, garden, simulation and JSON save examples');
+  console.log('PASS moon.work: README, garden, simulation, ranked routes and JSON save examples');
 
   // The workspace has no debug output yet. An old standalone release bundle
   // must also be ignored even when it exists in the old default location.

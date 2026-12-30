@@ -196,6 +196,8 @@ Import `"linbei566/timeline_engine/simulation" @sim` in your `moon.pkg` for step
 - [Simulation API and example](simulation.md) · [Maze rules](../examples/maze/movement.mbt) · [Greenhouse comparison](../web_bridge/lab_search.mbt)
 - Use a state key only when merging equal keys preserves the question you want to answer. The maze keeps the first arrival per state. The greenhouse retains every start time.
 
+The current source tree also supports arrival-time order, top-k terminal scores and optional replay from sparse snapshots. Run `moon run cmd/routes --target js --release` from the repository root for a [worked example](routes.md). These additions are not in the published v0.5.1 package.
+
 ## JSON saves (v0.5.1)
 
 Import `"linbei566/timeline_engine/save_json" @saves` in your package. With `ToJson` and `FromJson` on both action and memory types, call `@saves.encode(engine.save())` and `@saves.decode(raw)`. Pass the decoded value to `TimelineEngine::load` with the trusted rules and schedules. Existing payload formats can use `encode_with` and `decode_with` instead. See the [tested example and limits](save-json.md).

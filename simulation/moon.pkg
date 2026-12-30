@@ -1,3 +1,4 @@
 import {
+  "moonbitlang/core/priority_queue" @pq,
   "linbei566/timeline_engine" @engine,
 }

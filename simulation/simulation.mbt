@@ -8,8 +8,8 @@ pub(all) enum Decision[A] {
 }
 
 ///|
-/// A merged node retains its own parent and step. Its target is the first
-/// node with the same host key. Cut indicates incomplete exploration.
+/// A merged node keeps its own parent and step. Its target is an earlier
+/// representative with the same key and no more steps. Cut means incomplete.
 #derive(Eq, Debug)
 pub(all) enum NodeStatus {
   Live
@@ -47,7 +47,7 @@ pub(all) enum Status {
 
 ///|
 /// Depth is the deepest admitted node. Each attempt costs one step, even
-/// when rejected or merged. Only accepted moves produce nodes.
+/// when rejected or merged. Live counts ready nodes and moves in flight.
 #derive(Eq, Debug)
 pub struct Summary {
   status : Status
@@ -69,8 +69,7 @@ priv struct Pending[W, A, E, M, O] {
 }
 
 ///|
-/// Engines are retained only for the live frontier. Earlier layers store
-/// one snapshot and incoming edge per node, with no saved engine histories.
+/// The ready frontier is separate from successful moves still in transit.
 struct Simulation[W, A, E, M, O] {
   decide : (@engine.ClockStatus, W) -> Decision[A]
   state_key : ((@engine.ClockStatus, W) -> String)?
@@ -78,8 +77,18 @@ struct Simulation[W, A, E, M, O] {
   clone_action : ((A) -> A)?
   max_depth : Int32
   max_steps : Int32
+  order : Order
+  arrivals : @pq.PriorityQueue[Arrival[W, A, E, M, O]]
+  leaders : Leaders[W, A]
+  mut deepest : Int32
+  mut truncated : Bool
   seen : Map[String, Int32]
-  nodes : Array[Node[W, A]]
+  history : History
+  anchors : Map[
+    Int32,
+    (Array[@engine.PlanStep[A]]) -> Result[W, @engine.EngineError],
+  ]
+  nodes : Array[Node[W?, A]]
   terminals : Array[Int32]
   mut frontier : Array[Pending[W, A, E, M, O]]
   mut status : Status
@@ -112,15 +121,21 @@ fn[A] copy_move(
 ///|
 fn[W, A, E, M, O] Simulation::snapshot(
   self : Simulation[W, A, E, M, O],
-  node : Node[W, A],
+  record : Node[W?, A],
+  world : W,
 ) -> Node[W, A] {
-  if self.clone_world is None && self.clone_action is None {
-    return node
-  }
   {
-    ..node,
-    world: copy_world(self.clone_world, node.world),
-    step: node.step.map(m => copy_move(self.clone_action, m)),
+    id: record.id,
+    parent: record.parent,
+    depth: record.depth,
+    clock: record.clock,
+    status: record.status,
+    world: copy_world(self.clone_world, world),
+    step: if self.clone_action is None {
+      record.step
+    } else {
+      record.step.map(m => copy_move(self.clone_action, m))
+    },
   }
 }
 
@@ -131,24 +146,15 @@ pub fn[W, A, E, M, O] Simulation::summary(
 ) -> Summary {
   {
     status: self.status,
-    depth: self.nodes[self.nodes.length() - 1].depth,
+    depth: self.deepest,
     attempted: self.attempted,
     rejected: self.rejected,
     merged: self.merged,
     terminals: self.terminals.length(),
     nodes: self.nodes.length(),
-    live: self.frontier.length(),
+    live: self.frontier.length() + self.in_flight(),
     last_rejection: self.last_rejection,
   }
-}
-
-///|
-/// O(1) lookup plus any user-supplied clone hooks. Unknown IDs return None.
-pub fn[W, A, E, M, O] Simulation::node(
-  self : Simulation[W, A, E, M, O],
-  id : Int32,
-) -> Node[W, A]? {
-  self.nodes.get(id).map(n => self.snapshot(n))
 }
 
 ///|
@@ -170,7 +176,7 @@ pub fn[W, A, E, M, O] Simulation::path(
 }
 
 ///|
-/// Pending node IDs in expansion order.
+/// Ready node IDs in expansion order. In-flight moves do not have IDs yet.
 pub fn[W, A, E, M, O] Simulation::frontier_ids(
   self : Simulation[W, A, E, M, O],
 ) -> Array[Int32] {
@@ -193,6 +199,7 @@ fn[W, A, E, M, O] Simulation::admit(
   branch : @engine.TimelineEngine[W, A, E, M, O],
   parent : Int32?,
   step : @engine.PlanStep[A]?,
+  output : Array[Node[W, A]]?,
 ) -> Unit {
   let id = self.nodes.length()
   let world = branch.world_snapshot()
@@ -218,11 +225,15 @@ fn[W, A, E, M, O] Simulation::admit(
     None => None
     Some(key) => {
       let k = key(clock, copy_world(self.clone_world, world))
-      let first = self.seen.get(k)
-      if first is None {
-        self.seen[k] = id
+      // In time order, a later but shallower path can still have enough
+      // depth budget to reach a goal that an earlier arrival missed.
+      match self.seen.get(k) {
+        Some(best) if self.nodes[best].depth <= depth => Some(best)
+        _ => {
+          self.seen[k] = id
+          None
+        }
       }
-      first
     }
   }
   let status : NodeStatus = match previous {
@@ -241,7 +252,7 @@ fn[W, A, E, M, O] Simulation::admit(
             self.terminals.push(id)
             Terminal("dead-end")
           } else if depth >= self.max_depth {
-            self.status = DepthLimit
+            self.truncated = true
             Cut
           } else {
             self.frontier.push({
@@ -253,7 +264,28 @@ fn[W, A, E, M, O] Simulation::admit(
           }
       }
   }
-  self.nodes.push({ id, parent, depth, world, clock, step, status, })
+  self.deepest = self.deepest.max(depth)
+  // Compact histories only keep the root until its first expansion.
+  let record : Node[W?, A] = {
+    id,
+    parent,
+    depth,
+    clock,
+    step,
+    status,
+    world: if self.history == Full || id == 0 {
+      Some(world)
+    } else {
+      None
+    },
+  }
+  self.nodes.push(record)
+  if output is Some(batch) {
+    batch.push(self.snapshot(record, world))
+  }
+  if status is Terminal(_) && self.leaders.enabled() {
+    self.leaders.consider(self.snapshot(record, world))
+  }
 }
 
 ///|
@@ -275,26 +307,35 @@ fn[W, A, E, M, O] Simulation::cut(
 fn[W, A, E, M, O] Simulation::finish_layer(
   self : Simulation[W, A, E, M, O],
 ) -> Unit {
-  if self.status == Running && self.frontier.is_empty() {
-    self.status = Exhausted
-  } else if (self.status == Running || self.status == DepthLimit) &&
-    self.attempted >= self.max_steps {
-    // A depth cut still leaves moves pending even with an empty frontier.
-    // As in search_plan, the step limit takes precedence in a tie.
-    self.status = StepLimit
-  }
-  if self.status != Running {
+  if self.status == Failed {
+    self.arrivals.clear()
     self.cut(self.frontier)
     self.frontier = []
+    return
+  }
+  if self.attempted >= self.max_steps && !self.frontier.is_empty() {
+    self.truncated = true
+    self.cut(self.frontier)
+    self.frontier = []
+  }
+  // Already-paid moves still arrive even if no new move can be tried.
+  if self.frontier.is_empty() && self.arrivals.is_empty() {
+    self.status = if !self.truncated {
+      Exhausted
+    } else if self.attempted >= self.max_steps {
+      StepLimit
+    } else {
+      DepthLimit
+    }
   }
 }
 
 ///|
-/// Start a breadth-first simulation from an isolated fork. The root is
+/// Start an isolated simulation (breadth first by default). The root is
 /// classified immediately at depth zero. Negative limits act like zero.
 ///
 /// Supply pure, stationary callbacks. Without state_key, every path is
-/// distinct. With it, the first occurrence of a string wins globally,
+/// distinct. A key merges into an earlier arrival of equal or lower depth,
 /// including the root and terminal nodes. Equal keys must imply equivalent
 /// futures, or the first state must dominate later ones for the specific
 /// objective. For example, the earliest arrival at a cell with the same
@@ -309,6 +350,9 @@ pub fn[W, A, E, M, O] start(
   decide : (@engine.ClockStatus, W) -> Decision[A],
   max_depth~ : Int32,
   max_steps~ : Int32,
+  order~ : Order = ByDepth,
+  ranking~ : Ranking[W, A]? = None,
+  history~ : History = Full,
   state_key~ : ((@engine.ClockStatus, W) -> String)? = None,
   clone_world~ : ((W) -> W)? = None,
   clone_action~ : ((A) -> A)? = None,
@@ -324,7 +368,14 @@ pub fn[W, A, E, M, O] start(
     clone_action,
     max_depth,
     max_steps,
+    order,
+    arrivals: @pq.PriorityQueue([]),
+    leaders: Leaders::new(ranking),
+    deepest: 0,
+    truncated: false,
     seen: Map([]),
+    history,
+    anchors: Map([]),
     nodes: [],
     terminals: [],
     frontier: [],
@@ -335,20 +386,21 @@ pub fn[W, A, E, M, O] start(
     last_rejection: None,
     failure: None,
   }
-  sim.admit(root, None, None)
+  sim.admit(root, None, None, None)
   sim.finish_layer()
   Ok(sim)
 }
 
 ///|
-/// Reuse the parent for its last step. No alias remains live after that
-/// step, so a one-way corridor needs no fork or history copy per cell.
+/// Reuse the parent on its last step unless retained as a replay anchor.
+/// A one-way corridor between anchors therefore needs no extra forks.
 fn[W, A : Eq, E, M : Eq, O] advance(
   pending : Pending[W, A, E, M, O],
   index : Int32,
+  anchored : Bool,
 ) -> Result[@engine.TimelineEngine[W, A, E, M, O], @engine.EngineError] {
   let step = pending.moves[index]
-  if index + 1 < pending.moves.length() {
+  if anchored || index + 1 < pending.moves.length() {
     return pending.branch.try_plan([step])
   }
   let branch = pending.branch
@@ -366,33 +418,77 @@ fn[W, A : Eq, E, M : Eq, O] advance(
 }
 
 ///|
-/// Expand exactly one layer in stable parent and option order, returning
-/// only its newly admitted nodes. Pause by retaining the simulation between
+/// Expand the ready frontier. Return newly admitted nodes for one depth
+/// or the next arrival time. Pause by retaining the simulation between
 /// calls. The total step budget may truncate a layer. A completed simulation
 /// returns Ok([]) on later calls. A fatal engine error stops exploration
 /// and remains observable through Err. Ordinary rejections cost one attempt.
 pub fn[W, A : Eq, E, M : Eq, O] Simulation::step(
   self : Simulation[W, A, E, M, O],
 ) -> Result[Array[Node[W, A]], @engine.EngineError] {
+  let output = []
+  if self.expand(Some(output)) is Err(error) {
+    return Err(error)
+  }
+  // Reaching the total budget can turn freshly discovered Live nodes into
+  // Cut nodes, even in a batch containing terminals.
+  if self.attempted >= self.max_steps {
+    for i, node in output {
+      if node.status == Live && self.nodes[node.id].status == Cut {
+        output[i] = { ..node, status: Cut, }
+      }
+    }
+  }
+  Ok(output)
+}
+
+///|
+/// Finish without materializing batches of snapshots for the caller.
+/// Use best(), ranked(), or terminal_ids() to inspect the results.
+pub fn[W, A : Eq, E, M : Eq, O] Simulation::run(
+  self : Simulation[W, A, E, M, O],
+) -> Result[Summary, @engine.EngineError] {
+  if self.failure is Some(error) {
+    return Err(error)
+  }
+  while self.status == Running {
+    if self.expand(None) is Err(error) {
+      return Err(error)
+    }
+  }
+  Ok(self.summary())
+}
+
+///|
+fn[W, A : Eq, E, M : Eq, O] Simulation::expand(
+  self : Simulation[W, A, E, M, O],
+  output : Array[Node[W, A]]?,
+) -> Result[Unit, @engine.EngineError] {
   if self.failure is Some(error) {
     return Err(error)
   }
   if self.status != Running {
-    return Ok([])
+    return Ok(())
   }
   let layer = self.frontier
   self.frontier = []
-  let start_id = self.nodes.length()
   for pending in layer {
-    for i in 0..<pending.moves.length() {
-      if self.attempted >= self.max_steps {
-        self.status = StepLimit
-        break
-      }
+    let count = pending.moves.length().min(self.max_steps - self.attempted)
+    let anchored = count > 0 && self.anchor(pending)
+    for i in 0..<count {
       self.attempted += 1
-      match advance(pending, i) {
+      match advance(pending, i, anchored) {
         Ok(branch) =>
-          self.admit(branch, Some(pending.id), Some(pending.moves[i]))
+          match self.order {
+            ByDepth =>
+              self.admit(
+                branch,
+                Some(pending.id),
+                Some(pending.moves[i]),
+                output,
+              )
+            ByTime => self.schedule(branch, pending.id, pending.moves[i])
+          }
         Err(error) =>
           match error {
             ActionRejected(_)
@@ -415,12 +511,16 @@ pub fn[W, A : Eq, E, M : Eq, O] Simulation::step(
           }
       }
     }
-    if self.status == StepLimit {
+    if count < pending.moves.length() {
+      self.truncated = true
       self.cut(layer)
       break
     }
     self.nodes[pending.id] = { ..self.nodes[pending.id], status: Expanded, }
   }
+  if self.order == ByTime {
+    self.settle(output)
+  }
   self.finish_layer()
-  Ok(self.nodes[start_id:].map(n => self.snapshot(n)))
+  Ok(())
 }

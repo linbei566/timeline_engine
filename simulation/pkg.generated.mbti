@@ -7,7 +7,7 @@ import {
 }
 
 // Values
-pub fn[W, A, E, M, O] start(@timeline_engine.TimelineEngine[W, A, E, M, O], (@timeline_engine.ClockStatus, W) -> Decision[A], max_depth~ : Int32, max_steps~ : Int32, state_key? : ((@timeline_engine.ClockStatus, W) -> String)?, clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?) -> Result[Simulation[W, A, E, M, O], @timeline_engine.EngineError]
+pub fn[W, A, E, M, O] start(@timeline_engine.TimelineEngine[W, A, E, M, O], (@timeline_engine.ClockStatus, W) -> Decision[A], max_depth~ : Int32, max_steps~ : Int32, order? : Order, ranking? : Ranking[W, A]?, history? : History, state_key? : ((@timeline_engine.ClockStatus, W) -> String)?, clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?) -> Result[Simulation[W, A, E, M, O], @timeline_engine.EngineError]
 
 // Errors
 
@@ -16,6 +16,20 @@ pub fn[W, A, E, M, O] start(@timeline_engine.TimelineEngine[W, A, E, M, O], (@ti
 pub(all) enum Decision[A] {
   Options(Array[@timeline_engine.PlanStep[A]])
   Terminal(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum History {
+  Full
+  PathsOnly
+  Every(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Merit {
+  Goal(Int64)
+  Fallback(Int64)
+  Ignore
 }
 
 #derive(Eq, @debug.Debug)
@@ -38,13 +52,46 @@ pub(all) enum NodeStatus {
   Cut
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum Objective {
+  Minimize
+  Maximize
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Order {
+  ByDepth
+  ByTime
+}
+
+#derive(Eq, @debug.Debug)
+pub struct RankedPlan[A] {
+  id : Int32
+  score : Int64
+  goal : Bool
+  steps : Array[@timeline_engine.PlanStep[A]]
+  complete : Bool
+}
+
+pub(all) struct Ranking[W, A] {
+  score : (Node[W, A]) -> Merit
+  objective : Objective
+  limit : Int32
+}
+
 type Simulation[W, A, E, M, O]
+pub fn[W, A, E, M, O] Simulation::best(Self[W, A, E, M, O]) -> RankedPlan[A]?
 pub fn[W, A, E, M, O] Simulation::frontier_ids(Self[W, A, E, M, O]) -> Array[Int32]
+pub fn[W, A, E, M, O] Simulation::in_flight(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M, O] Simulation::node(Self[W, A, E, M, O], Int32) -> Node[W, A]?
 pub fn[W, A, E, M, O] Simulation::path(Self[W, A, E, M, O], Int32) -> Array[@timeline_engine.PlanStep[A]]?
+pub fn[W, A, E, M, O] Simulation::ranked(Self[W, A, E, M, O]) -> Array[RankedPlan[A]]
+pub fn[W, A, E, M, O] Simulation::retained_worlds(Self[W, A, E, M, O]) -> Int32
+pub fn[W, A : Eq, E, M : Eq, O] Simulation::run(Self[W, A, E, M, O]) -> Result[Summary, @timeline_engine.EngineError]
 pub fn[W, A : Eq, E, M : Eq, O] Simulation::step(Self[W, A, E, M, O]) -> Result[Array[Node[W, A]], @timeline_engine.EngineError]
 pub fn[W, A, E, M, O] Simulation::summary(Self[W, A, E, M, O]) -> Summary
 pub fn[W, A, E, M, O] Simulation::terminal_ids(Self[W, A, E, M, O]) -> Array[Int32]
+pub fn[W, A, E, M, O] Simulation::try_node(Self[W, A, E, M, O], Int32) -> Result[Node[W, A]?, @timeline_engine.EngineError]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Status {

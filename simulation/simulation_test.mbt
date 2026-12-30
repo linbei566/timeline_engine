@@ -132,6 +132,13 @@ test "layer order, global key, exact witnesses, distinct key inventory and termi
 
 ///|
 test "every discovered clock and world matches a single isolated replay, including two rewinds" {
+  for history in [@simulation.Full, PathsOnly, Every(2), Every(1)] {
+    check_rewinds(history)
+  }
+}
+
+///|
+fn check_rewinds(history : @simulation.History) -> Unit raise {
   let rules = toy_rules()
   let t = rules.origin
   let at = fn(i : Int64) { t.try_add_minutes(i).unwrap() }
@@ -175,6 +182,7 @@ test "every discovered clock and world matches a single isolated replay, includi
             }
         }
       },
+      history~,
       max_depth=5,
       max_steps=10,
     ).unwrap()
@@ -184,6 +192,7 @@ test "every discovered clock and world matches a single isolated replay, includi
         let replay = source.try_plan(s.path(n.id).unwrap()).unwrap()
         assert_eq(n.clock, replay.clock_status())
         assert_eq(n.world, replay.world_snapshot())
+        assert_eq(s.try_node(n.id), Ok(Some(n)))
       }
     }
     assert_eq(s.node(1).unwrap().clock.carry_seconds, 2)
@@ -321,6 +330,13 @@ test "engine faults propagate and permanently release pending branches" {
 
 ///|
 test "mutable callback inputs, proposed actions, inspected nodes and routes stay isolated" {
+  for history in [@simulation.Full, PathsOnly, Every(2), Every(1)] {
+    check_mutable_history(history)
+  }
+}
+
+///|
+fn check_mutable_history(history : @simulation.History) -> Unit raise {
   let t = toy_rules().origin
   let rules : @engine.StoryRules[Array[Int32], Array[Int32], Unit, Unit, Unit] = {
     story_id: "sim.mutable",
@@ -366,6 +382,7 @@ test "mutable callback inputs, proposed actions, inspected nodes and routes stay
     }),
     max_depth=2,
     max_steps=2,
+    history~,
     clone_world=Some(clone),
     clone_action=Some(clone),
   ).unwrap()
@@ -382,5 +399,9 @@ test "mutable callback inputs, proposed actions, inspected nodes and routes stay
   assert_eq(s.node(1).unwrap().world, [1])
   assert_eq(s.step().unwrap()[0].world, [1, 2])
   assert_eq(s.path(2), Some([Act([1]), Act([2])]))
+  s.node(2).unwrap().world.clear()
+  assert_eq(s.node(2).unwrap().world, [1, 2])
+  assert_eq(s.node(1).unwrap().world, [1])
+  assert_eq(s.node(0).unwrap().world, [])
   assert_eq(source.world_snapshot(), [])
 }

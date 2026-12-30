@@ -1,0 +1,6 @@
+import {
+  "linbei566/timeline_engine" @engine,
+  "linbei566/timeline_engine/simulation",
+}
+
+pkgtype(kind: "executable")

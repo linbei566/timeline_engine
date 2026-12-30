@@ -1,0 +1,9 @@
+moon run cmd/bench_history --target js --release
+Node v24.16.0 win32 x64
+1024 steps, heapUsed + arrayBuffers after GC, median of 3 after 2 warmups.
+cells=8192 history=Full median_delta_bytes=67540816
+cells=8192 history=PathsOnly median_delta_bytes=383928
+cells=8192 history=Every(32) median_delta_bytes=2755488
+cells=4 history=Full median_delta_bytes=400128
+cells=4 history=PathsOnly median_delta_bytes=315368
+cells=4 history=Every(32) median_delta_bytes=665456
