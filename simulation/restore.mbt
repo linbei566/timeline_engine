@@ -1,4 +1,26 @@
 ///|
+/// In-flight moves obey the same bounds as admitted edges. Only ByDepth
+/// permits rewinding and pruning active actions. One move may add many memories.
+fn valid_edge_counts(
+  order : Order,
+  parent : @engine.ClockStatus,
+  actions~ : Int32,
+  memories~ : Int32,
+  jumps~ : Int32,
+) -> Bool {
+  memories >= parent.memory_count &&
+  jumps >= parent.jumps_used &&
+  jumps - parent.jumps_used <= 1 &&
+  (
+    order == ByDepth ||
+    (
+      actions >= parent.active_action_count &&
+      actions - parent.active_action_count <= 1
+    )
+  )
+}
+
+///|
 /// Structural checks run before any host loader. They prevent broken indices,
 /// cycles, missing replay roots and inconsistent accounting. They do not
 /// establish authenticity or semantic equivalence of arbitrary host payloads.
@@ -44,8 +66,10 @@ fn[V, T, A, M] Progress::validate(
   let mut cut = false
   let mut previous = root
   let mut expanded = 0
-  let visible = Array::make(p.nodes.length(), false)
-  let mut anchors_needed = 0
+  // A child or a paid arrival proves that even a Cut parent was attempted.
+  // A Cut leaf may have been skipped or had all its attempts rejected.
+  let explored = Array::make(p.nodes.length(), false)
+  explored[0] = p.attempted > 0
   for id, n in p.nodes {
     let c = n.clock
     if c.story_id != root.clock.story_id ||
@@ -78,11 +102,16 @@ fn[V, T, A, M] Progress::validate(
       if !(parent.status is (Expanded | Cut)) ||
         n.depth != parent.depth + 1 ||
         c.history_epoch != parent.clock.history_epoch + rewind ||
-        c.memory_count < parent.clock.memory_count ||
-        c.jumps_used < parent.clock.jumps_used ||
-        c.jumps_used - parent.clock.jumps_used > 1 {
+        !valid_edge_counts(
+          p.order,
+          parent.clock,
+          actions=c.active_action_count,
+          memories=c.memory_count,
+          jumps=c.jumps_used,
+        ) {
         return Err(CorruptedSave("invalid edge"))
       }
+      explored[pid] = true
     }
     if (n.view is Some(_)) !=
       (p.history == Full || (id == 0 && p.attempted == 0)) {
@@ -102,11 +131,7 @@ fn[V, T, A, M] Progress::validate(
           return Err(CorruptedSave("expanded beyond depth"))
         }
         expanded += 1
-        if p.history != Full &&
-          (id == 0 || (p.history is Every(k) && k > 0 && n.depth % k == 0)) {
-          anchors_needed += 1
-          visible[id] = true
-        }
+        explored[id] = true
       }
       Cut => {
         if n.depth < p.max_depth && p.attempted < p.max_steps {
@@ -160,24 +185,47 @@ fn[V, T, A, M] Progress::validate(
     )
   }
   let unique : Map[Int32, Bool] = Map([])
+  for a in p.arrivals {
+    guard a.serial > 0 &&
+      a.serial <= p.attempted &&
+      !unique.contains(a.serial) &&
+      p.nodes.get(a.parent) is Some(parent) &&
+      parent.status is (Expanded | Cut) &&
+      parent.depth < p.max_depth &&
+      valid_edge_counts(
+        p.order,
+        parent.clock,
+        actions=a.save.active_actions.length(),
+        memories=a.save.memories.length(),
+        jumps=a.save.jumps_used,
+      ) else {
+      return Err(CorruptedSave("invalid pending arrival"))
+    }
+    unique[a.serial] = true
+    explored[a.parent] = true
+  }
+  unique.clear()
+  let is_anchor_depth = fn(id : Int32) {
+    id == 0 || (p.history is Every(k) && k > 0 && p.nodes[id].depth % k == 0)
+  }
   for a in p.anchors {
     guard p.nodes.get(a.id) is Some(n) &&
       p.history != Full &&
-      (a.id == 0 || (p.history is Every(k) && k > 0 && n.depth % k == 0)) &&
+      is_anchor_depth(a.id) &&
       n.status is (Expanded | Cut) &&
       n.depth < p.max_depth &&
       p.attempted > 0 &&
       !unique.contains(a.id) else {
       return Err(CorruptedSave("invalid replay anchor"))
     }
-    if visible[a.id] {
-      anchors_needed -= 1
-    }
     unique[a.id] = true
   }
-  if anchors_needed != 0 ||
-    (p.history != Full && p.attempted > 0 && !unique.contains(0)) {
-    return Err(CorruptedSave("missing replay anchor"))
+  if p.history != Full {
+    for id, attempted in explored {
+      if attempted && is_anchor_depth(id) && !unique.contains(id) {
+        return Err(CorruptedSave("missing replay anchor"))
+      }
+    }
   }
   if p.seen is Some(index) {
     unique.clear()
@@ -199,18 +247,6 @@ fn[V, T, A, M] Progress::validate(
         }
       }
     }
-  }
-  unique.clear()
-  for a in p.arrivals {
-    guard a.serial > 0 &&
-      a.serial <= p.attempted &&
-      !unique.contains(a.serial) &&
-      p.nodes.get(a.parent) is Some(parent) &&
-      parent.status is (Expanded | Cut) &&
-      parent.depth < p.max_depth else {
-      return Err(CorruptedSave("invalid pending arrival"))
-    }
-    unique[a.serial] = true
   }
   Ok(())
 }

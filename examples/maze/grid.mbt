@@ -189,8 +189,13 @@ fn place_key(edges : Array[Int32], w : Int32, start : Array[Int32]) -> Int32 {
 }
 
 ///|
-/// Sizes 0, 1, 2 have 1,025, 2,535, 6,161 cells. A zero deadline in timed
-/// mode closes the gate one minute after the earliest possible arrival.
+/// `generate(size, seed, mode, deadline~)` takes the size first, then the seed.
+/// Sizes 0, 1 and 2 select 41 × 25, 65 × 39 and 101 × 61 cells respectively.
+/// Pass a seed in 1..999999 and a mode of Plain, Key or Timed.
+/// The optional deadline is in minutes (0..30000). In Timed mode, omitting
+/// it or passing zero closes the gate one minute after the earliest arrival.
+/// For example, `generate(1, 2130, Timed, deadline=119)` uses the large map.
+/// Invalid input returns None.
 pub fn generate(
   size : Int32,
   seed : Int32,

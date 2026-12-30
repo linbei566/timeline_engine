@@ -333,7 +333,11 @@ fn wrap_step_result(
 }
 
 ///|
-/// Minimal smoke test export kept for sanity verification.
+/// `smoke_jump_date(cur_y, cur_m, cur_d, cur_h, cur_min, target_y, target_m, target_d)`
+/// takes the current year, month, day, hour and minute followed by the target
+/// year, month and day. The result is plain text. Do not JSON-decode it.
+/// Success returns `OK:YYYY-MM-DD HH:MM` with the original time of day.
+/// Invalid input returns `ERR:<reason>`. No session is modified.
 #export_name("smoke_jump_date")
 pub fn smoke_jump_date(
   cur_y : Int32,

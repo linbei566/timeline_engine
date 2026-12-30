@@ -301,6 +301,18 @@ probe('14. v1 -> v2 storage migration upgrades valid 0.1.0 slots & guide and spa
   assert.equal(cleared.sparedLegacyCount, 1);
   assert.notEqual(storage.getItem(LEGACY_KEYS.saveB), null);
   assert.equal(storage.getItem(STORAGE_KEYS.saveA), null);
+
+  // A missing key is silent. JSON null and malformed JSON each require one warning and backup.
+  for (const raw of [null, 'null', '{']) {
+    const storage = makeMockStorage(raw === null ? {} : { [LEGACY_KEYS.guide]: raw });
+    const { migrated, warnings, unmigratedKeys } = migrateLegacyStorage({ storage });
+    assert.deepEqual(migrated, []);
+    assert.equal(warnings.length, raw === null ? 0 : 1, JSON.stringify(raw));
+    assert.deepEqual(unmigratedKeys, raw === null ? [] : [LEGACY_KEYS.guide]);
+    assert.equal(storage.getItem(STORAGE_KEYS.guide), null);
+    clearDemoStorage({ storage, unmigratedKeys });
+    assert.equal(storage.getItem(LEGACY_KEYS.guide), raw);
+  }
 });
 
 probe('15. guide stores 66+ deep experienced paths without silent depth-64 truncation', () => {
@@ -636,6 +648,10 @@ await probeAsync('24. multi-tab interleaved stale primary overwrite never loses 
   const lockMerged = loadMergedGuide(s2);
   const lockLabels = lockMerged.nodes.root.children.map((id) => lockMerged.nodes[id].label).sort();
   assert.deepEqual(lockLabels, ['写下答案「A」', '写下答案「B」']);
+  // A peer sweeping our log after a successful merge is not a clear.
+  for (const writer of [lA, lB]) {
+    assert.deepEqual(writer.getGuide().nodes, lockMerged.nodes);
+  }
   const leftKeys = listStorageKeys(s2).filter((k) => k.startsWith(GUIDE_TAB_LOG_PREFIX));
   assert.equal(leftKeys.length, 0);
 });
@@ -1179,31 +1195,50 @@ await probeAsync('40. guide_store preserves unmerged write-ahead logs on 10000-n
   assert.ok(storage.getItem(peerKey) !== null, 'unmerged peer write-ahead log must not be deleted on truncation');
   assert.ok(storage.getItem(ctrl.tabKey) !== null, 'unmerged local write-ahead log must not be deleted on truncation');
 
-  // External clear + reloadFromStorage(true) must prevent resurrection even with a pending deferred lock
-  const clearStorage = makeMockStorage();
-  const pending = [];
-  const deferredLocks = {
-    request(_name, cb) {
-      return new Promise((resolve, reject) => {
-        pending.push(() => Promise.resolve().then(cb).then(resolve, reject));
-      });
-    },
-  };
-  const tabA = createGuideController({ storage: clearStorage, locks: deferredLocks, storageKey, tabLogPrefix, lockName });
-  tabA.recordPath([{ key: 'old_branch', label: '清空前旧分支' }]);
-  await Promise.resolve();
-  // Tab B clears storage before Tab A's lock runs, and Tab A handles storage event
-  clearStorage.clear();
-  tabA.reloadFromStorage(true);
-  // Now drain the stale pre-clear lock callback -> MUST be a no-op!
-  for (const run of pending) await run();
-  assert.equal(clearStorage.getItem(storageKey), null, 'stale pre-clear lock must not resurrect deleted guide');
-  // Next new action in Tab A writes ONLY the new action, never the deleted old branch
-  tabA.recordPath([{ key: 'fresh_branch', label: '清空后新分支' }]);
-  for (const run of pending.slice(1)) await run();
-  const after = loadMergedGuide(clearStorage, storageKey, tabLogPrefix);
-  const rootLabels = after.nodes.root.children.map((id) => after.nodes[id].label);
-  assert.deepEqual(rootLabels, ['清空后新分支']);
+  // Removing an absent primary generates no event. The log event may also arrive after the lock.
+  for (const notice of ['primary removed', 'log removed', 'event delayed']) {
+    const storage = makeMockStorage();
+    const locks = makeMockLocks();
+    const writer = createGuideController({ storage, locks, lockName });
+    if (notice === 'primary removed') {
+      writer.recordPath([{ key: 'seed', label: '已有分支' }]);
+      await writer.flush();
+    }
+    let release;
+    locks.request(lockName, () => new Promise(resolve => { release = resolve; }));
+    assert.equal(writer.recordPath([{ key: 'old', label: '清空前旧分支' }]).ok, true);
+    await Promise.resolve();
+    assert.equal(storage.getItem(STORAGE_KEYS.guide) !== null, notice === 'primary removed');
+    assert.notEqual(storage.getItem(writer.tabKey), null);
+
+    clearDemoStorage({ storage });
+    if (notice !== 'event delayed') writer.reloadFromStorage(notice === 'primary removed');
+    release();
+    await writer.flush();
+    assert.equal(storage.getItem(STORAGE_KEYS.guide), null, notice);
+    assert.equal(storage.getItem(writer.tabKey), null);
+    assert.deepEqual(writer.getGuide().nodes.root.children, []);
+
+    assert.equal(writer.recordPath([{ key: 'fresh', label: '清空后新分支' }]).ok, true);
+    await writer.flush();
+    const after = JSON.parse(storage.getItem(STORAGE_KEYS.guide));
+    assert.deepEqual(after.nodes.root.children.map(id => after.nodes[id].stepKey), ['fresh']);
+    assert.equal(storage.getItem(writer.tabKey), null);
+  }
+
+  // A fresh write may land before either the old lock callback or the primary deletion event.
+  const shared = makeMockStorage();
+  const writer = createGuideController({ storage: shared, locks: makeMockLocks() });
+  writer.recordPath([{ key: 'seed', label: '已有分支' }]);
+  await writer.flush();
+  writer.recordPath([{ key: 'old', label: '清空前旧分支' }]);
+  clearDemoStorage({ storage: shared });
+  writer.recordPath([{ key: 'fresh', label: '清空后新分支' }]);
+  writer.reloadFromStorage(true);
+  await writer.flush();
+  const fresh = JSON.parse(shared.getItem(STORAGE_KEYS.guide));
+  assert.deepEqual(fresh.nodes.root.children.map(id => fresh.nodes[id].stepKey), ['fresh']);
+  assert.equal(shared.getItem(writer.tabKey), null);
 });
 
 process.exitCode = failures ? 1 : 0;

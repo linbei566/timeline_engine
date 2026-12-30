@@ -74,6 +74,64 @@ async function crossBackendSaves(origin) {
   }
 }
 
+async function clearQueuedGuide(origin, backend, seeded) {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  context.setDefaultTimeout(10000);
+  const errors = [];
+  const primary = 'mbt_sandbox_player_guide_v3';
+  const lock = 'mbt_sandbox_guide_v3_lock';
+  const branches = '#guide-tree li:not([data-depth="0"])';
+  try {
+    const [writer, peer] = await Promise.all([context.newPage(), context.newPage()]);
+    for (const page of [writer, peer]) {
+      page.on('pageerror', e => errors.push(e.message));
+      await page.goto(origin + '/?backend=' + backend);
+      await page.locator('html[data-backend="' + backend + '"] #guide-tree li').first().waitFor({ state: 'attached' });
+    }
+    const snapshot = () => writer.evaluate(key => ({
+      primary: localStorage.getItem(key) !== null,
+      logs: Object.keys(localStorage).filter(k => k.startsWith('mbt_sandbox_guide_tab_v3:')).length,
+    }), primary);
+    await peer.click('#btn-toggle-dev');
+    await writer.click('[data-room="desk_mate"]');
+    if (seeded) {
+      await writer.click('#btn-talk-hi');
+      await writer.waitForFunction(key => localStorage.getItem(key) !== null, primary);
+    }
+
+    // Hold the real lock until the writer sees the clear, then queue a barrier behind its pending write.
+    const release = await peer.evaluateHandle(name => new Promise((ready, reject) => {
+      navigator.locks.request(name, () => new Promise(unlock => ready(unlock))).catch(reject);
+    }), lock);
+    await writer.click('#btn-talk-probe');
+    await writer.waitForFunction(async name => (await navigator.locks.query()).pending.some(p => p.name === name), lock);
+    assert.deepEqual(await snapshot(), { primary: seeded, logs: 1 });
+    assert.equal(await writer.locator(branches).count(), seeded ? 2 : 1);
+    await peer.click('#btn-dev-clear-storage');
+    await writer.locator(branches).first().waitFor({ state: 'detached' });
+    await release.evaluate(unlock => unlock());
+    const drain = () => writer.evaluate(name => navigator.locks.request(name, () => {}), lock);
+    await drain();
+    assert.deepEqual(await snapshot(), { primary: false, logs: 0 });
+    await peer.reload();
+    await peer.locator('#guide-tree li').first().waitFor({ state: 'attached' });
+    assert.equal(await peer.locator(branches).count(), 0);
+
+    // Start a distinct path in the original tab, without carrying over the active game's actions.
+    await writer.click('#btn-reset');
+    await writer.click('#btn-poke');
+    await drain();
+    assert.deepEqual(await snapshot(), { primary: true, logs: 0 });
+    await peer.locator(branches).first().waitFor({ state: 'attached' });
+    assert.equal(await peer.locator(branches).count(), 1);
+    assert.match(await peer.locator(branches).textContent(), /抖动窗口/);
+    assert.deepEqual(errors, []);
+    console.log('PASS sandbox cross-tab guide clear', backend, seeded ? 'existing primary' : 'first write');
+  } finally {
+    await context.close();
+  }
+}
+
 async function sandboxLayout(page) {
   await sandbox(page);
   for (const [width, height] of [[1280, 800], [1366, 768], [375, 812], [1920, 1080]]) {
@@ -323,6 +381,10 @@ try {
   await check(new URL('../_build/maze-demo-wasm.html', import.meta.url), 'wasm-gc', maze);
   await check(sandboxURL(), 'wasm-gc', sandboxLayout);
   await crossBackendSaves(origin);
+  for (const backend of ['js', 'wasm-gc']) {
+    await clearQueuedGuide(origin, backend, true);
+    await clearQueuedGuide(origin, backend, false);
+  }
   await walkthrough(new URL('acceptance.html', origin), 1280);
   await walkthrough(new URL('../_build/acceptance.html', import.meta.url), 375);
 } finally {

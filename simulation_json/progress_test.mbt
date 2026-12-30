@@ -175,14 +175,25 @@ test "text budgets include nested saves but the browser demo record cap does not
   assert_eq(@simulation_json.encode(p, max_chars~).unwrap(), text)
   let copy : Sample = @simulation_json.decode(text, max_chars~).unwrap()
   assert_eq(copy, p)
-  for max_chars in [-1, 0, text.length() - 1] {
-    assert_true(@simulation_json.encode(p, max_chars~) is Err(CorruptedSave(_)))
+  // The frontier and arrival share a save. Leave zero or one code unit
+  // for the next save, including the anchor with 5000 memories.
+  let saved = @saves.encode(p.frontier[0].save).unwrap().length()
+  for max_chars in [-1, 0, saved, saved + 1, 2 * saved + 1, text.length() - 1] {
+    assert_eq(
+      @simulation_json.encode(p, max_chars~),
+      Err(CorruptedSave("simulation JSON exceeds maximum allowed size")),
+    )
     let bad : Result[Sample, @engine.EngineError] = @simulation_json.decode(
       text,
       max_chars~,
     )
     assert_true(bad is Err(CorruptedSave(_)))
   }
+  let arrival = p.arrivals[0]
+  p.arrivals[0] = { ..arrival, save: { ..arrival.save, format_version: 0, }, }
+  assert_true(
+    @simulation_json.encode(p, max_chars=saved) is Err(SaveVersionMismatch(_)),
+  )
 }
 
 ///|
@@ -299,6 +310,12 @@ test "invalid UTF-16, deep nesting and misleading JSON numbers fail before strin
   )
   assert_true(read_sample(too_deep) is Err(CorruptedSave(_)))
   let surrogate = String::from_array([Int32::unsafe_to_char(0xDC00)])
+  let broken = sample()
+  broken.frontier[0].save.memories[0] = surrogate
+  assert_eq(
+    @simulation_json.encode(broken),
+    Err(CorruptedSave("save contains invalid JSON data or nesting exceeds 128")),
+  )
   for bad in [nested, Json(surrogate), Json::number(1.0, repr="1,\"field\":2")] {
     assert_true(
       @simulation_json.encode_with(

@@ -77,7 +77,7 @@ pub fn[A, M] encode_with(
   }
   let text = value.stringify()
   if text.length() > limits.max_chars {
-    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
+    return Err(@wire.save_size_error)
   }
   Ok(text)
 }

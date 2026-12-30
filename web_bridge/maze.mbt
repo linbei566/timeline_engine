@@ -62,7 +62,11 @@ fn maze_reply(
 }
 
 ///|
-/// Validate every JS argument before replacing a paused simulation.
+/// `maze_reset(size, seed, mode, deadline)` takes four positional Int32 values.
+/// Size 0, 1 or 2 selects 41 × 25, 65 × 39 or 101 × 61 cells. Seed is 1..999999.
+/// Mode 0 = plain, 1 = key, 2 = timed. Deadline is in minutes (0..30000).
+/// Pass zero for the automatic cutoff in timed mode. Example: `maze_reset(1, 2130, 2, 0)`.
+/// Returns JSON text. Invalid input returns ok=false without replacing the current maze.
 #export_name("maze_reset")
 pub fn maze_reset(
   size : Int32,

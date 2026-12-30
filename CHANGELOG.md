@@ -1,7 +1,16 @@
 # Changelog
 
 All notable changes to `linbei566/timeline_engine` are documented in this file.
-`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.6.0-rc.1`.
+`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.6.0-rc.2`.
+
+---
+
+## [0.6.0-rc.2] - 2026-12-31 (local release candidate)
+
+- Clearing a guide in another tab now cancels a queued first write, including when the primary record does not yet exist. A legacy guide containing JSON `null` now triggers a warning and survives cleanup.
+- Restore rejects inconsistent pending branch counters and missing replay anchors on partially explored paths. Checkpoints produced by normal use keep the same format.
+- A simulation JSON character limit now reports a size error even when the budget runs out between two embedded saves.
+- Documented the argument order of the [maze APIs](docs/maze.md#参数顺序) and the [plain-text date helper](docs/web-backends.md#两个容易混淆的入口). No public signature changes.
 
 ---
 

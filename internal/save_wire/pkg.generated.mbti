@@ -17,6 +17,8 @@ pub fn is_well_formed_utf16(String) -> Bool
 
 pub fn sanitize_utf16(String) -> String
 
+pub let save_size_error : @timeline_engine.EngineError
+
 pub fn[M] unique_decoder((@json.Json) -> Result[M, @timeline_engine.EngineError], (M) -> String) -> (@json.Json) -> Result[M, @timeline_engine.EngineError]
 
 pub fn valid_tree(@json.Json, Int32) -> Bool

@@ -34,7 +34,7 @@ pub fn[V, T, A, M] decode_with(
   max_chars~ : Int32 = 134217728,
 ) -> Result[@sim.Progress[V, T, A, M], @engine.EngineError] {
   if text.length() > max_chars {
-    return Err(CorruptedSave("simulation JSON exceeds maximum allowed size"))
+    return Err(size_error)
   }
   if !@wire.is_well_formed_utf16(text) {
     return Err(CorruptedSave("invalid UTF-16 in simulation JSON"))

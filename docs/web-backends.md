@@ -4,6 +4,11 @@
 
 迷宫、温室、班级沙盒共用 [MoonBit 桥接包](../web_bridge/moon.pkg)。页面负责交互和绘图，MoonBit 计算行动、事件和时间线。以同一张迷宫为例，切换后端应得到相同的岔路、合并位置与出口时间。
 
+## 两个容易混淆的入口
+
+- `maze_reset(size, seed, mode, deadline)` 先传尺寸，再传种子。示例 `maze_reset(1, 2130, 2, 0)` 生成大型限时地图，自动设定关闸分钟。返回值需要按 JSON 解析。详见[迷宫参数表](maze.md#参数顺序)。
+- `smoke_jump_date(cur_y, cur_m, cur_d, cur_h, cur_min, target_y, target_m, target_d)` 先传当前的年月日时分，再传目标年月日。它只做日期试算，返回**纯文本**，无需 JSON 解析。成功格式为 `OK:YYYY-MM-DD HH:MM`，失败格式为 `ERR:<原因>`。例如输入 `(2026, 4, 1, 8, 0, 2026, 4, 3)` 返回 `OK:2026-04-03 08:00`。
+
 ## 运行与切换
 
 在源码根目录用 MoonBit CLI 和 Node.js 24 运行以下命令。

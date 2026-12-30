@@ -95,6 +95,13 @@ pub fn[M] unique_decoder(
 }
 
 ///|
+/// Shared by the standalone and nested codecs so the outer text budget
+/// can report its own size error without matching a diagnostic string.
+pub let save_size_error : @engine.EngineError = CorruptedSave(
+  "save JSON exceeds maximum allowed size",
+)
+
+///|
 pub fn[A, M] check_header(
   data : @engine.SaveData[A, M],
 ) -> Result[Unit, @engine.EngineError] {

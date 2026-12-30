@@ -2,6 +2,19 @@
 
 迷宫把剧情分支变成了看得见的路。游戏决定有哪些选择、每次行动耗时多久、何时关闸。[推演模块](simulation.md)负责从同一状态试走不同选择，保留每条路线的来历。
 
+## 参数顺序
+
+创建地图时先传尺寸，再传种子。`@maze.generate(1, 2130, Timed, deadline=119)` 与网页调用 `maze_reset(1, 2130, 2, 119)` 指向同一张大型限时地图。
+
+| 参数 | MoonBit 库 | 网页桥接 |
+|---|---|---|
+| 第 1 个 · 尺寸 | 0 为 41 × 25，1 为 65 × 39，2 为 101 × 61 | 同左 |
+| 第 2 个 · 种子 | 1 到 999999 | 同左 |
+| 第 3 个 · 模式 | `Plain`、`Key`、`Timed` | 依次用 0、1、2 表示 |
+| 第 4 个 · 关闸分钟 | 可选命名参数 `deadline`，默认 0 | 必填位置参数，自动选择时传 0 |
+
+关闸分钟的范围为 0 到 30000，只有限时模式使用它。自动关闸比最早可达时刻晚一分钟。库函数返回可选地图，参数无效时返回 `None`。桥接返回 JSON 文本，参数无效时 `ok` 为 `false`，当前迷宫不变。
+
 ## 从一次选择到两条时间线
 
 打开[在线迷宫](https://linbei566.github.io/timeline_engine/maze.html)或下载[Wasm-GC 离线版](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo-wasm.html) · [JS 离线版](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo.html)。选「大型」和「限时闸门」，保留种子 `2130`，点「重置」再点「单步」。入口的一个光点变成两个，时钟从第 0 分钟走到第 1 分钟。

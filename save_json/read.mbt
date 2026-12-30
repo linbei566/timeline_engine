@@ -179,7 +179,7 @@ pub fn[A, M] decode_with(
   limits~ : Limits = Limits::default(),
 ) -> Result[@engine.SaveData[A, M], @engine.EngineError] {
   if raw.length() > limits.max_chars {
-    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
+    return Err(@wire.save_size_error)
   }
   if !@wire.is_well_formed_utf16(raw) {
     return Err(CorruptedSave("save JSON contains unpaired UTF-16 surrogate"))

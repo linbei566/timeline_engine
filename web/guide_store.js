@@ -525,6 +525,7 @@ export function createGuideController({
 } = {}) {
   const tabKey = `${tabLogPrefix}${tabId}`;
   let localEntries = [];
+  let logPublished = false;
   let guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
   let writeChain = Promise.resolve();
   let clearEpoch = 0;
@@ -542,6 +543,7 @@ export function createGuideController({
     }
     localEntries = kept.length > 32 ? kept.slice(kept.length - 32) : kept;
     if (localEntries.length === 0) {
+      logPublished = false;
       safeStorageRemove(tabKey, storage);
     } else {
       safeStorageSet(
@@ -575,23 +577,21 @@ export function createGuideController({
     }
   }
 
-  function writeAheadTabLog() {
-    if (localEntries.length === 0) return { ok: true };
-    return safeStorageSet(
-      tabKey,
-      JSON.stringify({ updatedAt: now(), entries: localEntries }),
-      storage,
-    );
+  // A peer can consume our log by compacting it, or delete it while
+  // clearing the guide. Either way, its old entries must never be reissued.
+  // The first write has no primary key yet, so no primary deletion event
+  // is guaranteed. Check the log itself even if storage events are delayed.
+  function logWasRemoved() {
+    return logPublished && safeStorageGet(tabKey, storage) === null;
   }
 
   function compactOnceSync(insideLock = false) {
-    // 1. Write-ahead this tab's pending entries to its disjoint key FIRST
-    const tabWrite = writeAheadTabLog();
-    if (!tabWrite.ok) {
-      return { ok: false, error: tabWrite.error, guide, truncated: Boolean(guide._truncated) };
+    if (insideLock && safeStorageGet(tabKey, storage) === null) {
+      const current = reloadFromStorage();
+      return { ok: true, guide: current, truncated: Boolean(current._truncated) };
     }
 
-    // 2. Read-merge-write primary guide with optimistic rev + lastWriter check
+    // Read-merge-write primary guide with optimistic rev + lastWriter check
     let lastErr = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       // Snapshot peer tab logs BEFORE merging so we only ever sweep logs whose exact snapshot was merged
@@ -614,7 +614,8 @@ export function createGuideController({
 
       const diskPrimary = loadRawPrimaryGuide(storage, storageKey);
       const merged = loadMergedGuide(storage, storageKey, tabLogPrefix);
-      mergeGuideInto(merged, guide);
+      // loadMergedGuide includes our durable entries. Never merge an
+      // in-memory view that may still contain paths cleared in another tab.
       const wasTruncated = Boolean(merged._truncated);
       merged.rev = Math.max(diskPrimary.rev || 0, merged.rev || 0) + 1;
       merged.lastWriter = tabId;
@@ -638,6 +639,7 @@ export function createGuideController({
           if (insideLock) {
             // Under exclusive navigator.locks, primary write cannot race another tab: reclaim immediately
             localEntries = [];
+            logPublished = false;
             safeStorageRemove(tabKey, storage);
           } else {
             // Without locks, keep fresh entries in tabKey during the race window so a concurrent
@@ -666,6 +668,7 @@ export function createGuideController({
   }
 
   function recordPath(actions, witnessedOutcome = null) {
+    if (logWasRemoved()) reloadFromStorage();
     const cleanActions = actions.map((a) => ({
       key: String(a.key),
       label: String(a.label),
@@ -688,18 +691,23 @@ export function createGuideController({
     }
     const { truncated } = applyPathToGuide(guide, cleanActions, cleanOutcome);
 
+    // Publish once, synchronously. A queued worker may consume a log,
+    // but must never recreate it from the entries captured before a clear.
+    const tabWrite = safeStorageSet(
+      tabKey,
+      JSON.stringify({ updatedAt: now(), entries: localEntries }),
+      storage,
+    );
+    if (!tabWrite.ok) {
+      return {
+        ok: false,
+        error: tabWrite.error,
+        truncated: truncated || Boolean(guide._truncated),
+        guide,
+      };
+    }
+    logPublished = true;
     if (locks && typeof locks.request === 'function') {
-      // With Web Locks: write ONLY our disjoint tab log synchronously (crash durability)
-      // and perform primary compaction + tab-log reclamation strictly INSIDE the exclusive lock.
-      const tabWrite = writeAheadTabLog();
-      if (!tabWrite.ok) {
-        return {
-          ok: false,
-          error: tabWrite.error,
-          truncated: truncated || Boolean(guide._truncated),
-          guide,
-        };
-      }
       const myEpoch = clearEpoch;
       writeChain = writeChain
         .then(() =>
@@ -740,11 +748,11 @@ export function createGuideController({
   }
 
   function reloadFromStorage(clearedExternally = false) {
-    if (clearedExternally) {
+    // A delayed primary removal must not cancel a newer, durable write.
+    if (logWasRemoved() || (clearedExternally && !logPublished)) {
       clearEpoch += 1;
       localEntries = [];
-      guide = createEmptyGuide();
-      return guide;
+      logPublished = false;
     }
     guide = loadMergedGuide(storage, storageKey, tabLogPrefix);
     return guide;
@@ -752,6 +760,7 @@ export function createGuideController({
 
   function resetLocal() {
     clearEpoch += 1;
+    logPublished = false;
     localEntries = [];
     guide = createEmptyGuide();
     return guide;
@@ -854,9 +863,10 @@ export function migrateLegacyStorage({
     } catch {
       unmigratedKeys.push(LEGACY_KEYS.guide);
       warnings.push('检测到旧版玩家攻略但 JSON 损坏，未迁移且原数据已保留未删除。');
-      parsedGuide = null;
     }
-    if (parsedGuide !== null) {
+    // A JSON literal null is a parsed, invalid guide, distinct from a
+    // missing key and from a syntax error already reported above.
+    if (parsedGuide !== undefined) {
       if (!isValidGuideShape(parsedGuide)) {
         unmigratedKeys.push(LEGACY_KEYS.guide);
         warnings.push('检测到旧版玩家攻略但结构异常，未迁移且原数据已保留未删除。');

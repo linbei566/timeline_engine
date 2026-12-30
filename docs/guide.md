@@ -10,7 +10,7 @@ Run `moon add linbei566/timeline_engine@0.5.2` in your MoonBit module. Import th
 
 ## 本地源码
 
-本节使用本地候选版 `0.6.0-rc.1`。请使用与下方 `moon.mod` 匹配的源码 ZIP。若使用 [已发布的 v0.5.2 源码包](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/linbei566-timeline_engine-0.5.2.zip)，请把依赖版本换成 `0.5.2`。
+本节使用本地候选版 `0.6.0-rc.2`。请使用与下方 `moon.mod` 匹配的源码 ZIP。若使用 [已发布的 v0.5.2 源码包](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/linbei566-timeline_engine-0.5.2.zip)，请把依赖版本换成 `0.5.2`。
 
 ### 用本地 ZIP 接入
 
@@ -37,7 +37,7 @@ members = ["engine", "consumer"]
 
 ```text
 name = "example/consumer"
-import { "linbei566/timeline_engine@0.6.0-rc.1", }
+import { "linbei566/timeline_engine@0.6.0-rc.2", }
 ```
 
 在 `consumer/moon.pkg` 导入包。这个例子仅在测试中使用它，业务代码也需要时去掉末尾的 `for "test"`。

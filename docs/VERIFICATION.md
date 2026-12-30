@@ -8,10 +8,24 @@
 | --- | --- |
 | 已发布 v0.5.2 | 在空缓存的独立项目中执行 `moon add linbei566/timeline_engine@0.5.2`，运行 [README](../README.md#install--quick-start) 温室示例，JS 与 Wasm GC 各 1/1 通过。下载的 Mooncakes ZIP 与发布清单 SHA-256 一致，见下方。 |
 | 主干基线 [`78a1e06`](https://github.com/linbei566/timeline_engine/commit/78a1e06c3d7de8e7b962539cf35f1c6eeb14cebd) | [Windows 和 Ubuntu 自动检查](https://github.com/linbei566/timeline_engine/actions/runs/52748537971)与 [macOS 手动检查](https://github.com/linbei566/timeline_engine/actions/runs/52748541686)成功。干净源码副本上 JS Release 共 178/178 通过，三个原申报场景共 30/30 通过。 |
-| 本页对应的验收源码 | 本地 JS、Wasm、Wasm GC 的 Debug 和 Release 各 219/219 通过。Native 本地完成静态检查。自动化流程见[当前工作流](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml)，线上结果请按对应的提交号核对。 |
+| v0.6.0-rc.2 验收源码 | 本地 JS、Wasm、Wasm GC 的 Debug 和 Release 各 223/223 通过。Native 本地完成静态检查。自动化流程见[当前工作流](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml)，线上结果请按对应的提交号核对。 |
 | 独立复核 | [两轮 AI 验收与回归](ai-validation.md)区分历史快照和当前可复跑的程序。可用 `node scripts/check-review.mjs` 做双端对照。 |
 
 v0.5.2 源码 ZIP 的 SHA-256 为 `708a06ead5c62063fefbf2c786b3e646e3595eb778641853ce8d205d5e08410b`。旧标签中的归档自检在排序摘要时可能误报，在 Windows 含非 ASCII 字符的临时目录下也可能解压失败。主干基线修复了 [自检脚本](../scripts/check-archive.mjs)。上述三平台记录对应修复后的提交。复查旧版游戏功能可直接运行 `moon run cmd/main --target js` 和示例测试，归档自检请使用修复后的仓库源码。
+
+## v0.6.0 候选版复测
+
+[盲测与修复记录](ai-validation.md#候选版盲测与开发方复核)列出具体观察和复跑入口。RC2 的新增断言覆盖检查点合法边界、损坏进度的首次拒绝及嵌套存档大小提示。浏览器检查还会在两个空白标签页中控制第一次攻略写入的时机，在另一页清空后核对刷新和新写入结果。此步骤使用临时浏览器上下文。
+
+```sh
+moon test simulation simulation_json --target js --release --deny-warn
+node scripts/build-web.mjs --release
+node scripts/check-bridge.mjs
+node scripts/export-maze.mjs
+node scripts/check-browser.mjs
+```
+
+浏览器测试需要 Playwright Core 与本机浏览器。安装和选择浏览器的方法见[脚本开头](../scripts/check-browser.mjs)。只运行前四条命令时无需安装浏览器测试工具。
 
 ## v0.5.2 网页后端对照
 

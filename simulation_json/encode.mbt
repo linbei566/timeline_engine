@@ -1,4 +1,9 @@
 ///|
+let size_error : @engine.EngineError = CorruptedSave(
+  "simulation JSON exceeds maximum allowed size",
+)
+
+///|
 /// Encode a simulation checkpoint. max_chars counts UTF-16 code units.
 /// [] marks an evicted view and [null] retains an actual null view.
 pub fn[V : ToJson, T : ToJson, A : ToJson, M : ToJson] encode(
@@ -27,7 +32,7 @@ pub fn[V, T, A, M] encode_with(
   max_chars~ : Int32 = 134217728,
 ) -> Result[String, @engine.EngineError] {
   if max_chars <= 0 {
-    return Err(CorruptedSave("simulation JSON exceeds maximum allowed size"))
+    return Err(size_error)
   }
   let doc = pack(
     p, encode_view, encode_move, encode_action, encode_memory, max_chars,
@@ -42,7 +47,7 @@ pub fn[V, T, A, M] encode_with(
   }
   let text = value.stringify()
   if text.length() > max_chars {
-    return Err(CorruptedSave("simulation JSON exceeds maximum allowed size"))
+    return Err(size_error)
   }
   Ok(text)
 }
@@ -89,14 +94,25 @@ fn[V, T, A, M] pack(
   check_version(p.version)
   let mut remaining = max_chars
   let save = fn(data : @engine.SaveData[A, M]) -> String raise CodecError {
-    let text = checked(
+    // Each record needs at least one code unit. Keep save header errors
+    // ahead of the derived count limits, which only guard the text budget.
+    if remaining == 0 ||
+      data.active_actions.length() > remaining ||
+      data.memories.length() > remaining {
+      checked(@wire.check_header(data))
+      raise Invalid(size_error)
+    }
+    let text = match
       @saves.encode_with(
         data,
         encode_action~,
         encode_memory~,
         limits=save_limits(remaining),
-      ),
-    )
+      ) {
+      Ok(text) => text
+      Err(error) if error == @wire.save_size_error => raise Invalid(size_error)
+      Err(error) => raise Invalid(error)
+    }
     remaining -= text.length()
     text
   }

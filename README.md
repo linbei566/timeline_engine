@@ -6,7 +6,7 @@
 
 从这份源码的根目录运行 `moon run cmd/capsule --target js --release`。角色去 2026 年读同桌的时间胶囊，再回到 2012 年。教室和时钟都恢复了，角色还记得答案。七步里只改第 4 步，冰可乐就从你请变成了同桌请。
 
-**当前源码 v0.6.0-rc.1**　候选版请用[本地 ZIP 接入](docs/guide.md#用本地-zip-接入)，网页跟随主干部署。已发布的 Mooncakes v0.5.2 可直接运行下方的[温室示例](#install--quick-start)。只想验证已发布功能，可在源码里执行 `moon run cmd/main --target js`，观察回拨后聊天清空、记忆保留。
+**当前源码 v0.6.0-rc.2**　候选版请用[本地 ZIP 接入](docs/guide.md#用本地-zip-接入)，网页跟随主干部署。已发布的 Mooncakes v0.5.2 可直接运行下方的[温室示例](#install--quick-start)。只想验证已发布功能，可在源码里执行 `moon run cmd/main --target js`，观察回拨后聊天清空、记忆保留。
 
 [流光迷宫](https://linbei566.github.io/timeline_engine/maze.html) · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [离线版 Wasm-GC](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo-wasm.html) · [离线版 JS](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo.html)
 
