@@ -1,5 +1,6 @@
 ///|
-/// Non-JS target stubs: native / wasm / wasm-gc enforce static `Int32` and `String` types at compile time.
+/// Typed MoonBit callers need no JS checks. On the Wasm-GC web target,
+/// web/wasm-bridge.js validates JS primitives before Wasm coerces them.
 
 ///|
 fn js_is_strict_i32(_v : Int32) -> Bool {

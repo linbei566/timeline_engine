@@ -30,7 +30,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Cache pinned MoonBit toolchain (Unix)
         if: runner.os != 'Windows'
@@ -88,17 +88,22 @@ jobs:
           node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
           node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
           node scripts/check-save-compat.mjs
+          node scripts/check-save-compat.mjs v0.5.1
           node scripts/build-web.mjs --debug
-          node scripts/check-bridge.mjs
-          node scripts/check-lab.mjs
-          node scripts/check-maze.mjs
+          node scripts/check-wasm.mjs
           node scripts/build-web.mjs --release
-          node scripts/check-bridge.mjs
-          node scripts/check-lab.mjs
-          node scripts/check-maze.mjs
+          node scripts/check-wasm.mjs
           node scripts/export-maze.mjs
           node scripts/check-package.mjs
           node scripts/check-archive.mjs
+
+      - name: Check browser backends, startup fallback and standalone demos
+        if: runner.os == 'Linux'
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+        run: |
+          npm install --prefix _build/browser-tool --no-save --no-package-lock --ignore-scripts playwright-core@1.58.2
+          node scripts/check-browser.mjs
 
   check_macos_manual:
     if: github.event_name == 'workflow_dispatch'
@@ -112,7 +117,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Cache pinned MoonBit toolchain (macOS)
         id: moon-cache-macos
@@ -144,10 +149,9 @@ jobs:
           node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
           node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
           node scripts/check-save-compat.mjs
+          node scripts/check-save-compat.mjs v0.5.1
           node scripts/build-web.mjs --release
-          node scripts/check-bridge.mjs
-          node scripts/check-lab.mjs
-          node scripts/check-maze.mjs
+          node scripts/check-wasm.mjs
           node scripts/export-maze.mjs
           node scripts/check-package.mjs
           node scripts/check-archive.mjs

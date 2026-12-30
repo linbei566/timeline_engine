@@ -1,12 +1,10 @@
 // Run after scripts/build-web.mjs, or pass a compiled web_bridge.js path.
 // Only the maze geometry comes from MoonBit. No generator snapshots or timers.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { loadTestBridge } from './check-wasm.mjs';
 
-const file = process.argv[2] ?? new URL('../web/gen/web_bridge.js', import.meta.url);
-const { maze_reset, maze_step, lab_run, lab_solve, lab_enumerate } = await import(
-  'data:text/javascript;base64,' + readFileSync(file).toString('base64')
-);
+const { maze_reset, maze_step, lab_run, lab_solve, lab_enumerate } =
+  await loadTestBridge(process.argv[2]);
 const reset = (...args) => JSON.parse(maze_reset(...args));
 const step = () => JSON.parse(maze_step());
 const lab = (cmd = 'state', time = 0) => JSON.parse(lab_run(cmd, 'A', time));

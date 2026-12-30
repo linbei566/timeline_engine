@@ -1,4 +1,5 @@
-import { maze_reset, maze_step } from './gen/web_bridge.js';
+import bridge from './runtime.js';
+const { maze_reset, maze_step } = bridge;
 
 const $ = (id) => document.getElementById(id);
 const icons = {

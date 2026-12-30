@@ -2,9 +2,9 @@
 
 用 MoonBit 编写的游戏时间线引擎，无第三方依赖。跳到未来时，它会结算沿途发生的事件。回到过去时，它会撤销之后的行动，重新计算世界状态，同时保留角色的记忆。
 
-**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [下载离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.1/maze-demo.html)
+**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [下载 v0.5.1 离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.1/maze-demo.html)
 
-[安装与使用](#install--quick-start) · [测试与性能](#测试与性能) · [黑客松验收](docs/hackathon.md) · [Developer guide](docs/guide.md)
+[安装与使用](#install--quick-start) · [Wasm-GC 与 JS 对照](docs/web-backends.md) · [测试与性能](#测试与性能) · [黑客松验收](docs/hackathon.md) · [Developer guide](docs/guide.md)
 
 ## 流光迷宫 · 多分支推演
 
@@ -22,10 +22,12 @@
 
 ## Install & Quick Start
 
-在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [v0.5.1](https://mooncakes.io/docs/linbei566/timeline_engine)。
+在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [Mooncakes 稳定版](https://mooncakes.io/docs/linbei566/timeline_engine)。想试用 v0.5.2 的按时间推演和 Wasm-GC 网页，可先用[候选源码包](docs/guide.md#用本地-zip-接入)。
 
 ```sh
 moon add linbei566/timeline_engine@0.5.1
+# v0.5.2 发布后可升级
+# moon add linbei566/timeline_engine@0.5.2
 ```
 
 用内置温室试一次回溯。把这行导入加到测试包的 `moon.pkg`。
@@ -58,7 +60,7 @@ test "回到过去开阀，植物存活，角色依然记得它曾经枯萎" {
 
 ## 测试与性能
 
-v0.5.1 在 JS、Wasm、Wasm-GC 上均通过 **161/161** 项测试。另有 **262,144 步**差分验证和[新旧版双向读档测试](docs/save-json.md#兼容性验证)。
+v0.5.2 覆盖 **178 项** MoonBit 测试、**262,144 步**差分验证、[48 个网页接口的双端对照](docs/web-backends.md)和[新旧版双向读档测试](docs/save-json.md#兼容性验证)。
 
 **[详细测试数据与复现命令](docs/VERIFICATION.md)** · [性能基准](docs/VERIFICATION.md#性能基准索引) · [审计发现与修复](docs/VERIFICATION.md#检查点与分支修复) · [CI 记录](https://github.com/linbei566/timeline_engine/actions/workflows/stable_check.yml)
 

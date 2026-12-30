@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - uses: actions/cache@v4
         id: moon-cache
         with:
@@ -39,15 +39,13 @@ jobs:
           export PATH="$HOME/.moon/bin:$PATH"
           moon version --all | grep -F "$MOONBIT_VERSION"
           node scripts/build-web.mjs --release
-          node scripts/check-bridge.mjs
-          node scripts/check-maze.mjs
-          node scripts/check-lab.mjs
+          node scripts/check-wasm.mjs
       - name: Stage static files
         shell: bash
         run: |
           mkdir -p _site/gen
           cp web/*.html web/*.css web/*.js _site/
-          cp web/gen/web_bridge.js _site/gen/
+          cp web/gen/web_bridge.js web/gen/web_bridge.wasm _site/gen/
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site

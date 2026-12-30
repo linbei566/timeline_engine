@@ -13,7 +13,9 @@ assert.equal(readme, read('README.mbt.md'), 'README copies differ');
 assert.ok(readme.includes(`moon add linbei566/timeline_engine@${version}`), 'Update README installation instructions');
 assert.ok(read('CHANGELOG.md').includes(`## [${version}]`), 'Missing changelog entry');
 assert.ok(read('cmd/verify/main.mbt').includes(`timeline_engine v${version} `), 'Update verify banner');
-assert.ok(existsSync(new URL('web/gen/web_bridge.js', root)), 'Run node scripts/build-web.mjs --release first');
+for (const ext of ['js', 'wasm']) {
+  assert.ok(existsSync(new URL('web/gen/web_bridge.' + ext, root)), 'Run node scripts/build-web.mjs --release first');
+}
 
 const result = spawnSync('moon', ['package', '--list'], {
   cwd: fileURLToPath(root), encoding: 'utf8', windowsHide: true,
@@ -31,6 +33,10 @@ for (const name of [
   'simulation/time.mbt', 'simulation/ranking.mbt', 'simulation/history.mbt',
   'docs/routes.md', 'cmd/routes/main.mbt', 'cmd/routes/moon.pkg',
   'cmd/bench_history/main.mbt', 'cmd/bench_history/moon.pkg', 'docs/evidence/routes-memory.log',
+  'web/runtime.js', 'web/wasm-bridge.js', 'web/index.html', 'web/app.js', 'web/lab.js', 'web/package.json',
+  'scripts/check-wasm.mjs', 'scripts/check-browser.mjs', 'scripts/bench-web.mjs', 'scripts/serve-web.mjs',
+  'scripts/check-bridge.mjs', 'scripts/check-lab.mjs', 'docs/web-backends.md', 'docs/evidence/web-backends.log',
+  'docs/evidence/v052-checks.log',
   'simulation/simulation.mbt', 'examples/maze/grid.mbt', 'examples/maze/movement.mbt',
   'web_bridge/maze.mbt', 'scripts/check-maze.mjs', 'scripts/export-maze.mjs',
   'web/maze.html', 'web/maze.css', 'web/maze.js', 'simulation/moon.pkg', 'examples/maze/moon.pkg',

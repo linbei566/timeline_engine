@@ -1,4 +1,5 @@
-import { lab_run, lab_stress, lab_solve, lab_enumerate } from './gen/web_bridge.js';
+import bridge from './runtime.js';
+const { lab_run, lab_stress, lab_solve, lab_enumerate } = bridge;
 
 const $ = id => document.getElementById(id);
 const clock = n => {

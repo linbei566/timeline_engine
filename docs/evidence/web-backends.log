@@ -1,0 +1,10 @@
+node scripts/build-web.mjs --release
+node scripts/bench-web.mjs
+Node v24.16.0 win32 x64
+JS  raw=2286701  gzip-9=193920 bytes
+Wasm-GC + adapter  raw=393216  gzip-9=150856 bytes
+Local initialization (median of 5 fresh processes)  JS=74.72 ms  Wasm-GC=55.59 ms
+Median of 7 alternating runs after 2 warmups, including JSON.parse.
+Key maze 101x61 seed 2130, reset through exhaustion  JS=49.04 ms  Wasm-GC=25.55 ms
+Greenhouse, 100 solve + enumerate pairs across both policies  JS=30.33 ms  Wasm-GC=14.13 ms
+PASS full response parity and expected results

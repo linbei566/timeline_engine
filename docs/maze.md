@@ -77,13 +77,12 @@ test "one choice, two timelines" {
 
 ## 复现
 
-在项目根目录执行以下命令。需要 MoonBit CLI 和 Node.js。拿到单独的离线 HTML 可直接双击打开。只有源码时，以下最后一条命令会生成 `_build/maze-demo.html`。
+在项目根目录执行以下命令。需要 MoonBit CLI 和 Node.js 24。最后一条命令会生成 `_build/maze-demo.html`（JS）与 `_build/maze-demo-wasm.html`（Wasm-GC）。双击任一文件即可离线运行。[两个版本的区别与复现方法](web-backends.md)。
 
 ```sh
 moon test simulation examples/maze --target js --release
 node scripts/build-web.mjs --release
-node scripts/check-maze.mjs
-node scripts/check-lab.mjs
+node scripts/check-wasm.mjs
 node scripts/export-maze.mjs
 ```
 

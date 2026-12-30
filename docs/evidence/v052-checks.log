@@ -1,0 +1,79 @@
+timeline_engine v0.5.2 candidate / Windows x64 / moonc 1.0.0-rc3+59b6157b9 / Node v24.16.0
+
+moon test --target js --deny-warn  (Debug, then Release)
+Total tests: 178, passed: 178, failed: 0.
+Total tests: 178, passed: 178, failed: 0.
+moon test --target wasm --deny-warn  (Debug, then Release)
+Total tests: 178, passed: 178, failed: 0.
+Total tests: 178, passed: 178, failed: 0.
+moon test --target wasm-gc --deny-warn  (Debug, then Release)
+Total tests: 178, passed: 178, failed: 0.
+Total tests: 178, passed: 178, failed: 0.
+
+node scripts/check-wasm.mjs  (Debug, then Release, selected output)
+PASS JS vs Wasm-GC: bridge (372 calls)
+PASS JS vs Wasm-GC: lab (63 calls)
+PASS maze: 18 boards, 72273 nodes, 78 replayed trails, deadline ties, guards and isolation
+PASS JS vs Wasm-GC: maze (2754 calls)
+PASS JS vs Wasm-GC: all 48 exports, 3763 calls, bidirectional TC/SB saves and Unicode
+PASS JS vs Wasm-GC: bridge (372 calls)
+PASS JS vs Wasm-GC: lab (63 calls)
+PASS maze: 18 boards, 72273 nodes, 78 replayed trails, deadline ties, guards and isolation
+PASS JS vs Wasm-GC: maze (2754 calls)
+PASS JS vs Wasm-GC: all 48 exports, 3763 calls, bidirectional TC/SB saves and Unicode
+
+node scripts/check-browser.mjs
+Headless msedge 159.0.4402.78
+PASS maze.html?backend=wasm-gc wasm-gc wasm
+PASS maze.html?backend=js js js
+PASS maze.html wasm-gc wasm
+PASS maze.html js wasm → js
+PASS maze.html?backend=wasm-gc error wasm
+PASS lab.html?backend=wasm-gc wasm-gc wasm
+PASS lab.html?backend=js js js
+PASS lab.html wasm-gc wasm
+PASS lab.html js wasm → js
+PASS lab.html?backend=wasm-gc error wasm
+PASS index.html?backend=wasm-gc wasm-gc wasm
+PASS index.html?backend=js js js
+PASS index.html wasm-gc wasm
+PASS index.html js wasm → js
+PASS index.html?backend=wasm-gc error wasm
+PASS maze-demo.html js offline
+PASS maze-demo-wasm.html wasm-gc offline
+
+PLAYWRIGHT_CHANNEL=chrome node scripts/check-browser.mjs
+Headless chrome 159.0.8154.113
+PASS maze.html?backend=wasm-gc wasm-gc wasm
+PASS maze.html?backend=js js js
+PASS maze.html wasm-gc wasm
+PASS maze.html js wasm → js
+PASS maze.html?backend=wasm-gc error wasm
+PASS lab.html?backend=wasm-gc wasm-gc wasm
+PASS lab.html?backend=js js js
+PASS lab.html wasm-gc wasm
+PASS lab.html js wasm → js
+PASS lab.html?backend=wasm-gc error wasm
+PASS index.html?backend=wasm-gc wasm-gc wasm
+PASS index.html?backend=js js js
+PASS index.html wasm-gc wasm
+PASS index.html js wasm → js
+PASS index.html?backend=wasm-gc error wasm
+PASS maze-demo.html js offline
+PASS maze-demo-wasm.html wasm-gc offline
+
+Selected output from cmd/verify, verify-cross-version.mjs and check-save-compat.mjs
+[1/3] Exhaustive Gregorian Calendar (0001-01-01..9999-12-31): 3652059 dates verified (roundtrip + leap + days_in_month + Sakamoto weekday oracle), 0 failures | fnv1a64=324f59bed1f8a4dd
+[2/3] 16-Policy Random Event-Source Migration Differential Fuzz: 4096 scenarios (16 policies x 64 seeds x 4 splits), 262144 ops, 8192 E2 load->accel zero-replay checks, 0 failures | fnv1a64=a928187e722d8e27
+[3/3] Direction C Recurrence & max_events_per_minute Compositional Checks: 4/4 PASS
+VERIFY_HARNESS_PASS
+Baseline ref : v0.2.2 (a54ed04)
+CROSS_VERSION_VERIFY_PASS: 768 scenarios / 49,152 steps bit-for-bit identical (sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7)
+Baseline ref : v0.4.0 (1e1732d)
+CROSS_VERSION_VERIFY_PASS: 768 scenarios / 49,152 steps bit-for-bit identical (sha256=a2eaf56c5f94ca436d071a52c3a04bb2214bd522c135357760c31b8fd44f5db7)
+Save compatibility: v0.5.0 (2306af0ddbf6) ↔ working tree, JS Release
+PASS demo.time_capsule: 1072 bytes, both imports and resume
+PASS demo.class_sandbox: 891 bytes, both imports and resume
+Save compatibility: v0.5.1 (1266444a326d) ↔ working tree, JS Release
+PASS demo.time_capsule: 1072 bytes, both imports and resume
+PASS demo.class_sandbox: 891 bytes, both imports and resume

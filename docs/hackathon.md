@@ -32,7 +32,7 @@
 | 回溯与三层数据隔离 | 回溯时截断失效行动并重算世界，角色保留本次人生的记忆。网页端单独保存跨档攻略，读档不会覆盖它。 | [引擎](../engine.mbt) · [攻略存储](../web/guide_store.js) · [跨档测试](../scripts/check-bridge.mjs) |
 | 操作失败时原子回滚 | 改日期或执行耗时行动时先试算。若规则拒绝操作，时钟、世界和跳转次数保持不变。 | [事务实现](../engine.mbt) · [回滚测试](../engine_test.mbt) |
 | 存档读写与历史复核 | 读档时核对版本、跳转配额和策略，重放行动并检查历史约束。校验只覆盖部分可证明不可达的状态。 | [读档校验](../save_load.mbt) · [边界测试](../v030_test.mbt) |
-| 网页接入、自动化验证与发包 | 网页通过 JS ESM 调用 MoonBit。CI 在多个后端运行测试，开发者可从 mooncakes.io 安装核心库。 | [JS 桥接](../web_bridge/bridge.mbt) · [CI](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml) · [安装包](https://mooncakes.io/docs/linbei566/timeline_engine) |
+| 网页接入、自动化验证与发包 | 三个演示共用一份 MoonBit 实现，可切换 [Wasm-GC 和 JavaScript](web-backends.md)。CI 在多个后端运行测试，开发者可从 mooncakes.io 安装核心库。 | [JS 桥接](../web_bridge/bridge.mbt) · [CI](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml) · [安装包](https://mooncakes.io/docs/linbei566/timeline_engine) |
 
 ### 三个申报场景的验收结果
 
@@ -41,6 +41,8 @@
 | [时间胶囊](../examples/time_capsule/time_capsule_test.mbt) | 角色问出答案后回溯。聊天记录消失，角色仍记得答案。封存“苹果”并打赌，2026 年同桌欠主角一瓶可乐。 | 改为封存“梨”，再到同一天，主角反欠同桌一瓶可乐。 |
 | [温室浇水](../examples/greenhouse/greenhouse_test.mbt) | 第 1 天未开阀，跳到第 3 天，植物枯萎。 | 回到第 1 天开阀，再跳到第 3 天，植物存活。 |
 | [小卖部账本](../examples/shop_ledger/shop_ledger_test.mbt) | 提价后未补货，第 10 天扣租后现金余额为 **−50**。 | 回到第 3 天调价并补货，同一结算期末现金余额为 **320**。 |
+
+**v0.5.2 候选** · [过河示例](routes.md)展示相同步数预算下的不同路线与评分目标。[网页对照](web-backends.md)检查每一步状态、跨后端读档和不支持 Wasm-GC 时的启动行为。
 
 **v0.5.1** · [通用 JSON 存档](save-json.md)在时间胶囊和班级沙盒中共用 v2 读写逻辑。温室演示如何用自动派生的行动与记忆类型存档。
 

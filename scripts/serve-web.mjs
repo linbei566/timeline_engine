@@ -12,6 +12,7 @@ const mimeTypes = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.map': 'application/json; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -57,8 +58,8 @@ export function resolveSafeWebFile(requestUrl) {
 const isDirectRun =
   process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-if (isDirectRun) {
-  const server = http.createServer((req, res) => {
+export function createWebServer() {
+  return http.createServer((req, res) => {
     const fullPath = resolveSafeWebFile(req.url);
     if (!fullPath) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -73,7 +74,10 @@ if (isDirectRun) {
     res.end(readFileSync(fullPath));
   });
 
-  server.listen(port, '127.0.0.1', () => {
+}
+
+if (isDirectRun) {
+  createWebServer().listen(port, '127.0.0.1', () => {
     console.log(`MoonBit Timeline Engine Web Demo running at http://127.0.0.1:${port}/`);
   });
 }

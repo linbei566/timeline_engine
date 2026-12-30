@@ -1,11 +1,9 @@
 // Run after scripts/build-web.mjs. An optional path selects an isolated build.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { loadTestBridge } from './check-wasm.mjs';
 
-const file = process.argv[2] ?? new URL('../web/gen/web_bridge.js', import.meta.url);
-const { lab_stress, lab_run, lab_solve, lab_enumerate, tc_export_save, sb_export_save } = await import(
-  'data:text/javascript;base64,' + readFileSync(file).toString('base64')
-);
+const { lab_stress, lab_run, lab_solve, lab_enumerate, tc_export_save, sb_export_save } =
+  await loadTestBridge(process.argv[2]);
 const otherDemos = () => [tc_export_save(), sb_export_save()];
 const before = otherDemos();
 const run = (...args) => JSON.parse(lab_run(...args));

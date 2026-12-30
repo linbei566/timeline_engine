@@ -17,7 +17,10 @@ const run = (cwd, cmd, ...args) => execFileSync(cmd, args, {
   cwd, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', windowsHide: true,
 });
 const script = (name, ...args) => run(engine, process.execPath, 'scripts/' + name + '.mjs', ...args);
-const deployed = join(engine, 'web', 'gen', 'web_bridge.js');
+const builds = [
+  { backend: 'js', file: 'web_bridge.js', offline: 'maze-demo.html' },
+  { backend: 'wasm-gc', file: 'web_bridge.wasm', offline: 'maze-demo-wasm.html' },
+];
 
 try {
   run(root, 'moon', 'package', '--target-dir', join(temp, 'dist'));
@@ -32,14 +35,17 @@ try {
   const routeDoc = readFileSync(join(engine, 'docs/routes.md'), 'utf8').replaceAll('\r\n', '\n');
   const sample = routeDoc.match(/\x60{3}console\n([^]*?)\x60{3}/)?.[1];
   assert.equal(routes.replaceAll('\r\n', '\n').trim(), sample?.trim(), 'Route example differs from documentation');
-  script('check-lab');
-  script('check-bridge');
-  script('check-maze');
+  script('check-wasm');
   script('export-maze');
-  const offline = readFileSync(join(engine, '_build', 'maze-demo.html'), 'utf8');
-  assert.ok(offline.includes('page-maze') && offline.includes('page-lab'));
-  assert.ok(offline.includes(readFileSync(deployed).toString('base64')), 'Stale inline bridge');
-  console.log('PASS extracted ZIP: standalone build, repackage, maze, greenhouse and offline export');
+  for (const { file, offline } of builds) {
+    const html = readFileSync(join(engine, '_build', offline), 'utf8');
+    assert.ok(html.includes('page-maze') && html.includes('page-lab'));
+    for (const target of builds) {
+      const base64 = readFileSync(join(engine, 'web', 'gen', target.file)).toString('base64');
+      assert.equal(html.includes(base64), target.file === file, 'Missing or extra backend in ' + offline);
+    }
+  }
+  console.log('PASS extracted ZIP: JS and Wasm-GC, repackage, demos and both offline files');
 
   mkdirSync(app);
   // Compile the instructions distributed in the ZIP. Extract examples from
@@ -75,23 +81,26 @@ try {
   testExample('json_save', 'save_test.mbt', blocks('docs/save-json.md', '## 自定义格式'));
   console.log('PASS moon.work: README, garden, simulation, ranked routes and JSON save examples');
 
-  // The workspace has no debug output yet. An old standalone release bundle
-  // must also be ignored even when it exists in the old default location.
-  const stale = join(engine, '_build', 'js', 'release', 'build', 'web_bridge');
-  mkdirSync(stale, {recursive:true});
-  writeFileSync(join(stale, 'web_bridge.js'), 'throw new Error("stale standalone bundle");\n');
+  // Put deliberately stale bundles where an incorrect workspace copy would look.
+  for (const { backend, file } of builds) {
+    const stale = join(engine, '_build', backend, 'release', 'build', 'web_bridge');
+    mkdirSync(stale, { recursive: true });
+    writeFileSync(join(stale, file), 'stale standalone bundle');
+  }
   for (const profile of ['debug', 'release']) {
     script('build-web', '--' + profile);
-    const lines = run(engine, 'moon', 'build', 'web_bridge', '--target', 'js',
-      '--output-json', ...(profile === 'release' ? ['--release'] : []));
-    const artifact = lines.trim().split(/\r?\n/).map(line => JSON.parse(line)).find(
-      a => a.$message_type === 'artifact' && a.package === 'linbei566/timeline_engine/web_bridge');
-    assert.ok(artifact, 'No matching JS artifact');
-    assert.ok(readFileSync(artifact.path).equals(readFileSync(deployed)), 'Wrong workspace bundle');
-    assert.equal(existsSync(deployed + '.map'), profile === 'debug' && existsSync(artifact.path + '.map'));
-    script('check-lab');
-    script('check-bridge');
-    script('check-maze');
+    for (const { backend, file } of builds) {
+      const deployed = join(engine, 'web', 'gen', file);
+      const lines = run(engine, 'moon', 'build', 'web_bridge', '--target', backend,
+        '--output-json', ...(profile === 'release' ? ['--release'] : []));
+      const artifact = lines.trim().split(/\r?\n/).map(line => JSON.parse(line)).find(
+        a => a.$message_type === 'artifact' && a.package === 'linbei566/timeline_engine/web_bridge'
+          && a.target_backend === backend);
+      assert.ok(artifact, 'No matching ' + backend + ' artifact');
+      assert.ok(readFileSync(artifact.path).equals(readFileSync(deployed)), 'Wrong workspace bundle: ' + backend);
+      assert.equal(existsSync(deployed + '.map'), profile === 'debug' && existsSync(artifact.path + '.map'));
+    }
+    script('check-wasm');
   }
   script('check-package');
   console.log('PASS moon.work: local import, fresh debug and stale release regression');

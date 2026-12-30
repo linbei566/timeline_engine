@@ -2,7 +2,15 @@
 
 [返回首页](../README.md) · [复现命令](#一键本地复现命令) · [性能基准](#性能基准索引) · [审计记录](evidence/audit-trace.md) · [问题与修复](#检查点与分支修复)
 
-## 当前源码的多分支推演
+## v0.5.2 网页后端对照
+
+[本地复测记录](evidence/v052-checks.log)覆盖 JS、Wasm 与 Wasm-GC 的 Debug 和 Release 六组构建，各 178/178 通过。JS 与 Wasm-GC 每种构建模式对照 3,763 次调用。Windows 上的 Chrome 与 Edge 各通过 17 个浏览器场景。v0.5.0、v0.5.1 与候选版的两个示例存档均能双向读取和续玩。本机缺少 C 编译器，Native 仅做全目标静态检查。
+
+[复现说明与基准](web-backends.md)给出浏览器后端选择、下载体积与本地运行耗时。[双端对照脚本](../scripts/check-wasm.mjs)直接创建 Wasm-GC 实例和独立 JS 会话。两端分别执行全部 48 个接口，核对时间胶囊和班级沙盒跨端读档后的操作、Unicode、秒余量及错误响应。迷宫的每层节点同时接受独立搜索结果核对，温室按两种同分钟顺序验证 62 个结局。
+
+[浏览器测试](../scripts/check-browser.mjs)在三个页面各跑五种启动场景，另外断网打开两份单文件演示并从迷宫进入温室。所有检查在临时浏览器上下文完成。CI 只在 Ubuntu 的常规检查中运行浏览器测试，macOS 仍由手动工作流触发。
+
+## v0.5.2 多分支推演
 
 在 v0.5.1 基础上新增 17 项测试。[运行过河示例](routes.md)可以看到同一组路线按步数和游戏时间推进时的区别。用 `moon test simulation --target js --release` 单测推演包，用 `node scripts/check-archive.mjs` 在临时目录解压、对照示例输出，并从独立应用编译文档中的温室测试。
 
@@ -50,6 +58,7 @@
 | 关注点 | 实测与边界 |
 |---|---|
 | 创建分支的成本 | [4,096 条行动下的纯复制和首次写入](scheduling.md#分支复制的实际成本)，对照默认检查点间隔与关闭检查点两种配置 |
+| 网页运行与体积 | [JS 与 Wasm-GC 对照](web-backends.md)，包含适配层、初始化和两组实际推演 |
 | 推演历史占用 | [全存、仅路径和每 32 步保存一次](#推演历史的内存实测)，包含小世界上间隔保存更费内存的反例 |
 | 大世界的内存复制 | [512 × 512 地图](paged-world.md#复现实测)，对照局部写入与全图覆盖 |
 | 反事实推演 | [340 步搜索](planning.md#推演成本)，包含短历史平铺数组开启加速后变慢的反例 |
@@ -118,7 +127,7 @@ flowchart TD
 
 ### 一键本地复现命令
 
-在项目根目录执行。需要 MoonBit CLI 与 Node.js 18+。完整的 `--target all` 测试需要本机 C 编译器。只有源码 ZIP 时可先执行第一组命令。跨版本对照需要带对应标签的 Git 仓库。解压检查在 Windows 使用 `tar.exe`，其他平台使用 `unzip`。
+在项目根目录执行。网页双端验证使用 MoonBit CLI 与 Node.js 24。完整的 `--target all` 测试需要本机 C 编译器。只有源码 ZIP 时可先执行第一组命令。跨版本对照需要带对应标签的 Git 仓库。解压检查在 Windows 使用 `tar.exe`，其他平台使用 `unzip`。
 
 ```bash
 moon check --target all --deny-warn
@@ -126,9 +135,7 @@ moon test --target js --release
 moon test --target wasm-gc --release
 moon test --target wasm --release
 node scripts/build-web.mjs --release
-node scripts/check-bridge.mjs
-node scripts/check-maze.mjs
-node scripts/check-lab.mjs
+node scripts/check-wasm.mjs
 node scripts/check-package.mjs
 node scripts/check-archive.mjs
 ```
@@ -145,10 +152,10 @@ moon run cmd/verify --target wasm-gc --release
 node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
 node scripts/check-save-compat.mjs
-node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
-node scripts/check-maze.mjs
-node scripts/build-web.mjs --release && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
-node scripts/check-maze.mjs
+node scripts/check-save-compat.mjs v0.5.1
+node scripts/build-web.mjs --debug && node scripts/check-wasm.mjs
+node scripts/build-web.mjs --release && node scripts/check-wasm.mjs
+node scripts/bench-web.mjs
 node scripts/export-maze.mjs
 node scripts/check-package.mjs
 node scripts/check-archive.mjs

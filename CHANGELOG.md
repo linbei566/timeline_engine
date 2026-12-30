@@ -1,7 +1,16 @@
 # Changelog
 
 All notable changes to `linbei566/timeline_engine` are documented in this file.
-`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.5.1`.
+`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.5.2`.
+
+---
+
+## [0.5.2] - Unreleased
+
+- Explore by arrival time with second-level ordering, or keep the default breadth-first layers and allow rewinds. [Rank terminal outcomes](docs/routes.md) and reconstruct the best paths. Compact history modes can replay on demand.
+- The [three browser demos](docs/web-backends.md) compile from the same MoonBit sources to Wasm-GC and JS. Automatic mode tries Wasm-GC first. Explicit backend selection makes comparison reproducible. The offline maze and greenhouse ship as separate single-file builds for each target.
+- Added [JS/Wasm-GC comparisons](scripts/check-wasm.mjs), [headless browser checks](scripts/check-browser.mjs) and [local size and performance measurements](scripts/bench-web.mjs). Both targets are verified from the source archive and a moon.work workspace.
+- No change to the root API or v2 save format. When calling the Wasm-GC demo from JS, use the [typed adapter](web/wasm-bridge.js) to validate values before WebAssembly conversion.
 
 ---
 

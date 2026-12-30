@@ -1,7 +1,7 @@
 // End-to-end verification script for the compiled MoonBit JS ESM bridge,
 // static server safety, and host Layer 3 guide/migration store.
 // Run after `node scripts/build-web.mjs` (both --debug and --release profiles).
-import { readFileSync } from 'node:fs';
+import { loadTestBridge } from './check-wasm.mjs';
 import assert from 'node:assert/strict';
 import { resolveSafeWebFile } from './serve-web.mjs';
 import {
@@ -19,10 +19,7 @@ import {
   listStorageKeys,
 } from '../web/guide_store.js';
 
-const b = await import(
-  'data:text/javascript;base64,' +
-    readFileSync('web/gen/web_bridge.js').toString('base64')
-);
+const b = await loadTestBridge();
 
 function ok(s) {
   const r = JSON.parse(s);

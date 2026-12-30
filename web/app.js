@@ -1,4 +1,4 @@
-import * as bridge from './gen/web_bridge.js';
+import bridge from './runtime.js';
 import {
   STORAGE_KEYS,
   LEGACY_KEYS,

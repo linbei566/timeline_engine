@@ -10,7 +10,7 @@ Run `moon add linbei566/timeline_engine@0.5.1` in your MoonBit module. Import th
 
 ## 本地源码
 
-如果你拿到的是[发布页的源码包](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.1)，可以在本地工作区接入，无需先从 Mooncakes 安装。
+本节使用 v0.5.2 候选源码包。使用其他版本时，把下文依赖版本改为对应的 `engine/moon.mod` 版本。
 
 ### 用本地 ZIP 接入
 
@@ -37,7 +37,7 @@ members = ["engine", "consumer"]
 
 ```text
 name = "example/consumer"
-import { "linbei566/timeline_engine@0.5.1", }
+import { "linbei566/timeline_engine@0.5.2", }
 ```
 
 在 `consumer/moon.pkg` 导入包。这个例子仅在测试中使用它，业务代码也需要时去掉末尾的 `for "test"`。
@@ -57,19 +57,18 @@ test "local package" {
 
 ### 从源码重建网页
 
-在 `engine/` 中运行以下命令。独立解压和作为 `moon.work` 成员时使用相同的命令。
+使用 Node.js 24，在 `engine/` 中运行以下命令。独立解压和作为 `moon.work` 成员时使用相同的命令。
 
 ```sh
 node scripts/build-web.mjs --release
-node scripts/check-lab.mjs
-node scripts/check-maze.mjs
+node scripts/check-wasm.mjs
 node scripts/export-maze.mjs
 node scripts/check-package.mjs
 ```
 
 构建脚本从本次编译的产物清单定位网页桥接文件。在生成目录中创建缺失的 `web/gen/.moonignore`，避免再次打包时夹带网页产物。已有的自定义忽略规则会原样保留。
 
-若只想运行网页，在构建后执行 `node scripts/serve-web.mjs`，打开 [迷宫](http://127.0.0.1:4173/maze.html)、[温室](http://127.0.0.1:4173/lab.html)或[班级时间胶囊](http://127.0.0.1:4173/)。离线版由 `export-maze.mjs` 生成，包含迷宫与温室。
+若只想运行网页，在构建后执行 `node scripts/serve-web.mjs`，打开 [迷宫](http://127.0.0.1:4173/maze.html)、[温室](http://127.0.0.1:4173/lab.html)或[班级时间胶囊](http://127.0.0.1:4173/)。网页优先使用 Wasm-GC，初始化失败后使用 JavaScript。离线版由 `export-maze.mjs` 生成，两份单文件各自包含迷宫与温室。详见[指定后端与性能对照](web-backends.md)。
 
 ## 花园规则
 

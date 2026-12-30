@@ -837,7 +837,7 @@ fn verify_recurrence_and_budget() -> Int32 {
 ///|
 fn main {
   println(
-    "=== timeline_engine v0.5.1 Reproducible In-Repo Verification Harness ===",
+    "=== timeline_engine v0.5.2 Reproducible In-Repo Verification Harness ===",
   )
 
   let (cal_days, cal_hash) = verify_exhaustive_gregorian_calendar()

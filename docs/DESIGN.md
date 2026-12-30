@@ -46,7 +46,7 @@ flowchart LR
 
   subgraph Hosts["Multi-Target Hosts"]
     CLI["cmd/main<br/>Native / JS / Wasm CLI"]
-    Bridge["web_bridge + web/<br/>JS ESM + Layer 3 Guide"]
+    Bridge["web_bridge + web/<br/>Wasm-GC / JS ESM + Layer 3 Guide"]
   end
 
   Core --> S1
@@ -124,7 +124,7 @@ sequenceDiagram
 ### 3.5 条件编译 JS FFI 边界守卫与前端持久化工程
 
 - MoonBit 编译到 JS 时，外部 JS 调用者仍可能向 `Int32` / `String` 导出函数传入 `1.5`、`null`、`"3"`、`true`、`Infinity`、`NaN`（导致静默强转或 `BigInt` 抛 `RangeError`）。
-- 本项目利用 `web_bridge/moon.pkg` 的 `targets` 条件编译：JS 后端链接 [guard_js.mbt](../web_bridge/guard_js.mbt) 执行真实 `typeof v === 'number' && Number.isInteger(v)` 守卫，Native / Wasm / Wasm-GC 后端链接零开销静态桩 [guard_nonjs.mbt](../web_bridge/guard_nonjs.mbt)，一套源码全后端零警告通过。
+- 本项目利用 `web_bridge/moon.pkg` 的 `targets` 条件编译：JS 后端链接 [guard_js.mbt](../web_bridge/guard_js.mbt) 执行真实 `typeof v === 'number' && Number.isInteger(v)` 守卫，Native / Wasm / Wasm-GC 后端链接零开销静态桩 [guard_nonjs.mbt](../web_bridge/guard_nonjs.mbt)。浏览器加载 Wasm-GC 时，[适配器](../web/wasm-bridge.js)在参数进入 WebAssembly 前检查类型，避免小数截断和布尔值被隐式转换。两个后端共用一套[接口对照测试](../scripts/check-wasm.mjs)。
 - 前端 Layer 3 攻略抽离为纯 ESM 模块 [guide_store.js](../web/guide_store.js)：显式栈迭代遍历（取消深度 64 静默截断，支持万级节点保护与完整 `truncated` 状态回传）、不可枚举 `_childIndex` / `_legacyIndex` 哈希表消除宽分支 `O(K²)`、`Object.hasOwn` 阻断原型污染、`v1 -> v2` 规范 `stepKey` 原地升级与超限旧备份保护；在支持 `navigator.locks` 时严格于互斥锁内合并并回收分页日志（0 残留），在无锁环境下于竞态窗口内保留新鲜分页日志并按上限有界清理，做到多标签交错写入零丢分支。
 
 ### 3.6 可选活前沿（Incremental Frontier）+ 冻结双层 Checkpoint 与轻量读取（v0.2.0）
@@ -222,7 +222,7 @@ sequenceDiagram
 ├── replay_wbtest.mbt              # Event prefix ownership and isolation
 ├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
-├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.5.1)
+├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.5.2)
 ├── docs/
 │   ├── guide.md                   # Local installation, custom rules, API examples and migration
 │   ├── hackathon.md               # Deliverables, acceptance evidence and credits
@@ -239,15 +239,20 @@ sequenceDiagram
 ├── cmd/
 │   ├── main/                      # Headless CLI demo (runs without browser)
 │   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
+│   ├── routes/                    # Arrival times, scoring objectives and sparse replay
+│   ├── bench_history/             # Retained memory in large and small worlds
 │   ├── bench_fork/                # Clone and first-write benchmark for long histories
 │   ├── bench_pages/               # Flat vs paged grids and a 340-step search with 32 prior actions
 │   ├── bench_schedule/            # 100-year calendar and a changing 2,048-event schedule
 │   ├── bench_rewind/              # Short and deep rewind benchmarks
 │   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
-├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_* + maze_* + lab_*) + target-conditional JS type guards
+├── web_bridge/                    # MoonBit foreign_library for JS ESM and Wasm-GC (tc_* + sb_* + maze_* + lab_*)
 ├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + ESM package.json + Layer 3 guide_store.js
 ├── scripts/
-│   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
+│   ├── build-web.mjs              # Compiles JS and Wasm-GC from the same package and syncs both to web/gen/
+│   ├── check-wasm.mjs             # Differential check across both browser backends
+│   ├── check-browser.mjs          # Isolated browser checks including fallback and offline mode
+│   ├── bench-web.mjs              # Raw + gzip size, initialization time and two workloads
 │   ├── export-maze.mjs            # Build the offline maze and greenhouse HTML
 │   ├── check-maze.mjs             # Compare maze waves with an independent BFS
 │   ├── check-lab.mjs              # Validate the greenhouse outcomes and branch isolation
