@@ -1,0 +1,22 @@
+MoonBit timeline_engine | v0.5.0 | simulation and maze
+Node v24.16.0
+moon 0.1.20261218 (6ec65ea 2026-12-18)
+
+$ moon test simulation examples/maze --target js --release --deny-warn
+Total tests: 11, passed: 11, failed: 0.
+$ node scripts/build-web.mjs --debug
+Build succeeded
+$ node scripts/check-bridge.mjs
+PASS bridge probes: 40
+$ node scripts/check-lab.mjs
+PASS greenhouse lab: policy search, all 62 BFS outcomes, first different event, minute boundary, preview isolation, fork, rewind, guards and demo isolation
+$ node scripts/check-maze.mjs
+PASS maze: 18 boards, 72273 nodes, 78 replayed trails, deadline ties, guards and isolation
+$ node scripts/build-web.mjs --release
+Build succeeded
+$ node scripts/check-bridge.mjs
+PASS bridge probes: 40
+$ node scripts/check-lab.mjs
+PASS greenhouse lab: policy search, all 62 BFS outcomes, first different event, minute boundary, preview isolation, fork, rewind, guards and demo isolation
+$ node scripts/check-maze.mjs
+PASS maze: 18 boards, 72273 nodes, 78 replayed trails, deadline ties, guards and isolation

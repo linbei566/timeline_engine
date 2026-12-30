@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history/tags needed so `scripts/verify-cross-version.mjs` can diff against frozen `v0.2.2`
+          # Full history/tags needed so `scripts/verify-cross-version.mjs` can diff against frozen `v0.2.2` and `v0.4.0`
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -81,17 +81,23 @@ jobs:
       - name: moon test (release)
         run: moon test --target all --release
 
-      - name: run CLI demo, in-repo exhaustive verifier, cross-version v0.2.2 oracle, and JS bridge (debug & release)
+      - name: run CLI demo, in-repo exhaustive verifier, cross-version v0.2.2 and v0.4.0 oracles, and JS bridge (debug & release)
         run: |
           moon run cmd/main --target js
           moon run cmd/verify --target wasm-gc --release
           node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
+          node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
           node scripts/build-web.mjs --debug
           node scripts/check-bridge.mjs
           node scripts/check-lab.mjs
+          node scripts/check-maze.mjs
           node scripts/build-web.mjs --release
           node scripts/check-bridge.mjs
           node scripts/check-lab.mjs
+          node scripts/check-maze.mjs
+          node scripts/export-maze.mjs
+          node scripts/check-package.mjs
+          node scripts/check-archive.mjs
 
   check_macos_manual:
     if: github.event_name == 'workflow_dispatch'
@@ -135,6 +141,11 @@ jobs:
           moon test --target all --release
           moon run cmd/verify --target wasm-gc --release
           node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
+          node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
           node scripts/build-web.mjs --release
           node scripts/check-bridge.mjs
           node scripts/check-lab.mjs
+          node scripts/check-maze.mjs
+          node scripts/export-maze.mjs
+          node scripts/check-package.mjs
+          node scripts/check-archive.mjs

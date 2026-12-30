@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const file = process.argv[2] ?? new URL('../web/gen/web_bridge.js', import.meta.url);
-const { lab_stress, lab_run, tc_export_save, sb_export_save } = await import(
+const { lab_stress, lab_run, lab_solve, lab_enumerate, tc_export_save, sb_export_save } = await import(
   'data:text/javascript;base64,' + readFileSync(file).toString('base64')
 );
 const otherDemos = () => [tc_export_save(), sb_export_save()];
@@ -32,6 +32,41 @@ assert.deepEqual(initial.a.fired, events);
 assert.deepEqual(initial.b.fired, events);
 assert.deepEqual(ok('reset'), initial);
 
+// Same input, one policy bit changed. Compare complete minute traces, then
+// verify neither experiment touched a session or its live hit counters.
+const solve = order => JSON.parse(lab_solve(order));
+const enumerate = order => JSON.parse(lab_enumerate(order));
+const byOrder = new Map();
+for (const first of [false, true]) {
+  const n = first ? 6 : 7;
+  const start = noon - n + 1;
+  const found = solve(first);
+  assert.deepEqual(found, {
+    ok: true, start, completed: start + 5, lateCompleted: start + 6,
+    attempted: 3 * n, candidates: n, event: events[0], eventTime: noon,
+    earlySummary: '第二天正午土壤湿度结算：70', lateSummary: '第二天正午土壤湿度结算：5',
+    earlyMoisture: 90, lateMoisture: 25,
+  });
+  // All 31 candidates must have run to the same settlement. The check is
+  // based on the completion minute, independent of the DFS stopping point.
+  const all = enumerate(first);
+  const paths = Array.from({length: 31}, (_, i) => {
+    const start = noon - 30 + i;
+    const completed = start + 5;
+    const success = first ? completed <= noon : completed < noon;
+    return {start, completed, success, moisture: success ? 90 : 25};
+  });
+  assert.deepEqual(all, {
+    ok: true, attempted: 93, successes: first ? 26 : 25, failures: first ? 5 : 6,
+    latest: found.start, paths,
+  });
+  byOrder.set(first, all);
+}
+for (const order of [undefined, null, 'true', 0, 1, [], {}, new Boolean(false)]) {
+  assert.deepEqual(solve(order), {ok: false});
+  assert.deepEqual(enumerate(order), {ok: false});
+}
+assert.deepEqual(ok('state'), initial);
 const { preview, ...untouched } = ok('preview', 'A', noon - 6);
 assert.deepEqual(preview, {
   target: noon - 6, removed: 1, invalidated: events, triggered: [],
@@ -49,6 +84,8 @@ const opened = ok('valve');
 assert.equal(opened.a.time, noon - 1);
 assert.equal(opened.a.open, true);
 assert.deepEqual(ok('preview', 'A', end).preview.triggered, events);
+assert.equal(solve(true).start, noon - 5);
+for (const order of [true, false]) assert.deepEqual(enumerate(order), byOrder.get(order));
 assert.deepEqual(ok('state'), opened);
 const fixed = ok('jump', 'A', end);
 assert.equal(fixed.a.plant, 'thriving');
@@ -87,4 +124,4 @@ assert.deepEqual(ok('state'), initial);
 assert.equal(lab_stress(), 9900);
 assert.deepEqual(ok('state'), initial);
 assert.deepEqual(otherDemos(), before);
-console.log('PASS greenhouse lab: minute boundary, preview isolation, fork, rewind, guards and demo isolation');
+console.log('PASS greenhouse lab: policy search, all 62 BFS outcomes, first different event, minute boundary, preview isolation, fork, rewind, guards and demo isolation');

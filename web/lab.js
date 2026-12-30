@@ -1,4 +1,4 @@
-import { lab_run, lab_stress } from './gen/web_bridge.js';
+import { lab_run, lab_stress, lab_solve, lab_enumerate } from './gen/web_bridge.js';
 
 const $ = id => document.getElementById(id);
 const clock = n => {
@@ -97,7 +97,13 @@ for (const btn of document.querySelectorAll('[data-branch]')) {
 for (const cmd of ['reset','jump','valve','fork']) {
   $(cmd).onclick = () => {
     if (cmd === 'fork' && !window.confirm('用分支 '+branch+' 的副本替换分支 '+other()+'？原分支 '+other()+' 将丢失。')) return;
-    if (cmd === 'reset') { branch = 'A'; $('target').value = 1674; }
+    if (cmd === 'reset') {
+      branch = 'A';
+      $('target').value = 1674;
+      $('solver').open = false;
+      $('eventsFirst').setAttribute('aria-pressed', 'true');
+      $('actionsFirst').setAttribute('aria-pressed', 'false');
+    }
     data = run(cmd);
     if (!data.ok) { render(data.error); return; }
     const s = active();
@@ -110,6 +116,101 @@ for (const cmd of ['reset','jump','valve','fork']) {
     }[cmd]);
   };
 }
+// One slider covers all starting minutes, including on narrow touchscreens.
+// The final moisture and outcome of each path come from the BFS simulation.
+const hhmm = n => clock(n).slice(-5);
+function showOpenings({paths, latest, attempted, successes, failures}) {
+  const strip = $('minuteStrip');
+  const last = paths.length - 1;
+  const bars = paths.map(path => {
+    const bar = document.createElement('span');
+    bar.dataset.success = path.success;
+    return bar;
+  });
+  strip.replaceChildren(...bars);
+  strip.setAttribute('aria-valuemin', paths[0].start);
+  strip.setAttribute('aria-valuemax', paths[last].start);
+  $('rangeTotal').textContent = paths.length + ' 个时刻 · 共 ' + attempted + ' 步';
+  $('survived').textContent = '存活 ' + successes;
+  $('wilted').textContent = '枯萎 ' + failures;
+  $('rangeTicks').replaceChildren(...[0, Math.floor(last / 2), last].map(index => {
+    const tick = document.createElement('span');
+    tick.textContent = hhmm(paths[index].start);
+    return tick;
+  }));
+  let current = -1;
+  function select(index) {
+    index = Math.max(0, Math.min(last, index));
+    if (index === current) return;
+    if (current >= 0) bars[current].classList.remove('selected');
+    current = index;
+    bars[index].classList.add('selected');
+    const p = paths[index];
+    const details = hhmm(p.start) + ' 开始 → ' + hhmm(p.completed) + ' 完成 · 次日湿度 ' +
+      p.moisture + ' · ' + (p.success ? '存活' : '枯萎');
+    $('rangeDetails').textContent = details;
+    $('rangeDetails').dataset.success = p.success;
+    strip.setAttribute('aria-valuenow', p.start);
+    strip.setAttribute('aria-valuetext', details);
+  }
+  strip.onkeydown = e => {
+    const index = {ArrowLeft:current-1, ArrowDown:current-1, ArrowRight:current+1,
+      ArrowUp:current+1, Home:0, End:last}[e.key];
+    if (typeof index !== 'number') return;
+    e.preventDefault();
+    select(index);
+  };
+  const point = e => {
+    const {left, width} = strip.getBoundingClientRect();
+    select(Math.floor((e.clientX - left) / width * paths.length));
+  };
+  strip.onpointermove = point;
+  strip.onpointerdown = e => {
+    strip.setPointerCapture(e.pointerId);
+    point(e);
+  };
+  $('openingRange').hidden = false;
+  select(paths.findIndex(p => p.start === latest));
+}
+
+// A separate engine instance replays the winning plan and a one-minute
+// delay under the chosen rule. The main debugger always stays events-first.
+function solve(actionsFirst) {
+  $('eventsFirst').setAttribute('aria-pressed', !actionsFirst);
+  $('actionsFirst').setAttribute('aria-pressed', actionsFirst);
+  const r = JSON.parse(lab_solve(actionsFirst));
+  const all = JSON.parse(lab_enumerate(actionsFirst));
+  $('openingRange').hidden = true;
+  $('comparison').replaceChildren();
+  $('explanation').textContent = '';
+  if (!r.ok || !all.ok || all.latest !== r.start) {
+    $('attempts').textContent = '未能验证分界时间。';
+    return;
+  }
+  showOpenings(all);
+  $('attempts').textContent = '只找最晚开阀时间时，从 12:00 往前逐分钟试到 ' + hhmm(r.start) +
+    '，共验证 ' + r.candidates + ' 个开阀时刻，执行 ' + r.attempted + ' 步。';
+  for (const [title, start, finish, moisture] of [
+    ['最晚开阀', r.start, r.completed, r.earlyMoisture],
+    ['再晚一分钟', r.start + 1, r.lateCompleted, r.lateMoisture],
+  ]) {
+    const row = document.createElement('div');
+    for (const text of [title, hhmm(start) + ' 开始', hhmm(finish) + ' 完成', '次日湿度 ' + moisture]) {
+      const cell = document.createElement('span');
+      cell.textContent = text;
+      row.append(cell);
+    }
+    $('comparison').append(row);
+  }
+  $('explanation').textContent = '首次分歧出现在 ' + clock(r.eventTime) + ' 的' + named(r.event) +
+    '。两次都触发了同一事件，结果分别为 ' + r.earlySummary.split('：').at(-1) +
+    ' 和 ' + r.lateSummary.split('：').at(-1) + '。';
+}
+$('solver').ontoggle = () => {
+  if ($('solver').open) solve($('actionsFirst').getAttribute('aria-pressed') === 'true');
+};
+$('eventsFirst').onclick = () => solve(false);
+$('actionsFirst').onclick = () => solve(true);
 $('stress').onclick = async () => {
   $('stress').disabled = true;
   $('timing').textContent = '运行中…';

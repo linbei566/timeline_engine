@@ -102,7 +102,7 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     Err(e) => return Err(e)
     Ok(_) => ()
   }
-  let memory_buckets : Map[String, Array[M]]? = match memory_key {
+  let memory_buckets : Map[String, @list.List[Int32]]? = match memory_key {
     Some(_) => Some(Map([]))
     None => None
   }
@@ -129,6 +129,9 @@ pub fn[W, A, E, M, O] TimelineEngine::try_start(
     jumps_used: 0,
     last_report: None,
     history_epoch: 0,
+    shared_actions: false,
+    shared_fired: false,
+    shared_memories: false,
     accel: None,
   })
 }
@@ -360,13 +363,7 @@ pub fn[W, A, E, M : Eq, O] TimelineEngine::observe(
     Err(reason) => Err(ActionRejected(reason))
     Ok(outcome) => {
       record_cache_step(self, cache_kind)
-      let added_memories = append_unique_with(
-        self.memories,
-        outcome.memories,
-        self.clone_memory,
-        self.memory_key,
-        self.memory_buckets,
-      )
+      let added_memories = append_live_memories(self, outcome.memories)
       Ok({
         at: self.current_time,
         fact_id: outcome.fact_id,
@@ -430,7 +427,7 @@ fn[W, A, E, M, O] forward_to(
     Ok(res) => res
   }
   let logs : Array[TriggeredEventLog] = []
-  let scan = EventScan::live(self, tracker, logs)
+  let scan = EventScan::live(self, tracker, logs, to_time)
   let next_world = match
     scan.settle(
       self.rules,
@@ -616,7 +613,7 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   }
   let mut w = shadow_world
   let logs : Array[TriggeredEventLog] = []
-  let scan = EventScan::live(self, tracker, logs)
+  let scan = EventScan::live(self, tracker, logs, completed_at)
   let from_min = from_time.to_epoch_minutes()
   let comp_min = completed_at.to_epoch_minutes()
   // Split (from_min, comp_min] exactly where the action takes effect. In
@@ -669,30 +666,19 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
   )
   w = act_out.world
   let action_summary = act_out.summary
-  if comp_min > before_action {
-    w = match
-      scan.settle(
-        self.rules,
-        self.static_index,
-        self.clone_event,
-        w,
-        before_action + 1L,
-        comp_min,
-      ) {
-      Err(e) => return Err(e)
-      Ok(nw) => nw
-    }
-  } else {
-    // A post-action scan already checks these IDs at its last iteration.
-    // Check explicitly only when there was no such window.
-    match
-      check_dynamic_event_conflicts(
-        self.static_index,
-        (self.rules.scheduled_events)(w),
-      ) {
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
+  // A closed window still validates the action's resulting schedule. Reuse
+  // the pre-action scan so an unchanged revision needs no second query.
+  w = match
+    scan.settle(
+      self.rules,
+      self.static_index,
+      self.clone_event,
+      w,
+      before_action + 1L,
+      comp_min,
+    ) {
+    Err(e) => return Err(e)
+    Ok(nw) => nw
   }
   // Collect new persistent memories ONLY during live execution (never during replay),
   // passing an isolated world copy when accelerated so read-only callbacks cannot taint Frontier.
@@ -700,16 +686,14 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::act(
     clone_for_readonly_callback(self, w),
     clone_action_record(self.clone_action, record),
   )
-  let added_memories = append_unique_with(
-    self.memories,
-    candidate_memories,
-    self.clone_memory,
-    self.memory_key,
-    self.memory_buckets,
-  )
+  let added_memories = append_live_memories(self, candidate_memories)
   // Commit atomically (including deferred cache telemetry).
   record_cache_step(self, cache_kind)
   self.next_seq = self.next_seq + 1
+  if self.shared_actions {
+    self.active_actions = detach_for_append(self.active_actions, 1)
+    self.shared_actions = false
+  }
   self.active_actions.push(record)
   commit_step_world_and_frontier(self, w, tracker, completed_at, true)
   let direction = if completed_at > from_time { Forward } else { NoChange }

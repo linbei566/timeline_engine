@@ -2,9 +2,17 @@
 package "linbei566/timeline_engine/web_bridge"
 
 // Values
+pub fn lab_enumerate(Bool) -> String
+
 pub fn lab_run(String, String, Int32) -> String
 
+pub fn lab_solve(Bool) -> String
+
 pub fn lab_stress() -> Int32
+
+pub fn maze_reset(Int32, Int32, Int32, Int32) -> String
+
+pub fn maze_step() -> String
 
 pub fn sb_accel_stats() -> String
 

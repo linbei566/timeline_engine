@@ -84,7 +84,6 @@ priv struct DynamicCursor[E] {
 ///|
 fn[E] DynamicCursor::peek(
   self : DynamicCursor[E],
-  fired : FiredTracker,
   lower : Int64,
   upper : Int64,
 ) -> (ScheduledEvent[E], Int64)? {
@@ -94,7 +93,7 @@ fn[E] DynamicCursor::peek(
     if minute > upper {
       return None
     }
-    if minute >= lower && !fired.contains(e.id) {
+    if minute >= lower {
       return Some((e, minute))
     }
     self.offset = self.offset + 1
@@ -117,18 +116,29 @@ fn[W, A, E, M, O] EventScan::next_dynamic(
   if index.dynamic_revision is Some(revision) {
     let key = revision(world)
     if self.dynamic is Some(cursor) && cursor.revision == key {
-      return Ok(cursor.peek(self.fired, lower, upper))
+      if upper < lower {
+        return Ok(None)
+      }
+      return Ok(cursor.peek(lower, upper))
     }
     let emitted = (rules.scheduled_events)(world)
     if check_dynamic_event_conflicts(index, emitted) is Err(e) {
       return Err(e)
     }
-    // Never sort a caller-owned array. A valid list for one revision may
-    // also contain events before origin or already settled in this scan.
+    // A closed window can precede more action windows in the same replay.
+    // Only past the final target can we retain just the validated revision.
+    if upper < lower && lower > self.target.to_epoch_minutes() {
+      self.dynamic = Some({ revision: key, events: [], offset: 0, })
+      return Ok(None)
+    }
+    // Keep later windows of this scan, but never sort or clone past its
+    // target. Capture eligible payloads before callbacks can mutate an old
+    // world and replace it with a new one carrying an equal schedule.
     let events = []
     for e in emitted {
-      if e.at.is_valid() &&
+      if e.at <= self.target &&
         e.at > rules.origin &&
+        e.at.is_valid() &&
         e.at.to_epoch_minutes() >= lower &&
         !self.fired.contains(e.id) {
         events.push(clone_scheduled_event(clone_event, e))
@@ -137,33 +147,45 @@ fn[W, A, E, M, O] EventScan::next_dynamic(
     events.sort_by(compare_events)
     let cursor : DynamicCursor[E] = { revision: key, events, offset: 0, }
     self.dynamic = Some(cursor)
-    return Ok(cursor.peek(self.fired, lower, upper))
+    return Ok(cursor.peek(lower, upper))
   }
   let emitted = (rules.scheduled_events)(world)
+  if emitted.is_empty() {
+    return Ok(None)
+  }
+  if upper < lower {
+    if check_dynamic_event_conflicts(index, emitted) is Err(e) {
+      return Err(e)
+    }
+    return Ok(None)
+  }
   let seen : Map[String, Bool]? = if emitted.length() > 2 {
     Some(Map([]))
   } else {
     None
   }
-  let mut best : (ScheduledEvent[E], Int64)? = None
+  // Compare civil times directly. Only the winner needs an epoch conversion.
+  let from_time = from_epoch_minutes_unchecked(lower)
+  let until = from_epoch_minutes_unchecked(upper)
+  let mut best : ScheduledEvent[E]? = None
   for i = 0; i < emitted.length(); i = i + 1 {
     if validate_dynamic_id(index, emitted, i, seen) is Err(e) {
       return Err(e)
     }
     let ev = emitted[i]
-    if upper < lower || self.fired.contains(ev.id) || !ev.at.is_valid() {
+    if ev.at < from_time ||
+      ev.at > until ||
+      (best is Some(other) && compare_events(ev, other) >= 0) ||
+      !ev.at.is_valid() ||
+      self.fired.contains(ev.id) {
       continue
     }
-    let minute = ev.at.to_epoch_minutes()
-    if minute <= self.origin_min || minute < lower || minute > upper {
-      continue
-    }
-    if best is Some((other, t)) && !earlier_event(minute, ev.id, t, other.id) {
-      continue
-    }
-    best = Some((ev, minute))
+    best = Some(ev)
   }
-  Ok(best)
+  match best {
+    Some(ev) => Ok(Some((ev, ev.at.to_epoch_minutes())))
+    None => Ok(None)
+  }
 }
 
 ///|
@@ -174,6 +196,7 @@ fn earlier_event(a : Int64, a_id : String, b : Int64, b_id : String) -> Bool {
 ///|
 /// Merge by (minute, id). A static or recurring candidate that loses a tie
 /// stays pending while the winner changes the world and possibly the revision.
+/// The returned payload belongs to the caller, ready for apply_event.
 fn[W, A, E, M, O] EventScan::next_event(
   self : EventScan[E],
   rules : StoryRules[W, A, E, M, O],
@@ -210,19 +233,28 @@ fn[W, A, E, M, O] EventScan::next_event(
       }
       ignore(queue.pop())
       enqueue_next(queue, index.recurring, h.rule, h.minute + 1L)
-      let payload = (index.recurring[h.rule].payload)(h.at)
+      let payload = clone_val(
+        clone_event,
+        (index.recurring[h.rule].payload)(h.at),
+      )
       return Ok(Some(({ id: h.id, at: h.at, payload, }, h.minute)))
     }
   }
-  if best is Some((_, minute)) {
+  if best is Some((ev, minute)) {
     if self.check_budget(minute) is Err(e) {
       return Err(e)
     }
     if from_static {
       self.static_cursor.val = self.static_cursor.val + 1
+    } else if self.dynamic is Some(cursor) {
+      // IDs are unique across sources. Consume this private copy once,
+      // leaving all other entries isolated from mutations in apply_event.
+      cursor.offset = cursor.offset + 1
+      return Ok(best)
     }
+    return Ok(Some((clone_scheduled_event(clone_event, ev), minute)))
   }
-  Ok(best)
+  Ok(None)
 }
 
 ///|

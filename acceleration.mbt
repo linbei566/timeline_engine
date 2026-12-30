@@ -86,6 +86,35 @@ fn[W] remove_checkpoint_index(
 }
 
 ///|
+/// Work grows monotonically on an active branch, even across event-only steps.
+/// Widen both counts before adding them: either can approach the Int32 limit.
+fn[W] checkpoint_position(
+  cp : FrozenCheckpoint[W],
+  include_events : Bool,
+) -> Int64 {
+  if include_events {
+    cp.prefix_len.to_int64() + cp.fired_count.to_int64()
+  } else {
+    cp.prefix_len.to_int64()
+  }
+}
+
+///|
+/// Turning off the work limit changes future cadence only. Older snapshots
+/// can still share an action prefix with the origin or the preceding one.
+/// Pure fixed-interval histories always have strictly increasing prefixes.
+fn[W] has_event_only_span(cps : Array[FrozenCheckpoint[W]]) -> Bool {
+  let mut previous = 0
+  for cp in cps {
+    if cp.prefix_len == previous {
+      return true
+    }
+    previous = cp.prefix_len
+  }
+  false
+}
+
+///|
 /// Two-tier near-dense / far-sparse checkpoint eviction enforcing `max_checkpoints`
 /// and optional `memory_budget` deterministically across all targets without Int64 overflow.
 fn[W] evict_checkpoints_if_needed(cache : AccelCache[W]) -> Unit {
@@ -101,11 +130,16 @@ fn[W] evict_checkpoints_if_needed(cache : AccelCache[W]) -> Unit {
     if older_end <= 1 {
       cache.checkpoints = remove_checkpoint_index(cache.checkpoints, 0)
     } else {
+      let include_events = cache.checkpoint_work_limit is Some(_) ||
+        has_event_only_span(cache.checkpoints)
       let mut drop_idx = 0
-      let mut best_span = cache.checkpoints[1].prefix_len
+      let mut best_span = checkpoint_position(
+        cache.checkpoints[1],
+        include_events,
+      )
       for i = 1; i < older_end; i = i + 1 {
-        let span = cache.checkpoints[i + 1].prefix_len -
-          cache.checkpoints[i - 1].prefix_len
+        let span = checkpoint_position(cache.checkpoints[i + 1], include_events) -
+          checkpoint_position(cache.checkpoints[i - 1], include_events)
         if span < best_span {
           best_span = span
           drop_idx = i
@@ -124,6 +158,47 @@ fn[W] evict_checkpoints_if_needed(cache : AccelCache[W]) -> Unit {
       }
     }
   }
+}
+
+///|
+fn[W] frontier_work(f : FrontierState[W]) -> Int64 {
+  f.prefix_len.to_int64() + f.fired_event_ids.length().to_int64()
+}
+
+///|
+fn[W] checkpoint_work_due(cache : AccelCache[W]) -> Bool {
+  match cache.checkpoint_work_limit {
+    None => false
+    Some(limit) =>
+      frontier_work(cache.frontier) - cache.checkpoint_work_base >=
+      limit.to_int64()
+  }
+}
+
+///|
+/// Freeze one settled boundary. Reset even on a budget miss, so an oversized
+/// world won't cause an estimate or clone on every subsequent idle step.
+fn[W] freeze_frontier(cache : AccelCache[W]) -> Unit {
+  let f = cache.frontier
+  let options = cache.options
+  cache.actions_since_checkpoint = 0
+  cache.checkpoint_work_base = frontier_work(f)
+  let estimated_units = estimate_units_for(options, f.world)
+  if options.memory_budget is Some(budget) &&
+    estimated_units > max_i64(budget, 0L) {
+    // Reject before either count or budget eviction can displace older ones.
+    return
+  }
+  cache.checkpoints.push({
+    prefix_len: f.prefix_len,
+    last_action_seq: f.last_action_seq,
+    settled_through_min: f.settled_through_min,
+    watermark_min: f.watermark_min,
+    world: (options.clone_world_deep)(f.world),
+    fired_count: f.fired_event_ids.length(),
+    estimated_units,
+  })
+  evict_checkpoints_if_needed(cache)
 }
 
 ///|
@@ -350,7 +425,10 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
   self.world_watermark_min = next_wm
   self.world_trusted_for_frontier = true
   match self.accel {
-    None => self.fired_event_ids = tracker.added_ids
+    None => {
+      self.fired_event_ids = tracker.added_ids
+      self.shared_fired = false
+    }
     Some(cache) => {
       let prefix_len = self.active_actions.length()
       let last_seq = last_seq_of(self.active_actions)
@@ -360,7 +438,11 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
         // it on deep cuts to avoid deleting most of a once-large hash table.
         let count = tracker.prefix_len + tracker.added_ids.length()
         let ids = cache.frontier.fired_event_ids
-        if count < ids.length() - count {
+        if count == ids.length() {
+          // Replaying from an earlier checkpoint landed on the same event
+          // prefix. Even a shared index can stay untouched.
+        } else if self.shared_fired || count < ids.length() - count {
+          self.shared_fired = false
           let kept = ids[:count].to_owned()
           cache.frontier.fired_set = fired_map_from_array(kept)
           cache.frontier.fired_event_ids = kept
@@ -372,6 +454,14 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
         }
         self.fired_event_ids = cache.frontier.fired_event_ids
       } else if tracker.overlay {
+        if self.shared_fired && !tracker.added_ids.is_empty() {
+          cache.frontier.fired_event_ids = detach_for_append(
+            cache.frontier.fired_event_ids,
+            tracker.added_ids.length(),
+          )
+          cache.frontier.fired_set = cache.frontier.fired_set.copy()
+          self.shared_fired = false
+        }
         for i = 0; i < tracker.added_ids.length(); i = i + 1 {
           let id = tracker.added_ids[i]
           cache.frontier.fired_event_ids.push(id)
@@ -380,6 +470,7 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
         }
         self.fired_event_ids = cache.frontier.fired_event_ids
       } else {
+        self.shared_fired = false
         cache.frontier.fired_event_ids = tracker.added_ids
         cache.frontier.fired_set = tracker.base_set
         self.fired_event_ids = tracker.added_ids
@@ -392,24 +483,18 @@ fn[W, A, E, M, O] commit_step_world_and_frontier(
       cache.frontier.world = committed_world
       if action_added {
         cache.actions_since_checkpoint = cache.actions_since_checkpoint + 1
-        let interval = cache.options.checkpoint_interval
-        if interval > 0 &&
-          cache.options.max_checkpoints > 0 &&
-          cache.actions_since_checkpoint >= interval {
-          let cp_world = (cache.options.clone_world_deep)(committed_world)
-          let est_units = estimate_units_for(cache.options, cp_world)
-          cache.checkpoints.push({
-            prefix_len,
-            last_action_seq: last_seq,
-            settled_through_min: settled_min,
-            watermark_min: next_wm,
-            world: cp_world,
-            fired_count: cache.frontier.fired_event_ids.length(),
-            estimated_units: est_units,
-          })
-          cache.actions_since_checkpoint = 0
-          evict_checkpoints_if_needed(cache)
-        }
+      }
+      let interval = cache.options.checkpoint_interval
+      if cache.options.max_checkpoints > 0 &&
+        (
+          (
+            action_added &&
+            interval > 0 &&
+            cache.actions_since_checkpoint >= interval
+          ) ||
+          checkpoint_work_due(cache)
+        ) {
+        freeze_frontier(cache)
       }
     }
   }
@@ -459,6 +544,7 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
   options : AccelerationOptions[W],
 ) -> Unit {
   let settled_min = self.current_time.to_epoch_minutes()
+  self.shared_fired = false
   let (clean_world, clean_fired, clean_fired_set, next_wm, frontier_ok) = if self.world_trusted_for_frontier {
     let adopted_world = (options.clone_world_deep)(self.world)
     let adopted_fired = clone_strings(self.fired_event_ids)
@@ -505,6 +591,32 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
       }
     }
   }
+  let cache = new_accel_cache(
+    self, options, clean_world, clean_fired, clean_fired_set, next_wm, frontier_ok,
+  )
+  // Explicit activation can seed a trusted post-load checkpoint. A fork
+  // only needs its private frontier until new work reaches the threshold.
+  if frontier_ok &&
+    cache.frontier.prefix_len > 0 &&
+    options.checkpoint_interval > 0 &&
+    options.max_checkpoints > 0 {
+    freeze_frontier(cache)
+  }
+  self.accel = Some(cache)
+}
+
+///|
+/// Adopt a prepared frontier without probing or freezing it.
+fn[W, A, E, M, O] new_accel_cache(
+  self : TimelineEngine[W, A, E, M, O],
+  options : AccelerationOptions[W],
+  clean_world : W,
+  clean_fired : Array[String],
+  clean_fired_set : Map[String, Int32],
+  next_wm : Int64,
+  frontier_ok : Bool,
+) -> AccelCache[W] {
+  let settled_min = self.current_time.to_epoch_minutes()
   let prefix_len = self.active_actions.length()
   let last_seq = last_seq_of(self.active_actions)
   let frontier : FrontierState[W] = {
@@ -517,32 +629,42 @@ pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(
     fired_event_ids: clean_fired,
     fired_set: clean_fired_set,
   }
-  let cache : AccelCache[W] = {
+  {
     options,
     frontier,
     checkpoints: [],
     actions_since_checkpoint: 0,
+    checkpoint_work_limit: None,
+    checkpoint_work_base: 0L,
     frontier_hits: 0,
     checkpoint_hits: 0,
     full_replays: 0,
   }
-  if frontier_ok &&
-    prefix_len > 0 &&
-    options.checkpoint_interval > 0 &&
-    options.max_checkpoints > 0 {
-    let cp_world = (options.clone_world_deep)(clean_world)
-    cache.checkpoints.push({
-      prefix_len,
-      last_action_seq: last_seq,
-      settled_through_min: settled_min,
-      watermark_min: next_wm,
-      world: cp_world,
-      fired_count: clean_fired.length(),
-      estimated_units: estimate_units_for(options, cp_world),
-    })
-    evict_checkpoints_if_needed(cache)
+}
+
+///|
+/// Opt into checkpoints every `limit` committed actions plus fired events.
+/// A positive limit supplements checkpoint_interval, including when that
+/// interval is zero. Only settled boundaries are eligible, at most once per
+/// successful step. An already-due loaded frontier can be frozen immediately.
+/// None or a nonpositive limit restores action-only cadence without clearing
+/// existing checkpoints. Call after enable_acceleration. No effect otherwise.
+pub fn[W, A, E, M, O] TimelineEngine::set_checkpoint_work_limit(
+  self : TimelineEngine[W, A, E, M, O],
+  limit : Int32?,
+) -> Unit {
+  if self.accel is Some(cache) {
+    cache.checkpoint_work_limit = if limit is Some(n) && n > 0 {
+      Some(n)
+    } else {
+      None
+    }
+    if cache.options.max_checkpoints > 0 &&
+      checkpoint_work_due(cache) &&
+      frontier_matches_current(self, cache) {
+      freeze_frontier(cache)
+    }
   }
-  self.accel = Some(cache)
 }
 
 ///|
@@ -564,6 +686,7 @@ pub fn[W, A, E, M, O] TimelineEngine::clear_checkpoints(
     Some(cache) => {
       cache.checkpoints = []
       cache.actions_since_checkpoint = 0
+      cache.checkpoint_work_base = frontier_work(cache.frontier)
     }
   }
 }

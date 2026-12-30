@@ -11,7 +11,7 @@
 <main>
   <header>
     <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5h5c6 0 5 18 11 18h4M4 23h5c6 0 5-18 11-18h4"/><circle cx="4" cy="5" r="2"/><circle cx="4" cy="23" r="2"/></svg>MoonBit <span>/</span> Timeline Engine</div>
-    <a href="./">班级时间胶囊 ↗</a>
+    <nav aria-label="其他示例"><a href="./maze.html">流光迷宫 ↗</a><a href="./">班级时间胶囊 ↗</a></nav>
   </header>
   <section class="intro">
     <div><h1>温室里的两条时间线</h1>
@@ -22,6 +22,32 @@
     <button id="a" data-branch="A"></button>
     <button id="b" data-branch="B"></button>
   </div>
+  <details class="solver" id="solver">
+    <summary><strong>推演最晚开阀时间</strong><span>独立实验，保留 A 和 B</span></summary>
+    <div class="experiment">
+      <div class="bar">
+        <h2>正午那一分钟，先做哪件事？</h2>
+        <div class="order" role="group" aria-label="推演的同分钟顺序">
+          <button id="eventsFirst" aria-pressed="true">先检查湿度</button>
+          <button id="actionsFirst" aria-pressed="false">先完成开阀</button>
+        </div>
+      </div>
+      <div id="solution">
+        <div id="openingRange" hidden>
+          <div class="range-heading">
+            <strong id="rangeTotal"></strong>
+            <span id="survived"></span><span id="wilted"></span>
+          </div>
+          <div id="minuteStrip" role="slider" tabindex="0" aria-label="查看每分钟开始开阀的结果"></div>
+          <div id="rangeTicks" aria-hidden="true"></div>
+          <div id="rangeDetails"></div>
+        </div>
+        <p id="attempts" aria-live="polite"></p>
+        <div id="comparison"></div>
+        <p id="explanation"></p>
+      </div>
+    </div>
+  </details>
   <section class="panel">
     <div class="bar">
       <h2><b id="which">A</b> 调试时间线</h2>

@@ -159,6 +159,13 @@ pub(all) struct EngineView[W, A, M] {
 }
 
 #derive(Eq, @debug.Debug)
+pub struct EventDifference {
+  index : Int32
+  left : TriggeredEventLog?
+  right : TriggeredEventLog?
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct EventOutcome[W] {
   world : W
   summary : String
@@ -210,6 +217,52 @@ pub(all) struct ObservationReport[M] {
   fact_id : String
   summary : String
   added_memories : Array[M]
+}
+
+type PagedArray[T]
+#alias("_[_]")
+pub fn[T] PagedArray::at(Self[T], Int32) -> T
+pub fn[T] PagedArray::copy(Self[T]) -> Self[T]
+pub fn[T] PagedArray::get(Self[T], Int32) -> T?
+pub fn[T] PagedArray::iter(Self[T]) -> Iter[T]
+pub fn[T] PagedArray::length(Self[T]) -> Int32
+pub fn[T] PagedArray::makei(Int32, (Int32) -> T, page_size? : Int32, clone_item? : ((T) -> T)?) -> Self[T]
+#alias("_[_]=_")
+pub fn[T] PagedArray::set(Self[T], Int32, T) -> Unit
+pub fn[T] PagedArray::to_array(Self[T]) -> Array[T]
+pub impl[T : Eq] Eq for PagedArray[T]
+pub impl[T : @debug.Debug] @debug.Debug for PagedArray[T]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PlanDecision[A] {
+  Reached
+  Choices(Array[PlanStep[A]])
+}
+
+#derive(Eq, @debug.Debug)
+pub struct PlanSearch[A] {
+  status : PlanStatus
+  steps : Array[PlanStep[A]]
+  attempted : Int32
+  rejected : Int32
+  last_rejection : EngineError?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PlanStatus {
+  Found
+  Exhausted
+  DepthLimit
+  StepLimit
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PlanStep[A] {
+  Act(A)
+  WaitMinutes(Int32)
+  WaitSeconds(Int32)
+  JumpToTime(GameTime)
+  JumpToDate(CalendarDate)
 }
 
 #derive(Eq, @debug.Debug)
@@ -339,6 +392,7 @@ pub fn[W, A, E, M, O] TimelineEngine::disable_acceleration(Self[W, A, E, M, O]) 
 pub fn[W, A, E, M, O] TimelineEngine::drop_checkpoint_at(Self[W, A, E, M, O], Int32) -> Bool
 pub fn[W, A, E, M, O] TimelineEngine::enable_acceleration(Self[W, A, E, M, O], AccelerationOptions[W]) -> Unit
 pub fn[W, A, E, M, O] TimelineEngine::fired_events_snapshot(Self[W, A, E, M, O]) -> Array[String]
+pub fn[W, A, E, M, O] TimelineEngine::first_event_difference(Self[W, A, E, M, O], Self[W, A, E, M, O]) -> Result[EventDifference?, EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::fork(Self[W, A, E, M, O]) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_date(Self[W, A, E, M, O], CalendarDate) -> Result[StepReport[A, M], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::jump_to_time(Self[W, A, E, M, O], GameTime) -> Result[StepReport[A, M], EngineError]
@@ -354,8 +408,12 @@ pub fn[W, A, E, M, O] TimelineEngine::recent_actions(Self[W, A, E, M, O], Int32)
 pub fn[W, A, E, M, O] TimelineEngine::recurring_rule_count(Self[W, A, E, M, O]) -> Int32
 pub fn[W, A, E, M, O] TimelineEngine::rules_meta(Self[W, A, E, M, O]) -> RulesMeta
 pub fn[W, A, E, M, O] TimelineEngine::save(Self[W, A, E, M, O]) -> SaveData[A, M]
+pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::search_plan(Self[W, A, E, M, O], (ClockStatus, W) -> PlanDecision[A], max_depth~ : Int32, max_steps~ : Int32) -> Result[PlanSearch[A], EngineError]
+pub fn[W, A, E, M, O] TimelineEngine::set_checkpoint_work_limit(Self[W, A, E, M, O], Int32?) -> Unit
 pub fn[W, A, E, M, O] TimelineEngine::start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]], recurring_rules? : Array[RecurringRule[E]], dynamic_revision? : ((W) -> Int64)?, clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?, memory_key? : ((M) -> String)?, max_events_per_minute? : Int32?, minute_jumps? : Bool, max_time? : GameTime?) -> Self[W, A, E, M, O]
 pub fn[W, A, E, M, O] TimelineEngine::static_event_count(Self[W, A, E, M, O]) -> Int32
+pub fn[W, A, E, M, O] TimelineEngine::trace_events(Self[W, A, E, M, O]) -> Result[Array[TriggeredEventLog], EngineError]
+pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::try_plan(Self[W, A, E, M, O], Array[PlanStep[A]]) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::try_start(StoryRules[W, A, E, M, O], static_events? : Array[ScheduledEvent[E]], recurring_rules? : Array[RecurringRule[E]], dynamic_revision? : ((W) -> Int64)?, clone_action? : ((A) -> A)?, clone_event? : ((E) -> E)?, clone_memory? : ((M) -> M)?, memory_key? : ((M) -> String)?, max_events_per_minute? : Int32?, minute_jumps? : Bool, max_time? : GameTime?) -> Result[Self[W, A, E, M, O], EngineError]
 pub fn[W, A, E, M, O] TimelineEngine::view(Self[W, A, E, M, O]) -> EngineView[W, A, M]
 pub fn[W, A, E, M, O] TimelineEngine::world_snapshot(Self[W, A, E, M, O]) -> W

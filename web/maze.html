@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d16">
+  <title>流光迷宫 · Timeline Engine</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./maze.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 38 38" width="37" height="37" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 29V14a5 5 0 0 1 5-5h9" stroke="#8170ff" stroke-width="4"/>
+      <path d="M4 29h8a6 6 0 0 0 6-6v-2a6 6 0 0 1 6-6h8m-14 7c0 4 3 7 7 7h7" stroke="#b6a7ff" stroke-width="4"/>
+      <circle cx="32" cy="15" r="3.5" fill="#71f3dd"/><circle cx="32" cy="29" r="3.5" fill="#b6a7ff"/><circle cx="18" cy="9" r="3.5" fill="#8170ff"/>
+    </svg>
+    <div><h1>流光迷宫</h1><small>TIMELINE ENGINE</small></div>
+  </div>
+  <nav id="modes" aria-label="推演规则">
+    <button data-mode="0" aria-pressed="true"><i data-icon="fork"></i>自由探索</button>
+    <button data-mode="1" aria-pressed="false"><i data-icon="key"></i>钥匙迷局</button>
+    <button data-mode="2" aria-pressed="false"><i data-icon="clock"></i>限时闸门</button>
+  </nav>
+  <div class="head-tools">
+    <button id="help" aria-label="玩法说明"><i data-icon="help"></i><span>玩法说明</span></button>
+    <button id="fullscreen" class="icon" aria-label="全屏" title="全屏 (F)"><i data-icon="full"></i></button>
+  </div>
+</header>
+<main>
+  <section class="stage" aria-label="迷宫">
+    <div class="stagebar">
+      <div id="status" data-code="running" role="status">载入中</div>
+      <span class="barline"></span>
+      <span class="mono" id="dimensions"></span>
+      <div class="viewtools">
+        <button id="out" class="icon" title="缩小" aria-label="缩小"><i data-icon="minus"></i></button>
+        <button id="zoom" class="mono" aria-label="重置视图" title="重置视图">100%</button>
+        <button id="in" class="icon" title="放大" aria-label="放大"><i data-icon="plus"></i></button>
+        <span class="barline"></span>
+        <button id="fit" class="icon" title="居中并适应画面 (0)" aria-label="适应画面"><i data-icon="fit"></i></button>
+      </div>
+    </div>
+    <div id="field">
+      <canvas id="map" tabindex="0" aria-label="迷宫路线，点击亮起的格子检查分支，滚轮缩放，拖动画面。"></canvas>
+      <div id="tip" hidden></div>
+      <div id="toast" role="status" hidden></div>
+      <div id="inspect" hidden>
+        <div id="branchText"></div>
+        <button class="icon" id="nextNode" aria-label="切换同一格的历史" title="切换同一格的历史"><i data-icon="swap"></i></button>
+        <button class="icon" id="closeInspect" aria-label="取消追踪" title="取消追踪 (Esc)"><i data-icon="x"></i></button>
+      </div>
+    </div>
+    <div class="legend permanent">
+      <span><b class="entrance"></b>入口</span>
+      <span><b class="goal"></b>出口</span>
+      <span><b class="beam"></b>探索中</span>
+      <span class="visitedLegend"><b class="dim"></b>已探索</span>
+      <span id="extraLegend" hidden></span>
+      <span class="maphint"><i data-icon="pointer"></i>点选光路追踪分支</span>
+      <button id="persist" role="switch" aria-checked="true" title="保留所有分支的颜色 (L)">光轨常亮<b></b></button>
+    </div>
+    <div class="controls">
+      <button class="play" id="play" title="播放 / 暂停 (空格)" disabled><i data-icon="pause"></i>暂停</button>
+      <button id="step" title="前进一步 (→)" aria-label="单步"><i data-icon="step"></i><span>单步</span></button>
+      <button id="reset" title="回到起点 (R)" aria-label="重置"><i data-icon="reset"></i><span>重置</span></button>
+      <div id="speed" role="group" aria-label="推演速度">
+        <button data-speed="0.5">0.5×</button><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2">2×</button><button data-speed="5">5×</button><button data-speed="10">10×</button>
+      </div>
+      <button id="finish" title="直接推演到结束" aria-label="跑完"><i data-icon="end"></i><span>跑完</span></button>
+    </div>
+  </section>
+  <aside>
+    <section class="monitor">
+      <div class="sectiontitle"><h2><i data-icon="pulse"></i>推演观测</h2><span class="mono" id="elapsed">T + 000 min</span></div>
+      <dl class="numbers">
+        <div><dt>活跃分支</dt><dd id="active">0</dd></div>
+        <div><dt>已探索格数</dt><dd id="cells">0</dd></div>
+        <div><dt>合并状态</dt><dd id="merges">0</dd></div>
+        <div><dt>探索覆盖率</dt><dd id="coverage">0%</dd></div>
+      </dl>
+      <div class="chart" title="拖动查看已推演的历史">
+        <canvas id="graph"></canvas>
+        <input id="history" type="range" min="0" max="1" value="0" aria-label="回看推演历史">
+      </div>
+      <div class="chartnote"><span id="peak">分支峰值 0</span><span>拖动回看</span></div>
+    </section>
+    <section class="results">
+      <div class="sectiontitle"><h2><i data-icon="flag"></i>出口记录</h2><button id="showAll" class="mini" aria-pressed="true">全部光路</button></div>
+      <div id="arrivals"></div>
+      <p id="outcome" role="status">抵达出口后，其余分支继续探索。</p>
+    </section>
+    <section class="settings">
+      <div class="sectiontitle"><h2><i data-icon="settings"></i>迷宫设置</h2></div>
+      <div class="sizes" role="group" aria-label="迷宫规模">
+        <button data-size="0">标准<small>41 × 25</small></button>
+        <button data-size="1" aria-pressed="true">大型<small>65 × 39</small></button>
+        <button data-size="2">巨型<small>101 × 61</small></button>
+      </div>
+      <form id="config">
+        <div class="config-row">
+          <label for="seed">地图种子</label>
+          <div class="inputbox"><input id="seed" type="text" inputmode="numeric" autocomplete="off" maxlength="6" value="2130" aria-label="地图种子"><button id="shuffle" type="button" class="icon" title="随机换图" aria-label="随机换图"><i data-icon="dice"></i></button></div>
+        </div>
+        <div class="config-row" id="timeRow" hidden>
+          <label for="deadline">关闸时间</label>
+          <div class="inputbox"><input id="deadline" type="text" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="自动" aria-label="关闸分钟，清空恢复自动"><span>min</span></div>
+        </div>
+        <button type="submit" id="generate"><i data-icon="shuffle"></i><span>换一张迷宫</span></button>
+      </form>
+    </section>
+  </aside>
+</main>
+<dialog id="guide" aria-labelledby="guideTitle">
+  <div class="sectiontitle"><h2 id="guideTitle">怎么看这座迷宫</h2><button id="closeHelp" class="icon" aria-label="关闭"><i data-icon="x"></i></button></div>
+  <p>光点每分钟移动一格。遇到岔路，时间线分裂，所有分支一起推进。光路抵达出口后，其他分支还会继续。</p>
+  <h3>三种规则</h3>
+  <p><strong>自由探索</strong>　每格只展开最早抵达的状态。<br><strong>钥匙迷局</strong>　先找到金色钥匙，再回到出口。拿到钥匙的分支可以走回头路。<br><strong>限时闸门</strong>　必须在关闸前到达。同分钟先关闸，清空时间可恢复自动设置。</p>
+  <p>相同状态只展开一次，抵达出口则按进入方向分别记录。记录展示各方向的最早到达结果，不枚举绕圈走法。</p>
+  <h3>操作</h3>
+  <p>点亮起的格子查看路线。用滚轮或双指缩放，拖动画面平移。拖动分支曲线回看已推演的历史。按 L 切换光轨常亮，关闭后走完的支路会渐暗。切换规则会保留地图种子。</p>
+  <p class="shortcuts"><kbd>空格</kbd> 暂停或播放　<kbd>←</kbd> <kbd>→</kbd> 逐步　<kbd>R</kbd> 重置　<kbd>F</kbd> 全屏</p>
+  <a id="labLink" href="./lab.html">对照实验 · 温室的两条时间线 ↗</a>
+</dialog>
+<script type="module" src="./maze.js"></script>
+</body>
+</html>

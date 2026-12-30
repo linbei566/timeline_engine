@@ -270,8 +270,19 @@ fn[W, A, E, M, O] rewind_to(
       ignore(cache.checkpoints.pop())
     }
     cache.actions_since_checkpoint = 0
+    // Only retained work after the surviving checkpoint can count towards
+    // the next adaptive snapshot. A long replay may already be due here.
+    cache.checkpoint_work_base = match cache.checkpoints.last() {
+      Some(cp) => checkpoint_position(cp, true)
+      None => 0L
+    }
   }
-  self.active_actions.truncate(n)
+  if self.shared_actions && n < self.active_actions.length() {
+    self.active_actions = kept.to_owned()
+    self.shared_actions = false
+  } else if !self.shared_actions {
+    self.active_actions.truncate(n)
+  }
   self.carry_seconds = 0
   self.jumps_used = self.jumps_used + 1
   self.history_epoch = self.history_epoch + 1

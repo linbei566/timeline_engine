@@ -1,9 +1,35 @@
 # Changelog
 
 All notable changes to `linbei566/timeline_engine` are documented in this file.
-`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.4.0`.
+`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.5.0`.
 
 ---
+
+## [0.5.0] - 2026-12-30
+
+### Added
+- Import [`linbei566/timeline_engine/simulation`](docs/simulation.md) to explore one layer of timeline branches at a time. Inspect outcomes, reconstruct witnesses and optionally merge equivalent states using a host-defined key.
+- The [maze](docs/maze.md) and [greenhouse](docs/planning.md) use the same simulation package. The maze supports seeded maps up to 101 × 61, inventory and timed gates. The greenhouse compares all 31 starting minutes under two event orders.
+- After building the release bridge, run `node scripts/export-maze.mjs` to generate a self-contained `_build/maze-demo.html` for both demos.
+- Search and replay bounded plans with distinct outcomes for a witness, exhausted choices and incomplete searches. Trace the first event whose ID, time or summary differs. The [greenhouse lab](docs/planning.md) checks both same-minute orders.
+- Added [PagedArray](docs/paged-world.md) for local edits to large worlds and an optional [checkpoint work limit](docs/adaptive-checkpoints.md) that counts events as well as actions.
+
+### Performance
+- Forks share immutable action and memory histories and a trusted fired-event index until first write. Immutable bucket positions avoid recomputing existing memory keys. See [fork measurements](docs/scheduling.md#分支复制的实际成本).
+- [Dynamic scheduling](docs/dynamic-windows.md) bounds revision-indexed payload copies by the final transaction time, preserving full ID checks and multi-window replay.
+- New forks start from a fresh frontier and count work from the split. They no longer estimate or freeze an immediate checkpoint. Explicitly enabling acceleration after load still seeds eligible checkpoints.
+- All modes skip individual snapshots that exceed the entire budget. Event-only intervals still influence eviction after switching back to fixed cadence.
+- A completed action reuses an unchanged dynamic revision for its final conflict check.
+
+### Developer experience
+- Paged worlds support equality, debug output, iteration and array export. The fork benchmark covers both the default interval and disabled checkpoints.
+- The source package excludes generated browser output. Run `node scripts/build-web.mjs --release` before launching the demos. CI checks the package after this build and compares replay against both v0.2.2 and v0.4.0.
+- Save format and existing public signatures remain unchanged. A new search starts at history epoch zero, as with a normal fork.
+
+### Release checks
+- The web build copies the JS artifact reported for this module, including in a parent workspace. Rebuilding an extracted source ZIP now preserves the exclusion of generated browser files from subsequent packages.
+- Both `search_plan` and `simulation` report `StepLimit` when both limits leave choices unexplored, including at the end of a layer or after the last stack frame is removed. Reaching a goal or exhausting all choices on the last step keeps its original result.
+- Added a local `moon.work` installation example and an automated archive round trip covering the simulation package, both demos and offline export.
 
 ## [0.4.0] - 2026-12-29
 

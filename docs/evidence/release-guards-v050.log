@@ -1,0 +1,19 @@
+v0.5.0 | local regression checks | 2026-12-30 | Windows x64
+Node v24.16.0
+moon 0.1.20261218 (6ec65ea 2026-12-18)
+
+$ moon test adaptive_checkpoint_test.mbt dynamic_windows_test.mbt --target js --release --deny-warn
+Total tests: 14, passed: 14, failed: 0.
+
+$ moon test paged_array_test.mbt paged_array_wbtest.mbt fork_parity_test.mbt --target js --release --deny-warn
+Total tests: 13, passed: 13, failed: 0.
+
+$ moon test planning_test.mbt --target js --release --deny-warn
+Total tests: 7, passed: 7, failed: 0.
+
+$ node scripts/check-package.mjs
+PASS package v0.5.0: matching metadata, sources included, generated browser bundle excluded
+
+$ node scripts/check-archive.mjs
+PASS extracted ZIP: standalone build, repackage and lab
+PASS moon.work: local import, fresh debug and stale release regression

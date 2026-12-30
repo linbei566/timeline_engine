@@ -23,25 +23,19 @@ pub fn[W, A, E, M, O] TimelineEngine::save(
 fn[M : Eq] validate_and_index_memories(
   memories : Array[M],
   memory_key : ((M) -> String)?,
-) -> Result[Map[String, Array[M]]?, EngineError] {
+) -> Result[Map[String, @list.List[Int32]]?, EngineError] {
   let n = memories.length()
   match memory_key {
     Some(kf) => {
-      let buckets : Map[String, Array[M]] = Map([])
+      let buckets : Map[String, @list.List[Int32]] = Map([])
       for i = 0; i < n; i = i + 1 {
         let m = memories[i]
         let key = kf(m)
-        match buckets.get(key) {
-          None => buckets[key] = [m]
-          Some(bucket) => {
-            for j = 0; j < bucket.length(); j = j + 1 {
-              if bucket[j] == m {
-                return Err(CorruptedSave("duplicate memory entry in save"))
-              }
-            }
-            bucket.push(m)
-          }
+        let indices = buckets.get(key).unwrap_or(@list.List([]))
+        if indices.any(j => memories[j] == m) {
+          return Err(CorruptedSave("duplicate memory entry in save"))
         }
+        buckets[key] = indices.prepend(i)
       }
       Ok(Some(buckets))
     }
@@ -478,6 +472,9 @@ pub fn[W, A : Eq, E, M : Eq, O] TimelineEngine::load(
     jumps_used: data.jumps_used,
     last_report: None,
     history_epoch: 0,
+    shared_actions: false,
+    shared_fired: false,
+    shared_memories: false,
     accel: None,
   })
 }

@@ -156,59 +156,54 @@ fn[E] clone_scheduled_event(
 }
 
 ///|
-fn[T : Eq] append_unique_with(
-  dst : Array[T],
-  items : Array[T],
-  cloner : ((T) -> T)?,
-  memory_key : ((T) -> String)?,
-  memory_buckets : Map[String, Array[T]]?,
-) -> Array[T] {
-  let added : Array[T] = []
-  match (memory_key, memory_buckets) {
-    (Some(kf), Some(buckets)) =>
-      for i = 0; i < items.length(); i = i + 1 {
-        let item = items[i]
+/// A detached history is about to grow. A plain copy has exactly length()
+/// slots, so its first push would allocate and copy the whole array again.
+fn[T] detach_for_append(history : Array[T], extra : Int32) -> Array[T] {
+  let out = Array(capacity=history.length() + extra)
+  out.append(history[:])
+  out
+}
+
+///|
+/// Buckets contain immutable lists of positions in the append-only memory
+/// layer. Copying the map is enough to isolate all buckets, including
+/// collisions, without re-running the key callback over old memories.
+fn[W, A, E, M : Eq, O] append_live_memories(
+  self : TimelineEngine[W, A, E, M, O],
+  items : Array[M],
+) -> Array[M] {
+  let added = []
+  for item in items {
+    let key = match (self.memory_key, self.memory_buckets) {
+      (Some(kf), Some(buckets)) => {
         let key = kf(item)
-        let mut exists = false
-        match buckets.get(key) {
-          None => ()
-          Some(bucket) =>
-            for j = 0; j < bucket.length(); j = j + 1 {
-              if bucket[j] == item {
-                exists = true
-                break
-              }
-            }
+        if buckets.get(key) is Some(indices) &&
+          indices.any(i => self.memories[i] == item) {
+          continue
         }
-        if !exists {
-          // Store and return independent clones so mutating returned `added_memories`
-          // never aliases `self.memories` or `self.memory_buckets` when `clone_memory` is supplied.
-          let stored = clone_val(cloner, item)
-          dst.push(stored)
-          match buckets.get(key) {
-            None => buckets[key] = [stored]
-            Some(bucket) => bucket.push(stored)
-          }
-          added.push(clone_val(cloner, item))
-        }
+        Some(key)
       }
-    _ =>
-      for i = 0; i < items.length(); i = i + 1 {
-        let item = items[i]
-        let mut exists = false
-        for j = 0; j < dst.length(); j = j + 1 {
-          if dst[j] == item {
-            exists = true
-            break
-          }
+      _ => {
+        if self.memories.contains(item) {
+          continue
         }
-        if !exists {
-          // Store and return independent clones so mutating returned `added_memories`
-          // never aliases `self.memories` when `clone_memory` is supplied.
-          dst.push(clone_val(cloner, item))
-          added.push(clone_val(cloner, item))
-        }
+        None
       }
+    }
+    if self.shared_memories {
+      self.memories = detach_for_append(self.memories, 1)
+      self.memory_buckets = self.memory_buckets.map(b => b.copy())
+      self.shared_memories = false
+    }
+    if key is Some(k) && self.memory_buckets is Some(buckets) {
+      buckets[k] = buckets
+        .get(k)
+        .unwrap_or(@list.List([]))
+        .prepend(self.memories.length())
+    }
+    // Mutable values crossing the host boundary still require separate copies.
+    self.memories.push(clone_val(self.clone_memory, item))
+    added.push(clone_val(self.clone_memory, item))
   }
   added
 }
@@ -254,12 +249,13 @@ fn validate_max_events_per_minute(limit : Int32?) -> Result[Unit, EngineError] {
 }
 
 ///|
-/// Share one static index cursor and event budget across all windows in a
-/// transaction. Only live steps materialize diagnostic logs.
+/// Share one cursor per source and one event budget across the transaction.
+/// The final target bounds the dynamic index even when the first window ends
+/// earlier at an action boundary. Only live steps and explicit traces request logs.
 priv struct EventScan[E] {
   mut recurring : @pq.PriorityQueue[Occurrence]?
   mut dynamic : DynamicCursor[E]?
-  origin_min : Int64
+  target : GameTime
   static_cursor : Ref[Int32]
   max_events_per_minute : Int32?
   mut cur_ev_min : Int64
@@ -270,13 +266,13 @@ priv struct EventScan[E] {
 
 ///|
 fn[E] EventScan::new(
-  origin_min : Int64,
+  target : GameTime,
   max_events_per_minute : Int32?,
   fired : FiredTracker,
   logs~ : Array[TriggeredEventLog]? = None,
 ) -> EventScan[E] {
   {
-    origin_min,
+    target,
     static_cursor: Ref(0),
     recurring: None,
     dynamic: None,
@@ -293,13 +289,9 @@ fn[W, A, E, M, O] EventScan::live(
   engine : TimelineEngine[W, A, E, M, O],
   fired : FiredTracker,
   logs : Array[TriggeredEventLog],
+  target : GameTime,
 ) -> EventScan[E] {
-  EventScan::new(
-    engine.rules.origin.to_epoch_minutes(),
-    engine.max_events_per_minute,
-    fired,
-    logs=Some(logs),
-  )
+  EventScan::new(target, engine.max_events_per_minute, fired, logs=Some(logs))
 }
 
 ///|
@@ -350,10 +342,7 @@ fn[W, A, E, M, O] EventScan::settle(
       Err(e) => return Err(e)
       Ok(None) => break
       Ok(Some((ev, ev_min))) => {
-        let outcome = (rules.apply_event)(
-          w,
-          clone_scheduled_event(clone_event, ev),
-        )
+        let outcome = (rules.apply_event)(w, ev)
         w = outcome.world
         self.fired.record(ev.id)
         if self.logs is Some(logs) {
@@ -382,11 +371,13 @@ fn[W, A, E, M, O] replay_world_from_state(
   kept_actions : ArrayView[ActionRecord[A]],
   start_idx : Int32,
   target_time : GameTime,
+  logs~ : Array[TriggeredEventLog]? = None,
 ) -> Result[(W, Int64), EngineError] {
   let scan = EventScan::new(
-    rules.origin.to_epoch_minutes(),
+    target_time,
     max_events_per_minute,
     start_fired,
+    logs~,
   )
   let mut w = start_world
   let mut watermark = start_watermark
@@ -470,11 +461,10 @@ fn[W, A : Eq, E, M, O] replay_and_validate_to(
   target_time : GameTime,
 ) -> Result[(W, Array[String], Int64), EngineError] {
   let mut w = (rules.initial_world)()
-  let origin_min = rules.origin.to_epoch_minutes()
   let target_min = target_time.to_epoch_minutes()
-  let mut watermark = origin_min + 1L
+  let mut watermark = rules.origin.to_epoch_minutes() + 1L
   let scan = EventScan::new(
-    origin_min,
+    target_time,
     max_events_per_minute,
     FiredTracker::owned([], Map([])),
   )

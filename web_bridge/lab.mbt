@@ -19,14 +19,26 @@ priv struct BranchLab {
 let lab_ref : Ref[BranchLab?] = Ref(None)
 
 ///|
-fn new_lab() -> BranchLab {
+fn greenhouse_engine(actions_first : Bool) -> LabEngine {
   let schedule = @gh.greenhouse_static_events()
   let noon = schedule[0]
   let end = schedule[1]
   let rules = {
     ..@gh.greenhouse_story_rules(),
     max_date: end.at.date(),
-    rules_version: "minute-lab",
+    rules_version: if actions_first {
+      "minute-lab-actions"
+    } else {
+      "minute-lab"
+    },
+    policy: {
+      ..@engine.EnginePolicy::default(),
+      same_minute_order: if actions_first {
+        ActionsFirst
+      } else {
+        AutoEventsFirst
+      },
+    },
   }
   let daily_check : @engine.RecurringRule[@gh.GreenhouseEvent] = {
     rule_id: noon.id,
@@ -51,8 +63,18 @@ fn new_lab() -> BranchLab {
       max_checkpoints=16,
     ),
   )
+  a
+}
+
+///|
+fn new_lab() -> BranchLab {
+  let a = greenhouse_engine(false)
+  let schedule = @gh.greenhouse_static_events()
+  let noon = schedule[0]
+  let end = schedule[1]
   // Both start one minute apart. Opening the valve takes five minutes.
-  let until_noon = (noon.at.to_epoch_minutes() - rules.origin.to_epoch_minutes()).to_int()
+  let until_noon = (noon.at.to_epoch_minutes() -
+  a.clock_status().origin.to_epoch_minutes()).to_int()
   ignore(a.advance_minutes(until_noon - 6).unwrap())
   let b = a.fork().unwrap()
   ignore(a.advance_minutes(1).unwrap())

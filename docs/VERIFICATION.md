@@ -4,6 +4,45 @@
 
 ---
 
+## 多分支推演验证
+
+[流光迷宫实机动图](maze-wave.gif)展示了一次限时推演。要复现它，使用种子 2130、65 × 39 地图和自动关闸时间。要验证实现，可直接在 v0.5.0 源码根目录运行以下命令。
+
+```sh
+moon test simulation examples/maze --target js --release
+node scripts/build-web.mjs --release
+node scripts/check-maze.mjs
+node scripts/check-lab.mjs
+```
+
+[本地运行输出](evidence/simulation.log)包含 11 项专项测试及两次网页接口对照。v0.5.0 共 152 项测试，含基础库的 141 项、[推演模块](../simulation/simulation_test.mbt)的 6 项与[迷宫规则](../examples/maze/maze_wbtest.mbt)的 5 项。JS、Wasm、Wasm-GC 的 Debug 和 Release 六组分别通过。Native 仅做了类型检查。
+
+| 要验证的行为 | 操作与预期结果 |
+|---|---|
+| 一条分支到达不应停止其余分支 | 第 118 分钟西侧抵达，仍有 1 个活跃分支。第 119 分钟关闸，第 144 分钟北侧抵达并超时 |
+| 同分钟规则会改变结果 | 关闸时间从 119 调到 118，两条路线均超时。调到 145，两条均通过 |
+| 不同的背包状态需要分开处理 | 切换到钥匙模式，两次无钥匙抵达分别为第 118、144 分钟。拿到钥匙后分别在第 158、204 分钟通过 |
+| 只改变规则，不改推演器 | 在温室比较 11:30 到 12:00 的 31 个开阀时刻。先检查湿度有 25 个时刻能存活，先开阀有 26 个。差异出现在 11:55 |
+
+[迷宫对照脚本](../scripts/check-maze.mjs)读取地图的通道位图，独立计算各状态最早可达的步数，再检查引擎逐层返回的父节点、合并目标、出口判定和路径。18 组配置共检查 72,273 个节点，回放 78 条路径。节点数包含起点与已合并的节点。出口记录按持钥状态和最终进入方向保留最早到达的路线，因此不能用它统计全部可能走法。
+
+[温室对照脚本](../scripts/check-lab.mjs)按开阀耗时和结算优先级计算期望值，逐一核对两种规则的 62 个结果，同时核对最晚开阀时间与既有搜索接口是否一致。两份脚本都已纳入 v0.5.0 的 CI 配置。
+
+合入 v0.5.0 时，[推演限制测试](../simulation/simulation_test.mbt)复现了两个接口的返回值差异。当深度和步数同时用尽且还有选择时，逐层推演原先报告 `DepthLimit`。现在与 `search_plan` 一样优先报告 `StepLimit`。如果最后一步已经走完所有路径，仍返回 `Exhausted`。
+
+## v0.5.0 整包本地验证
+
+- 2026-12-30，Windows x64。JS、Wasm、Wasm-GC 各自的 Debug 和 Release 均通过 152 项。全目标 `moon check --target all --deny-warn` 通过。本机未发现所需的 C 编译器，未运行 Native 测试。
+- [分支隔离](../fork_parity_test.mbt)在两套策略下各执行 150 步，每步将六个会话和独立读档对照。[推演测试](../planning_test.mbt)覆盖回溯搜索、预算边界、同 ID 事件分歧、拒绝和失败回滚。
+- `cmd/verify` 校验 3,652,059 个日期、262,144 步差分与 8,192 次读档加速。分别以 `v0.2.2` 和 `v0.4.0` 为基线，运行 `node scripts/verify-cross-version.mjs --baseline <tag> --target wasm-gc`，各 49,152 步的输出逐字节一致。
+- 两种 JS 构建模式都通过 40 项桥接探针、[温室检查](../scripts/check-lab.mjs)和[迷宫对照](../scripts/check-maze.mjs)。Edge 159 在 1280 × 900 和 375 × 812 下用鼠标坐标点击两种同分钟顺序，核对命中目标和 11:54、11:55 两个结果，并验证预览、回拨、复制分支和一万次行动。
+- [打包检查](../scripts/check-package.mjs)在生成浏览器文件后运行，核对两份 README、版本、引擎源码和网页构建脚本，要求包内不含 `web/gen/`。另在本地解压生成的 0.5.0 源码包，通过 `moon.work` 在独立项目验证 README 和推演用例，以及派生 `Eq`、`Debug` 的分页世界。三个后端各通过 2 项 Release 测试。解压后从源码重新构建网页，桥接和温室测试均通过。
+- 基准和适用范围见[分支复制](scheduling.md#分支复制的实际成本)、[分页世界](paged-world.md)、[动态事件](dynamic-windows.md)和[检查点](adaptive-checkpoints.md)。计时仅作本机对照，回调次数与世界结果由测试校验。
+
+[检查点与分支修复](#检查点与分支修复) · [候选包与搜索修复](#候选包与搜索修复) · [本地复测输出](evidence/release-guards-v050.log)
+
+[源码包回归](../scripts/check-archive.mjs)会重新生成 ZIP 并解压到独立临时目录。先在没有根目录 `.moonignore` 的源码包中构建网页和自检，再将这个目录和带版本依赖的消费项目加入同一个 `moon.work`。分别测试全新 Debug 构建和旧位置留有过期文件的 Release 构建，逐字节比较网页实际使用的文件与编译器报告的产物。两个搜索限制同时触发时的优先级由[搜索测试](../planning_test.mbt)单独覆盖。
+
 ## v0.4.0 本地验证
 
 - JS、Wasm、Wasm-GC 的 Debug 和 Release 各跑过 105 项测试。Native 通过 `moon check --target all --deny-warn`，本轮 Windows 本地环境缺少 MSVC，未执行 Native 测试。
@@ -35,8 +74,15 @@ moon test --target all --release
 moon run cmd/main --target js
 moon run cmd/verify --target wasm-gc --release
 node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
-node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs
-node scripts/build-web.mjs --release && node scripts/check-bridge.mjs
+node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
+node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
+node scripts/build-web.mjs --release && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
+node scripts/check-maze.mjs
+node scripts/export-maze.mjs
+node scripts/check-package.mjs
+node scripts/check-archive.mjs
+moon run cmd/bench_pages --target js --release
+node scripts/bench-rewind.mjs --workload fork --baseline v0.4.0
 moon run cmd/bench --target js --release
 node scripts/bench.mjs
 moon package --list
@@ -47,14 +93,14 @@ moon package --list
 为避免“口述测试数据”，所有大规模压测、跨版本冻结对拍、基准原始输出与提交级审计索引均已随仓沉淀并可一键复跑：
 
 - **仓内全量验真程序（[`cmd/verify/`](../cmd/verify/main.mbt)）**：执行 `moon run cmd/verify --target wasm-gc --release`（或 `--target js --release`），现场重跑 **0001–9999 全部 3,652,059 天公历独立 Sakamoto 星期算法对拍** + **4,096 场景 / 262,144 步 16 策略随机事件源迁移差分 + 8,192 次 E2 免重放校验** + **周期与单分钟预算同构核验**；原始输出见 [`docs/evidence/verify-harness.log`](evidence/verify-harness.log)。
-- **冻结 `v0.2.2` 跨版本对拍脚本（[`scripts/verify-cross-version.mjs`](../scripts/verify-cross-version.mjs)）**：执行 `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc`，自动用 `git archive v0.2.2` 导出冻结的 `a54ed04` 版本与当前 `HEAD` 跑 **768 场景 / 49,152 步** 16 策略逐比特 SHA-256 对拍；原始输出见 [`docs/evidence/cross-version-v022.log`](evidence/cross-version-v022.log)。
+- **冻结 `v0.2.2` 跨版本对拍脚本（[`scripts/verify-cross-version.mjs`](../scripts/verify-cross-version.mjs)）**：执行 `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc`，自动用 `git archive v0.2.2` 导出冻结的 `a54ed04` 版本与当前工作树跑 **768 场景 / 49,152 步** 16 策略逐比特 SHA-256 对拍；原始输出见 [`docs/evidence/cross-version-v022.log`](evidence/cross-version-v022.log)。
 - **性能基准原始日志**：[`docs/evidence/benchmarks.log`](evidence/benchmarks.log)（完整记录 `cmd/bench` 与 `scripts/bench.mjs` 未删减输出及工具链版本）。
 - **逐轮 Commit 锚定审计追踪表**：[`docs/evidence/audit-trace.md`](evidence/audit-trace.md)（将每一轮审计发现精确绑定到 GitHub Commit SHA、回归单测与 Probe 编号，并收录 `v0.3.0` 发包后的独立洁净室验证记录）。
 
 ### 远端 CI 实测记录
 
-- 工作流配置：[`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml)（已固定官方 MoonBit 工具链版本 **`1.0.0-rc3+59b6157b9`** 并做版本强断言，且随每次 CI 直接执行 `cmd/verify` 与 `scripts/verify-cross-version.mjs`）。
-- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI、`cmd/verify` 全量历法与 4,096 场景差分、`v0.2.2` 跨版本 SHA-256 对拍以及 debug/release 双模式 40 项桥接探针；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿，`v0.3.0` 对应 PR #1 CI [Run #51782966171](https://github.com/linbei566/timeline_engine/actions/runs/51782966171) 与三平台固定工具链全绿 [Run #51813168581](https://github.com/linbei566/timeline_engine/actions/runs/51813168581)，`v0.3.1` 对应双平台全绿 [Run #51940424045](https://github.com/linbei566/timeline_engine/actions/runs/51940424045)）。
+- 工作流配置：[`.github/workflows/stable_check.yml`](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml)（已固定官方 MoonBit 工具链版本 **`1.0.0-rc3+59b6157b9`** 并做版本强断言，且随每次 CI 直接执行 `cmd/verify` 与 `scripts/verify-cross-version.mjs`）。
+- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI、`cmd/verify` 全量历法与 4,096 场景差分、`v0.2.2` 和 `v0.4.0` 跨版本 SHA-256 对拍、debug/release 双模式 40 项桥接探针、温室实验和发包清单检查；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿，`v0.3.0` 对应 PR #1 CI [Run #51782966171](https://github.com/linbei566/timeline_engine/actions/runs/51782966171) 与三平台固定工具链全绿 [Run #51813168581](https://github.com/linbei566/timeline_engine/actions/runs/51813168581)，`v0.3.1` 对应双平台全绿 [Run #51940424045](https://github.com/linbei566/timeline_engine/actions/runs/51940424045)）。
 - `v0.1.0`～`v0.3.1` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Releases），并在全新空白工程通过 `moon add linbei566/timeline_engine@0.3.1` 完成洁净室验装。
 - **明确未自动化项**：`macos-latest` 因免费 runner 队列频繁超时被设为 `workflow_dispatch` 手动触发，未随每次 push 自动执行。
 
@@ -62,9 +108,9 @@ moon package --list
 
 ## 2. 多轮独立 AI 红队审计与实际防错效果
 
-本项目没有停留在“AI 生成即提交”，而是建立了 **“开发 → 外部独立 AI 克隆只读副本红队攻击 → 可执行复现探针 → 根治修复 → 固化为永久回归门禁”** 的闭环，累计经历 **15 轮独立只读红队审计 / 多模型联合终审**（跨不同模型、Windows/Linux 原生 GCC 与黑白盒形式化推演视角），共发现并永久封堵 **74+ 真实缺陷**：
+前 15 轮记录截至 v0.3.2 的审计。后续按发生顺序记录性能复核、独立审计和回归验证。带提交号的项目可定位到 Git 历史，其余条目链接到当前源码、回归测试和本地复测输出。
 
-| 轮次 | 审计来源与目标基线 | 发现的典型真实缺陷（摘录） | 根治提交 | 固化后的永久防回归检查 |
+| 轮次 | 复核来源与范围 | 问题或验证目标 | 修复位置与依据 | 防回归检查 |
 |---|---|---|---|---|
 | **第 1 轮** | 独立只读复核（基线 `4a737c6`，新增 13 项边界攻击用例，初始 12 项击穿） | 1. `ActionsFirst` 同分钟先事件后零耗时动作，读档后重排成先动作后事件<br>2. 动态产生的过去事件在读档时倒灌触发<br>3. `13:50` 封存/打赌跨越 `14:00` 公开，公开后被回锁或悬空未结算<br>4. 1 次穿越档在无限宿主读入后静默变无限<br>5. 绕过构造函数传 `{2020,2,30}`、小卖部进货 `65536*65536` 溢出免费进货、控制字符破坏 JSON | `63c53d0`<br>`40b5131`<br>`0e9ac38`<br>`3d0cbb6` | `engine_test.mbt` + `time_capsule_test.mbt` + `shop_ledger_test.mbt` + `check-bridge.mjs` Probe #1–#5、#8（最终复核 **13/13 全部闭环**） |
 | **第 2 轮** | 四子代理只读安全审计（基线 `0e160dd`，确认 8 个 P1 + 14 个 P2） | 1. 伪造存档 `after_minute_events=false` 绕过 `14:00` 公开截止<br>2. 存档偷改 `action_completion` 策略并丢弃宿主 `death_at` / `max_date`<br>3. 1 次额度宿主读无限 A 档被撤销成无限<br>4. `ApplyAtStart` 合法回跳动作中段后再行动，自己 `load()` 拒载<br>5. `prepare_action` 在活 `self.world` 上预检，被拒动作污染后续门控<br>6. 商店高定价 `1e9` 营收 `Int32` 回绕变负余额仍“经营健康”<br>7. `advance_seconds` / `SleepDays` / `WaitHours` / `next_seq` 32 位溢出<br>8. Windows `serve-web.mjs` `GET /..\web_bridge\moon.pkg` 目录穿越<br>9. 攻略 `::` 文本拼接碰撞、坏攻略卡死 UI、CI 漏检未跟踪 `.mbti` | `adf4c2e`<br>`ea0e9e3`<br>`b27a3d5`<br>`163827a` | 单元测试扩至 41 条 + `check-bridge.mjs` 扩至 11 项（debug & release 双验）+ CI `git status --porcelain --untracked-files=all` |
@@ -80,9 +126,40 @@ moon package --list
 | **第 12 轮（多模型纯静态形式化白盒复审 + 最终收口实测）** | ChatGPT（Codex）纯静态形式化推演 + Gemini 客户端二次盲区核验 + DeepSeek（Deepseek Harness）`2a83f00` 终审全量复跑（14/14 核心对抗 4 配置全绿 + 9/9 沙盒/持久层全绿 + 真实 Edge 4,600 层展开压测） | 核心 8 文件在 14 项极限对抗下实现 **0 P0 / 0 P1 / 0 P2 / 0 P3 满分清零**；连同白盒复审与终审实测一次性收口全部边界：<br>1. **核心 11 项（3 P1 + 6 P2 + 2 P3）**：`act()` 起点规范化 payload 与 `duration_minutes` 双幂等复验；`load()` 补齐 `ApplyAtStart` 最小回溯下界 `min_rewinds <= jumps_used`、`jumps_used == 0` 连续 `seq`/`next_seq` 与 `M: Eq` / 可选桶化 O(n) `memory_key` 记忆去重；失败写事务零遥测变更；5 类非高频只读 `W` 回调加速态深拷贝隔离且重放失败不置有效前沿；可组合 `max_events_per_minute` 单分钟预算护栏（加速/非加速/`load()` 三路严格等价）；`advance_seconds` 未满 1 分钟保留 `last_step_report()`；补齐 `history_epoch >= max_i32` 守卫<br>2. **前端与微沙盒最终收口（1 P1 + 1 P2 + 1 P3）**：`renderGuideTree()` 改为 O(1) 嵌套深度的扁平 `<ul class="guide-flat-list">` + 限幅缩进与深度徽标，彻底消除 Chromium Blink C++ 布局 4,600 层递归 `STATUS_STACK_OVERFLOW`（真 Edge 5,000 层展开实测 0 崩溃/0 报错）；`class_sandbox` 4 处截止判定收紧为 `w.capsule_status == Expired \|\| rec.completed_at >= deadline_seal_at`，封堵 `23:59` 同分钟 `DeadlineSeal` 后仍取消表白；全仓跟踪文件清零残留代称 | `27e1a1c`<br>`2a83f00`<br>`c88b06b`<br>`3262cc7` | 单元测试 **76/76**（4 配置全绿，0 警告）+ 桥接探针 **40/40**（含 `23:59` 同分钟截止回归）+ 14/14 独立核心对抗全绿 + 真 Edge 5,000 层攻略面板可见展开实测 0 崩溃/0 异常 |
 | **第 13 轮（v0.3.1 发布后三路独立盲审 + 顶配核心深审收口）** | 发布后三路独立盲审（Gemini 洁净室定向红队 + Gemini Linux 四后端盲审 + ChatGPT（Codex）`9dcec38` 核心深度审查与 172.5 MB 加强版跨版本对拍），均确认 **0 P0 / 0 P1** | 一次性根治 3 类高价值 P2 + 2 类 P3（100% 保持公开 API 与 `format_version=2` 兼容）：<br>1. **P2-1（消除 5,000 已触发事件下的 `O(N×E)` 退化）**：`world_snapshot()` / `observe()` 拆出纯世界快照路径，不再复制/丢弃 `fired_event_ids`；活前沿常驻 `fired_set` 并引入无拷贝 `FiredTracker` 增量试算层（失败直接丢弃、提交仅合并 `O(K)` 新增事件）——5,000 已触发事件下 1,000× `world_snapshot()` **`39.89 ms → 0.073 ms`（~546×）**、200× `act()` **`78.33 ms → 0.293 ms`（~267×）**，扩展至 50,000 已触发事件仍平直 `O(1)`<br>2. **P2-2（读档严格数学下界）**：统计全部两两不相交的行动序号缺口段并与 `ApplyAtStart` 时间重叠做逻辑或（杜绝双计误杀）；补齐 `max_date` 末日 `ApplyAtStart` 不可达中途态校验（精确放行单日 `ClampToOrigin` 且 `started_at == origin` 合法正例）以及单日不可跳故事 `jumps_used > 0` 拒绝<br>3. **P2-3 / P3 收口**：`observe()` 失败返回 `Err` 保持 `acceleration_stats()` 全字段零漂移；补清 `StoryRules.initial_world` 独立工厂、`view()`、`advance_seconds()` 亚分钟保留上次报告与 `AccelerationStats` 契约注释 | `83bdbf9` | 单元测试扩至 **79/79**（0 警告，`pkg.generated.mbti` 零破坏性差异）+ 桥接探针 **40/40** + 专项 5 考题（171,003 次合法档往返 0 误杀、50k 事件 `O(1)`、10k 步 485 ms 长流程 0 偏差）+ 双平台固定版本 CI [Run #51940424045](https://github.com/linbei566/timeline_engine/actions/runs/51940424045) 全绿 |
 | **第 14 轮（v0.3.2 直播记忆桶化去重与末日/锁时分读档收紧）** | ChatGPT（Codex）对 `v0.3.1`（`83bdbf9`）独立复核（0 P0 / 0 P1，确认 2 条伪造存档下界 P2 与 1 条万级记忆 `O(n²)` 查重优化） | 一次性根治（100% 向后兼容 `format_version=2`）：<br>1. **直播记忆可选桶化去重**：`TimelineEngine::start` / `try_start` 新增可选 `memory_key?`（与 `load()` 完全对称），引擎常驻 `memory_buckets`（与 Layer-2 同寿命、回溯不清空、读档单遍重建、保留插入顺序与哈希碰撞 `Eq` 精确兜底），同步接入 `time_capsule` 与 `class_sandbox`——良好键分布下 10,000 条独立记忆累计 `Eq` 比较次数由 **`49,995,000 → 0`**（重复查重 **`1`** 次）<br>2. **末日保留动作后序号缺口拦截**：按 `effective_time.date() == rules.max_date` 统一拦截 `ApplyAtStart` 与 `ApplyAtCompletion` 下不可达的内部/尾部缺口（精确保留单日 `ClampToOrigin` 且 `prev_eff == origin` 的合法对照）<br>3. **锁时分 2 次回溯下界**：首版覆盖 2 日边界（同边界序号缺口取 `max` 绝不双计） | `e8e17a4` | `v030_test.mbt`（扩至 **81/81**，0 警告）+ 114,002 次全 16 策略合法档往返 0 误杀 + 桥接探针 **40/40** + `cmd/verify` & `v0.2.2` 跨版本 SHA-256 一致 |
-| **第 15 轮（v0.3.2 四方联合黑白盒发布终审与证据链收口）** | 四组独立只读黑白盒联合终审（基线 `e8e17a4`，四方均确认 **0 P0 / 0 P1**，含跨版本 `v0.3.1` 逐字段差分、有界 BFS 状态空间枚举、3 种子 × 10,000 步长流程与 50,000 记忆压测） | 聚焦收口唯一核心边界与文档/证据一致性（严格冻结加速架构与存档协议）：<br>1. **多日 `ApplyAtStart` 2 次回溯下界推广**：三组测试分别通过 3/4/5 日故事独立复现 `last_day - 1` 过窄问题，现推广为 `prev_end_day == last_day && prev_start_day < last_day && target_day == prev_start_day && target_tod < prev_end_tod && !can_clamp_retain`（独立反证确认为精确必要条件，同时验证“提前等待 1 跳到达次日”合法正例 0 误杀）<br>2. **复杂度与契约透明化**：在 `engine.mbt`/`save_load.mbt`/`README.md`/`docs/DESIGN.md` 明确 `memory_key` 期望 `O(1)` vs 桶最坏 `O(B)` / 全碰撞 `O(M²)` 及稳定纯函数与 `load()` 重传契约；分列关闭/开启检查点 `O((W+E)/I)` 均摊复制成本；明确存档校验为必要条件筛查而非完整可达性证明<br>3. **发布卫生与真冻结证据链**：新增 `CHANGELOG.md` 与 `.moonignore`（排除 `AGENTS.md`）；在干净冻结提交 `6cbba19` 上重跑生成全部 `docs/evidence/*.log` | `6cbba19`<br>（证据同步随后续提交落盘） | `v030_test.mbt` 扩至 **82/82**（含 3/4/5 日边界、等待 1 跳正例、0001/9999 极限日、同边界/多边界与全 16 策略适用性）+ `pkg.generated.mbti` 零变化 + 桥接探针 **40/40** + `6cbba19` 原始证据全绿 |
+| **第 15 轮（v0.3.2 四方联合黑白盒发布终审与证据链收口）** | 四组独立只读黑白盒联合终审（基线 `e8e17a4`，四方均确认 **0 P0 / 0 P1**，含跨版本 `v0.3.1` 逐字段差分、有界 BFS 状态空间枚举、3 种子 × 10,000 步长流程与 50,000 记忆压测） | 聚焦收口唯一核心边界与文档/证据一致性（严格冻结加速架构与存档协议）：<br>1. **多日 `ApplyAtStart` 2 次回溯下界推广**：三组测试分别通过 3/4/5 日故事独立复现 `last_day - 1` 过窄问题，现推广为 `prev_end_day == last_day && prev_start_day < last_day && target_day == prev_start_day && target_tod < prev_end_tod && !can_clamp_retain`（独立反证确认为精确必要条件，同时验证“提前等待 1 跳到达次日”合法正例 0 误杀）<br>2. **复杂度与契约透明化**：在 `engine.mbt`/`save_load.mbt`/`README.md`/`docs/DESIGN.md` 明确 `memory_key` 期望 `O(1)` vs 桶最坏 `O(B)` / 全碰撞 `O(M²)` 及稳定纯函数与 `load()` 重传契约；分列关闭/开启检查点 `O((W+E)/I)` 均摊复制成本；明确存档校验为必要条件筛查而非完整可达性证明<br>3. **发布卫生与真冻结证据链**：新增 `CHANGELOG.md` 与 `.moonignore`（排除 `AGENTS.md`）；在干净冻结提交 `6cbba19` 上重跑当时的三份基准与验证日志 | `6cbba19`<br>（证据同步随后续提交落盘） | `v030_test.mbt` 扩至 **82/82**（含 3/4/5 日边界、等待 1 跳正例、0001/9999 极限日、同边界/多边界与全 16 策略适用性）+ `pkg.generated.mbti` 零变化 + 桥接探针 **40/40** + `6cbba19` 原始证据全绿 |
+| **第 16 轮 · v0.4.0** | 大幅回拨性能复核，基线 `82e56a5` | 24,000 条事件只留 144 条，仍逐个删除 23,856 个索引项。 | [`1e1732d`](https://github.com/linbei566/timeline_engine/commit/1e1732d852841f92f0b9c42dbf5f5b1812aad7f2) 按较短一侧更新索引。 | [深浅回拨](../deep_rewind_test.mbt)验证再次触发和读档。[同目标基准](rewind-benchmark.md)中，单次深回拨中位数由 13.338 ms 降至 1.250 ms。 |
+| **第 17 轮 · v0.5.0 初审** | Gemini 独立审计开发版，Codex 复现 | 超预算快照挤掉旧缓存，分支预先深拷贝世界，版本不变时多查日程。 | [检查点与分支修复](#检查点与分支修复) | 同组 14 项测试由 **9 项通过增至 14 项通过**。[复测输出](evidence/release-guards-v050.log) |
+| **第 18 轮 · v0.5.0 终审** | DeepSeek 独立审计首份候选 ZIP，Codex 复现 | 解压后自检失败，工作区可能复制过期网页文件，双预算返回值取决于是否还有兄弟分支。 | [候选包与搜索修复](#候选包与搜索修复) | [真实 ZIP 回归](../scripts/check-archive.mjs)通过。搜索专项由 **5/7 增至 7/7**。 |
+| **第 19 轮 · 迷宫与温室** | 逐层推演交叉验证，单独统计 | 检查相同位置不同持钥状态是否误合并、首次抵达是否提前停止、关闸同分钟是否误放行。 | [独立对照](#多分支推演验证)通过。另统一了两个接口的双预算优先级。 | [18 组地图、78 次路径回放及 62 个温室结果](evidence/simulation.log)均通过。 |
 
-**闭环实效总结**：每一类被 AI 红队揭露的真实缺陷，都没有停留在“口头修复”，而是全部转化为自动化单元测试或 `check-bridge.mjs` 探针进入 CI 门禁，确保后续任何改动都不会让已修漏洞复发。
+### 检查点与分支修复
+
+**第 17 轮**用修复后的同一组 JS Release 测试分别运行初审源码和修复版。旧代码通过 9/14，失败的 5 个用例中有 4 个涉及检查点、1 个涉及动态日程。修正后通过 14/14。下表同时记录独立审计提出的接口和验证改进。
+
+| 触发条件与原表现 | 改动 | 回归依据 |
+|---|---|---|
+| **固定间隔超预算**。预算 4，已有两份各占 2 的检查点。再提交一份估值为 5 的候选，已有快照从 2 份降至 0 份。 | [冻结逻辑](../acceleration.mbt)对两种保存模式都先比较单份估值和总预算。超限直接跳过，不触发淘汰。 | [预算回归](../adaptive_checkpoint_test.mbt)断言仍有 2 份、占 4 单位，随后回到两个时刻都命中。 |
+| **创建分支重复拷贝**。有历史时，默认配置会在分支创建时立即冻结一次，带估算器时还要额外拷贝。 | [分支初始化](../branch.mbt)只接管隔离后的世界，两个间隔从分支起点重新计数。读档后显式启用加速仍可建立首个检查点。 | 有效加速前沿下，每次创建分支从 2 或 3 次世界克隆降至 **1 次**，估算 0 次。[340 步推演](planning.md#推演成本)在默认配置下从 2,213 次降至 1,957 次。 |
+| **关闭自适应后误淘汰**。第 30、35、40、60 个事件各有快照，行动数都为零。切回固定间隔再写入，最远的第 30 个事件快照先被淘汰。 | [淘汰算法](../acceleration.mbt)识别没有新增行动的区间，将事件数纳入间距，优先移除更密集的第 35 个事件快照。 | [切换策略测试](../adaptive_checkpoint_test.mbt)依次回到第 35 和第 30 分钟，命中从 1 次增至 2 次，重放事件由 30 次降至 5 次。 |
+| **行动完成后重复查询**。启用加速、同分钟先结算事件且日程版本不变时，一次 `act(1)` 调用两次日程回调。 | [行动结算](../engine.mbt)复用[同一次扫描](../schedule.mbt)。版本改变或尚未验证时仍检查全部 ID，包括窗口外的冲突。 | [动态窗口测试](../dynamic_windows_test.mbt)断言稳定版本只查询 1 次，同时验证改期、冲突回滚和零时长行动。 |
+| **分页世界难以比较和调试**。含分页数组的外部世界不能直接派生 `Eq`、`Debug`。 | [分页数组](../paged_array.mbt)补充按值比较、调试输出、快照迭代和数组导出。共享页可跳过逐项比较。 | [外部接口测试](../paged_array_test.mbt)覆盖不同页尺寸、部分尾页、迭代时写入与可变元素隔离。前提见[使用说明](paged-world.md)。 |
+
+另有两项容易误读的行为。其一，`search_plan` 从新分支开始，根节点的 `history_epoch` 为 0，路径内部才累计回拨次数。[测试](../planning_test.mbt)明确了这个约定。其二，关闭检查点或只测标量世界会低估克隆成本。[分支基准](scheduling.md#分支复制的实际成本)同时测间隔 0、默认间隔 32 和首次写入。[推演基准](planning.md#推演成本)保留了短历史、大型平铺世界启用加速后更慢的对照。
+
+初审还发现构建产物进入源码包。项目在根目录的 `.moonignore` 中排除 `web/gen/`，并统一版本、两份 README、变更记录和验证程序横幅。[打包检查](../scripts/check-package.mjs)验证版本和文件清单。下一轮用实际 ZIP 测试后，发现仅有仓库根目录的排除规则仍然不够。
+
+### 候选包与搜索修复
+
+**第 18 轮**将同一组检查分别用于首份候选和修正后的源码。两份候选均标记为 v0.5.0。首份 ZIP 的 SHA-256 前 12 位为 `05bf4e24ab60`。在原仓库内自检通过的版本，解压后仍可能失败。
+
+| 编号与复现方式 | 原因和修复 | 修复后的判定 |
+|---|---|---|
+| **P1-1 · 解压后自检**。解压首份 ZIP，构建网页，再执行 `node scripts/check-package.mjs`，出现 `Unexpected package file: web/gen/web_bridge.js`。 | 原 ZIP 本身未夹带这个文件。它也没有根目录的 `.moonignore`，所以再次打包会包含刚生成的 JS。[构建脚本](../scripts/build-web.mjs)在生成目录中补建缺失的忽略规则，保留用户已有配置。 | [解压重建测试](../scripts/check-archive.mjs)从真实 ZIP 构建网页并重新打包。文件清单仍排除 `web/gen/`，桥接与温室检查通过。 |
+| **P2-1 · 两种预算同时用尽**。仍有候选时，将深度和步数都设为 0 或都设为 1。没有兄弟分支时返回 `DepthLimit`，有兄弟分支时可能返回 `StepLimit`。 | [搜索循环](../planning.mbt)在最后一个栈帧弹出后也检查被截断的选择。若仍有未探索选项且步数耗尽，统一返回 `StepLimit`。 | [搜索边界测试](../planning_test.mbt)旧代码 5/7，修复后 7/7。最后一步达标仍是 `Found`，全部选项确实走完仍是 `Exhausted`。 |
+| **P2-2 · 工作区网页构建**。将源码作为 `moon.work` 成员。新目录找不到产物，留有旧文件时还可能错误复制旧版。 | [构建脚本](../scripts/build-web.mjs)读取本次构建返回的 JSON，按完整包名和 JS 后端匹配唯一产物，使用编译器报告的绝对路径。 | [工作区回归](../scripts/check-archive.mjs)先验证全新 Debug 构建，再向旧位置写入会抛错的文件。Release 输出须与当次编译产物逐字节相同。 |
+| **P3-1 · 本地依赖声明**。工作区已列出两个成员，应用仍无法导入库。 | [接入说明](../README.md#用本地-zip-接入)补上消费方 `moon.mod` 的版本依赖，并区分工作区成员、模块依赖和包导入。 | [源码包测试](../scripts/check-archive.mjs)直接从包内 README 提取四段配置与测试代码，创建独立项目并编译运行。 |
+
+独立终审报告另记录了 112,640 步多分支差分、约 4,420 次搜索结果对照和 5,120 次合法存档往返。这些是外部审计工作量，不计入本仓库的单元测试总数。当前可复跑的检查和结果见[专项复测日志](evidence/release-guards-v050.log)。
 
 ---
 

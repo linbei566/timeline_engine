@@ -132,6 +132,25 @@ test "fork and diff isolate mutable worlds, payloads and colliding memory bucket
   )
   a.enable_acceleration(@timeline_engine.AccelerationOptions::new(clone_log))
   ignore(a.act(["start"]).unwrap())
+  let offered = ["test"]
+  let plan = a
+    .search_plan(
+      fn(_, w) {
+        if w.length() == 2 {
+          Reached
+        } else {
+          Choices([Act(offered)])
+        }
+      },
+      max_steps=1,
+      max_depth=1,
+    )
+    .unwrap()
+  offered[0] = "changed"
+  let trial = a.try_plan(plan.steps).unwrap()
+  assert_eq(trial.world_snapshot(), ["start", "test"])
+  assert_eq(trial.memories_snapshot(), [["start"], ["test"]])
+  assert_eq(a.memories_snapshot(), [["start"]])
   let b = a.fork().unwrap()
   ignore(a.act(["left"]).unwrap())
   ignore(b.act(["start"]).unwrap())
@@ -177,4 +196,114 @@ test "diff rejects incompatible stories and time contracts before replay" {
     ] {
     assert_true(a.diff(other) is Err(SaveVersionMismatch(_)))
   }
+}
+
+///|
+test "multi-generation forks detach actions, event indices and memory buckets independently" {
+  let t = @timeline_engine.GameTime::parse("2026-07-01 08:00").unwrap()
+  let at = fn(n : Int64) { t.try_add_minutes(n).unwrap() }
+  let events : Array[@timeline_engine.ScheduledEvent[ToyEvent]] = Array::makei(
+    12,
+    fn(i) {
+      { id: i.to_string(), at: at(i.to_int64() + 1L), payload: Ping("tick"), }
+    },
+  )
+  let r = {
+    ..make_toy_rules(t, t.date(), []),
+    observe_world: fn(_, _, _) {
+      Ok({ fact_id: "peek", summary: "", memories: [Remembered("seen")], })
+    },
+  }
+  for accelerated in [true, false] {
+    let key = Some(fn(_ : ToyMemory) { "collisions" })
+    let a = @timeline_engine.TimelineEngine::start(
+      r,
+      static_events=events,
+      minute_jumps=true,
+      memory_key=key,
+    )
+    let options = @timeline_engine.AccelerationOptions::new(
+      clone_toy_world,
+      checkpoint_interval=2,
+    )
+    if accelerated {
+      a.enable_acceleration(options)
+    }
+    for i = 0; i < 8; i = i + 1 {
+      ignore(a.act(DoWork(i.to_string(), 1)).unwrap())
+    }
+    let before = a.save()
+    let b = a.fork().unwrap()
+    let c = b.fork().unwrap()
+    let d = c.fork().unwrap()
+    // The writer here is the original owner; its own checkpoint replays one event.
+    ignore(a.jump_to_time(at(7L)).unwrap())
+    assert_eq(b.save(), before)
+    assert_eq(b.fired_events_snapshot().length(), 8)
+    ignore(b.advance_minutes(2).unwrap())
+    ignore(b.observe(Peek).unwrap())
+    assert_eq(b.memory_count(), 9)
+    assert_eq(c.save(), before)
+    assert_eq(c.fired_events_snapshot().length(), 8)
+    // A zero-minute write detaches actions but must leave event ownership intact.
+    ignore(c.act(DoWork("seen", 0)).unwrap())
+    assert_eq(c.memory_count(), 9)
+    ignore(c.act(DoWork("c", 1)).unwrap())
+    assert_eq(d.save(), before)
+    assert_eq(d.fired_events_snapshot().length(), 8)
+    d.disable_acceleration()
+    d.enable_acceleration(options)
+    ignore(d.jump_to_time(at(1L)).unwrap())
+    ignore(d.act(DoWork("d", 2)).unwrap())
+    assert_eq(a.act(DoWork("seen", 1)).unwrap().added_memories, [
+      Remembered("seen"),
+    ])
+    assert_eq(a.fired_events_snapshot().length(), 8)
+    assert_eq(b.fired_events_snapshot().length(), 10)
+    assert_eq(c.fired_events_snapshot().length(), 9)
+    assert_eq(d.fired_events_snapshot().length(), 3)
+    for branch in [a, b, c, d] {
+      let loaded = @timeline_engine.TimelineEngine::load(
+        r,
+        branch.save(),
+        static_events=events,
+        minute_jumps=true,
+        memory_key=key,
+      ).unwrap()
+      assert_eq(branch.view(), loaded.view())
+      assert_eq(
+        branch.advance_minutes(1).unwrap(),
+        loaded.advance_minutes(1).unwrap(),
+      )
+      assert_eq(branch.view(), loaded.view())
+    }
+  }
+}
+
+///|
+test "writing a fork never recomputes keys for existing memories" {
+  let t = @timeline_engine.GameTime::parse("2026-07-01 08:00").unwrap()
+  let mut calls = 0
+  let eng = @timeline_engine.TimelineEngine::start(
+    make_toy_rules(t, t.date(), []),
+    memory_key=Some(fn(_) {
+      calls += 1
+      "collision"
+    }),
+  )
+  eng.enable_acceleration(
+    @timeline_engine.AccelerationOptions::new(clone_toy_world),
+  )
+  for i in 0..<32 {
+    ignore(eng.act(DoWork(i.to_string(), 1)).unwrap())
+  }
+  calls = 0
+  let child = eng.fork().unwrap()
+  assert_eq(calls, 0)
+  assert_eq(child.act(DoWork("0", 1)).unwrap().added_memories, [])
+  assert_eq(calls, 1)
+  assert_eq(child.act(DoWork("x", 1)).unwrap().added_memories, [Remembered("x")])
+  assert_eq(calls, 2)
+  assert_eq(eng.act(DoWork("x", 1)).unwrap().added_memories, [Remembered("x")])
+  assert_eq(calls, 3)
 }

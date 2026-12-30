@@ -1,4 +1,6 @@
 import {
+  "linbei566/timeline_engine/simulation" @sim,
+  "linbei566/timeline_engine/examples/maze",
   "linbei566/timeline_engine/examples/greenhouse" @gh,
   "linbei566/timeline_engine" @engine,
   "linbei566/timeline_engine/examples/time_capsule" @tc,

@@ -442,6 +442,9 @@ priv struct AccelCache[W] {
   frontier : FrontierState[W]
   mut checkpoints : Array[FrozenCheckpoint[W]]
   mut actions_since_checkpoint : Int32
+  mut checkpoint_work_limit : Int32?
+  // Number of actions + fired events at the last checkpoint attempt.
+  mut checkpoint_work_base : Int64
   mut frontier_hits : Int32
   mut checkpoint_hits : Int32
   mut full_replays : Int32
@@ -492,10 +495,15 @@ struct TimelineEngine[W, A, E, M, O] {
   mut world_watermark_min : Int64
   mut world_trusted_for_frontier : Bool
   mut next_seq : Int32
-  active_actions : Array[ActionRecord[A]]
+  // Fork only marks owned containers shared. A writer detaches each
+  // history independently, after validation and before mutating it.
+  mut shared_actions : Bool
+  mut shared_fired : Bool
+  mut shared_memories : Bool
+  mut active_actions : Array[ActionRecord[A]]
   mut fired_event_ids : Array[String]
-  memories : Array[M]
-  memory_buckets : Map[String, Array[M]]?
+  mut memories : Array[M]
+  mut memory_buckets : Map[String, @list.List[Int32]]?
   mut jumps_used : Int32
   mut last_report : StepReport[A, M]?
   mut history_epoch : Int32

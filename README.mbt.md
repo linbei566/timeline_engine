@@ -6,11 +6,38 @@ It is designed for time-travel narrative games, multi-day life simulations, and 
 
 > **Deep-Dive Docs**: [Architecture, Core Techniques & Trade-offs (`docs/DESIGN.md`)](docs/DESIGN.md) · [Verification Harness, Multi-Round AI Red-Team Log & Benchmarks (`docs/VERIFICATION.md`)](docs/VERIFICATION.md)
 
-**MoonBit 黑客松** · [申报目标、交付对照与三个场景的验收结果](#hackathon-deliverables)
+**MoonBit 黑客松** · [三个申报场景与两个扩展示例](#hackathon-deliverables) · [推演接口](docs/simulation.md) · [验证方法与结果](docs/VERIFICATION.md#多分支推演验证) · [审计发现与修复](#审计发现与修复)
+
+## 流光迷宫 · 多分支推演
+
+**第 118 分钟，第一条路线穿过出口。第 119 分钟，闸门关闭。** 另一条路线仍在探索，直到第 144 分钟才抵达。同一个出口，一条通过，一条超时。
+
+![限时闸门实机回放。光线在岔路分裂，西侧路线赶在关闸前通过，北侧路线超时](docs/maze-wave.gif)
+
+用种子 **2130**，选择 **大型（65 × 39）→ 限时闸门**，保留自动关闸时间。点击「跑完」，拖动右侧曲线回看第 118 分钟，再点「单步」。把关闸时间改为 **118**，第一条路线也会被挡住，因为同一分钟先关闸，再移动。
+
+| 在演示中试一试 | 验证的引擎行为 |
+|---|---|
+| 切到「钥匙迷局」，点同一格的两段历史 | 持钥状态参与合并判断。走回同一个位置，携带钥匙的分支仍能继续 |
+| 切到[巨型地图](docs/maze-preview.png)，点出口记录 | 6,161 格地图上的路线按父节点还原，其他分支继续独立推进 |
+| 从「玩法说明」进入温室，切换同分钟顺序 | 同一套 [MoonBit 推演模块](simulation/simulation.mbt) 在温室保留全部 31 个开阀时刻。先完成开阀时，最晚可行时间从 11:54 推迟到 11:55 |
+
+### 本地试玩
+
+v0.5.0 内含独立的 [`simulation` 包](docs/simulation.md)、流光迷宫和温室实验。两个示例共用逐层推演接口。使用 MoonBit CLI 和 Node.js 18+ 在解压后的根目录运行两条命令。
+
+```sh
+node scripts/build-web.mjs --release
+node scripts/export-maze.mjs
+```
+
+双击生成的 `_build/maze-demo.html` 即可离线体验迷宫和温室。也可执行 `node scripts/serve-web.mjs`，在浏览器打开[迷宫](http://127.0.0.1:4173/maze.html)或[温室](http://127.0.0.1:4173/lab.html)。
+
+[操作说明](docs/maze.md) · [地图与游戏规则](examples/maze/movement.mbt) · [独立搜索对照](scripts/check-maze.mjs) · [验证输出](docs/evidence/simulation.log)
 
 ### 温室时间线实验室 · 源码版
 
-同一棵植物，分支 A 在 11:55 开始浇水，分支 B 提早 1 分钟。点选一条分支，拖动时钟，预览会撤销哪些行动，再试着改变结果。页面直接调用 MoonBit 引擎，可对照两条独立历史，也能在本机实测一万次行动。
+同一棵植物，分支 A 在 11:55 开始浇水，分支 B 提早 1 分钟。点选一条分支，拖动时钟，预览会撤销哪些行动，再试着改变结果。展开「推演最晚开阀时间」，切换同一分钟的结算顺序，观察引擎如何找到可行路径和第一处事件差异。实验在独立会话运行，不会改写 A、B。
 
 ```sh
 node scripts/build-web.mjs --release
@@ -18,7 +45,16 @@ node scripts/serve-web.mjs
 # http://127.0.0.1:4173/lab.html
 ```
 
-![Greenhouse timeline debugger showing a one-minute fork](docs/lab-preview.png)
+The source package excludes `web/gen/`. Run the build command above before serving the demos.
+
+<details>
+<summary>查看温室实机截图和 31 个开阀时刻</summary>
+
+![温室逐分钟开阀对照。先结算湿度时，25 个时刻能存活，6 个时刻会枯萎](docs/lab-preview.png)
+
+</details>
+
+[推演与事件追踪](docs/planning.md) · [分支写时复制](docs/scheduling.md#分支复制的实际成本) · [分页世界](docs/paged-world.md) · [按工作量保存检查点](docs/adaptive-checkpoints.md) · [动态事件](docs/dynamic-windows.md)
 
 [周期调度与分支接口](docs/scheduling.md) · [MoonBit 演示代码](web_bridge/lab.mbt) · [原班级沙盒预览](docs/demo-preview.png)
 
@@ -26,10 +62,69 @@ node scripts/serve-web.mjs
 
 ## Install & Quick Start
 
-Add the package from [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine):
+### 用本地 ZIP 接入
+
+本地开发可以直接使用解压包。把源码解压到 `engine/`，确保 `engine/moon.mod` 存在。将应用放在同级的 `consumer/` 目录。以下示例中的 `moon.work` 放在两个目录的共同上级。
+
+```text
+project/
+├── moon.work
+├── engine/
+│   └── moon.mod
+└── consumer/
+    ├── moon.mod
+    ├── moon.pkg
+    └── smoke_test.mbt
+```
+
+工作区的 `moon.work` 列出两个成员。
+
+```text
+members = ["engine", "consumer"]
+```
+
+应用的 `consumer/moon.mod` 仍要声明依赖及版本。已有项目保留自己的模块名，把依赖添加到现有的 `import` 列表即可。
+
+```text
+name = "example/consumer"
+import { "linbei566/timeline_engine@0.5.0", }
+```
+
+在 `consumer/moon.pkg` 导入包。这个例子仅在测试中使用它，业务代码也需要时去掉末尾的 `for "test"`。
+
+```text
+import { "linbei566/timeline_engine" @engine, } for "test"
+```
+
+将下面的测试存为 `consumer/smoke_test.mbt`，进入 `consumer/` 执行 `moon test smoke_test.mbt --target js`。
+
+```moonbit nocheck
+///|
+test "local package" {
+  assert_eq(@engine.PagedArray::makei(2, i => i).to_array(), [0, 1])
+}
+```
+
+### 从源码重建网页
+
+在 `engine/` 中运行以下命令。独立解压和作为 `moon.work` 成员时使用相同的命令。
+
+```sh
+node scripts/build-web.mjs --release
+node scripts/check-lab.mjs
+node scripts/check-maze.mjs
+node scripts/export-maze.mjs
+node scripts/check-package.mjs
+```
+
+构建脚本从本次编译的产物清单定位网页桥接文件。在生成目录中创建缺失的 `web/gen/.moonignore`，避免再次打包时夹带网页产物。已有的自定义忽略规则会原样保留。
+
+### Registry installation
+
+Run the examples directly from a source checkout. To install the library, check [available Mooncakes versions](https://mooncakes.io/docs/linbei566/timeline_engine) and select the release you need. For v0.5.0 use the following command once the version is available.
 
 ```bash
-moon add linbei566/timeline_engine@0.4.0
+moon add linbei566/timeline_engine@0.5.0
 ```
 
 Import `"linbei566/timeline_engine"` in your `moon.pkg` and plug any pure domain state into `StoryRules` (with optional `v0.3.0` immutable `static_events` and `v0.2.0` opt-in Frontier + Checkpoint acceleration):
@@ -142,6 +237,19 @@ test "quick start: rewind and rewrite causality" {
 
 ---
 
+## Explore multiple timelines (v0.5.0)
+
+Import `"linbei566/timeline_engine/simulation" @sim` in your `moon.pkg` for stepwise breadth-first exploration. The base package works independently. Each call to `step()` advances one layer of choices, so you can pause between layers, inspect outcomes, and reconstruct a path. One layer represents one operation. Its duration depends on the host rules.
+
+- [Simulation API and example](docs/simulation.md) · [Maze rules](examples/maze/movement.mbt) · [Greenhouse comparison](web_bridge/lab_search.mbt)
+- Use a state key only when merging equal keys preserves the question you want to answer. The maze keeps the first arrival per state. The greenhouse retains every start time.
+
+## Counterfactual plans and event traces (v0.5.0)
+
+- `search_plan(decide, max_steps=..., max_depth=...)` explores choices in host order. A found plan can be replayed with `try_plan(steps)` on an isolated branch. A budget cutoff and an exhausted candidate tree have separate results.
+- `trace_events()` reconstructs events on demand. `first_event_difference(other)` finds the first difference in ID, time or summary, even if both branches fired exactly the same IDs. [Greenhouse implementation](web_bridge/lab_search.mbt)
+- Forks share immutable histories until a write. `PagedArray[T]` supports large worlds with local edits. `set_checkpoint_work_limit(Some(64))` counts both actions and events after enabling acceleration. Existing save format and default checkpoint cadence still apply.
+
 ## Lazy schedules and independent branches (v0.4.0)
 
 Pass `recurring_rules=[rule]` at start and load to seek directly to the first eligible occurrence. Use `dynamic_revision=Some(key)` only when equal keys guarantee an unchanged dynamic schedule, including payloads. Leaving the key out keeps the default re-query after every transition.
@@ -198,7 +306,7 @@ fn preview_example(
 | **Layer 3: Cross-Save Guide** | Witnessed branches & parent-child paths | Managed by host outside engine; accumulates forever | Never overwritten by loading old saves; engine rules never read it |
 
 ### Key Guarantees
-- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `static_events.mbt`, `recurrence.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `jump.mbt`, `save_load.mbt`, `schedule.mbt`, `recurrence_seek.mbt`, `branch.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
+- **Pure Core, Zero Domain Hardcoding**: Root package (`calendar.mbt`, `types.mbt`, `static_events.mbt`, `recurrence.mbt`, `replay.mbt`, `acceleration.mbt`, `engine.mbt`, `jump.mbt`, `save_load.mbt`, `schedule.mbt`, `recurrence_seek.mbt`, `branch.mbt`, `planning.mbt`, `paged_array.mbt`) knows only time, actions, scheduled events, memories, observations, and pluggable policies. Swapping story modules requires **0 changes** to core source.
 - **Compile-Time Encapsulation & O(1) Gregorian Calendar (`v0.3.0`)**: `TimelineEngine` is a fully opaque type (no external field mutation backdoors; read state via `clock_status()`, `world_snapshot()`, `memories_snapshot()`, `rules_meta()`, `recent_actions()`, `actions_since()`, `view()`). `CalendarDate` and `GameTime` are read-only `pub struct`s (field reads & pattern matching allowed; external construction must go through validated `new` / `parse` / `try_*` APIs). Includes O(1) `CalendarDate::weekday()` / `GameTime::weekday()` (`Mon..Sun`), `GameTime::try_add_days()`, and optional `clone_action` / `clone_event` / `clone_memory` hooks on `start` / `try_start` / `load` for full deep-clone isolation whenever `A`/`E`/`M` embed mutable containers.
 - **High-Density Static Event Index & 2-Way Dynamic Merge (`v0.3.0`)**: Pass immutable fixed schedules via `static_events=` to `start` / `try_start` / `load` (`O(E log E)` build, `O(log E + K)` window lookup via sorted array + binary search) while keeping genuinely cancellable / world-dependent events in `rules.scheduled_events(world)`. Enforces three causal iron laws: (1) **never batch** static + dynamic events (by default the dynamic source is re-queried after every single applied event; same-minute tie-breaking uses MoonBit's `String::compare` shortlex order consistently across static and dynamic sources for full `v0.2.2` compatibility), (2) **reject any static/dynamic ID collision** (`Err(EventIdConflict(_))`) atomically at `start`/`try_start`, `act()` commit, and event stepping, and (3) **never persist cursors in `SaveData`** (ephemeral cursors always reconstruct from `Int64` epoch-minute watermark + `fired_set`).
 - **Pure Standalone Recurrence Helper (`v0.3.0`, `recurrence.mbt`)**: Declaratively expand `Daily`, `EveryNDays(n)` (phase-anchored), `Weekly(days)`, and non-drifting `Monthly(day, Skip | ClampToMonthEnd)` (e.g., Jan 31 → Feb 28/29 → Mar 31) into deterministic `ScheduledEvent[E]` lists with explicit `max_events` budget protection (`Err(RecurrenceBudgetExceeded(_))`, never silent truncation).
@@ -239,6 +347,15 @@ fn preview_example(
 
 ## Hackathon Deliverables
 
+### 审计发现与修复
+
+| 独立复核 | 发现的问题 | 修复及回归证据 |
+|---|---|---|
+| Gemini | 超预算快照清空旧缓存，分支创建时重复拷贝，日程版本不变仍重复查询 | [先核预算、按需冻结、复用日程](docs/VERIFICATION.md#检查点与分支修复)。同组测试由 9/14 提升到 14/14 |
+| DeepSeek | ZIP 解压后自检失败，工作区可能复制旧文件，搜索双预算的返回值不一致 | [实包回归与搜索边界修复](docs/VERIFICATION.md#候选包与搜索修复)。搜索由 5/7 提升到 7/7，解压后按 README 接入并重新打包通过 |
+
+[运行输出](docs/evidence/release-guards-v050.log) · [历次复核与提交索引](docs/evidence/audit-trace.md)
+
 ### 申报目标与实际交付
 
 本项目申报 MoonBit 工具库方向。三个申报场景共用同一套时间线引擎，剧情、经营规则和结算条件都在示例模块中定义。
@@ -250,7 +367,7 @@ fn preview_example(
 | 回溯与三层数据隔离 | 回溯时截断失效行动并重算世界，角色保留本次人生的记忆。网页端单独保存跨档攻略，读档不会覆盖它。 | [引擎](engine.mbt) · [攻略存储](web/guide_store.js) · [跨档测试](scripts/check-bridge.mjs) |
 | 操作失败时原子回滚 | 改日期或执行耗时行动时先试算。若规则拒绝操作，时钟、世界和跳转次数保持不变。 | [事务实现](engine.mbt) · [回滚测试](engine_test.mbt) |
 | 存档读写与历史复核 | 读档时核对版本、跳转配额和策略，重放行动并检查历史约束。校验只覆盖部分可证明不可达的状态。 | [读档校验](save_load.mbt) · [边界测试](v030_test.mbt) |
-| 网页接入、自动化验证与发包 | 网页通过 JS ESM 调用 MoonBit。CI 在多个后端运行测试，开发者可从 mooncakes.io 安装核心库。 | [JS 桥接](web_bridge/bridge.mbt) · [CI](.github/workflows/stable_check.yml) · [安装包](https://mooncakes.io/docs/linbei566/timeline_engine) |
+| 网页接入、自动化验证与发包 | 网页通过 JS ESM 调用 MoonBit。CI 在多个后端运行测试，开发者可从 mooncakes.io 安装核心库。 | [JS 桥接](web_bridge/bridge.mbt) · [CI](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml) · [安装包](https://mooncakes.io/docs/linbei566/timeline_engine) |
 
 ### 三个申报场景的验收结果
 
@@ -260,15 +377,23 @@ fn preview_example(
 | [温室浇水](examples/greenhouse/greenhouse_test.mbt) | 第 1 天未开阀，跳到第 3 天，植物枯萎。 | 回到第 1 天开阀，再跳到第 3 天，植物存活。 |
 | [小卖部账本](examples/shop_ledger/shop_ledger_test.mbt) | 提价后未补货，第 10 天扣租后现金余额为 **−50**。 | 回到第 3 天调价并补货，同一结算期末现金余额为 **320**。 |
 
-**本轮新增** · [分钟跳转与只读预览](jump.mbt)支持在同一天内回拨。温室案例展示了开阀相差一分钟如何改变结局。[长历史基准](docs/rewind-benchmark.md)给出 12,000 条行动与 12,000 个事件下的实测和复现命令。
+**v0.5.0** · [温室推演](docs/planning.md)自动寻找最晚的开阀时间，定位首次出现不同结果的事件。还可用[分页快照](docs/paged-world.md)、[分支复制](docs/scheduling.md#分支复制的实际成本)和[按工作量保存检查点](docs/adaptive-checkpoints.md)降低试走和回拨开销。存档仍为 v2。
+
+**v0.4.0** · [分钟跳转与只读预览](jump.mbt)支持在同一天内回拨。温室案例展示了开阀相差一分钟如何改变结局。[长历史基准](docs/rewind-benchmark.md)给出 12,000 条行动与 12,000 个事件下的实测和复现命令。
 
 **申报范围外的扩展**包括[增量推进与回溯检查点](acceleration.mbt)、[静态事件索引](static_events.mbt)、[周期事件生成](recurrence.mbt)和[记忆分桶去重](replay.mbt)。第四个示例[班级沙盒](examples/class_sandbox/class_sandbox_test.mbt)演示了玩家如何通过聊天改变未来事件。可按[复现步骤](#reproducible-commands)运行测试和网页演示。
 
 ---
 
-## Verified Usage Scenarios (All 4 Implemented & Tested)
+### 第五个示例如何验证复用
 
-All four example modules live under `examples/` and plug into the exact same unmodified core library:
+[迷宫](examples/maze/movement.mbt)和[温室](web_bridge/lab_search.mbt)都调用 `@sim.start` 和 `step()`。迷宫按位置和持钥状态合并重复探索，到达出口时还区分进入方向。温室要逐项对比开阀时刻，因此保留每个候选。何时合并由示例决定，根包无需知道钥匙、阀门或植物的含义。
+
+在 [18 组迷宫测试](scripts/check-maze.mjs)中，独立的 JavaScript 广度优先搜索从通道数据重新计算最早抵达时间，逐层核对 MoonBit 输出。实测检查 72,273 个节点并回放 78 条路径。[温室测试](scripts/check-lab.mjs)另核对两种顺序下的 62 个结果。[复现方法与边界](docs/VERIFICATION.md#多分支推演验证)
+
+## Verified Usage Scenarios
+
+All five examples live under `examples/` and share the same timeline core.
 
 1. **High-Freedom 2012 Class Time Capsule Micro-Sandbox** (`examples/class_sandbox` — **Live Browser Demo**)
    - **Who uses it**: Narrative / time-loop / open-sandbox designers demonstrating emergent causality with zero quest rails.
@@ -287,13 +412,22 @@ All four example modules live under `examples/` and plug into the exact same unm
    - **Inputs**: Restocking, dynamic pricing, and `v0.3.0` `generate_recurring_events(Daily)` + `static_events` (10 daily sales + 2 rent dates = 12 static events).
    - **Verified results**: Over-pricing triggers Day-10 bankruptcy; rewinding to Day 3 recovers cashflow deterministically with bit-identical ledger replay.
 
+5. **Branching Maze** ([walkthrough](docs/maze.md))
+   - Each wave advances all live branches by one move. Merging preserves inventory and the direction of the final approach. Arrival records show the earliest outcome per retained state.
+   - On the 65 × 39 map with seed 2130, the two approaches arrive at minutes 118 and 144. Moving the gate closure from minute 119 to 118 changes the first outcome from success to timeout.
+
 ---
 
 ## Verification & Performance Snapshot
 
 Full reproducible methodology, commit-anchored audit trace, raw logs, and detailed benchmark tables live in [`docs/VERIFICATION.md`](docs/VERIFICATION.md) and [`docs/evidence/audit-trace.md`](docs/evidence/audit-trace.md).
 
-- **Released v0.3.2 multi-target test suite**: **82/82** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in pinned-toolchain Linux/Windows/macOS CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, optional bucket-indexed `memory_key` deduplication (expected `O(1)` under good key distribution, exact `Eq` collision fallback) across `start`/`try_start`/`load`/`act`/`observe`, uniform read-only `W` callback isolation & deferred failed-transaction telemetry (including failed `observe()`), mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, disjoint sequence-gap / `ApplyAtStart` / multi-day locked-HH:MM (2/3/4/5-day + waiting 1-jump controls) / `max_date` / single-day necessary-condition screening & duplicate-memory save checks, `StepReport` array isolation, `FiredTracker` copy-free Frontier delta overlay, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
+- **v0.5.0** — 152/152 tests passed in both Debug and Release on JS, Wasm and Wasm-GC. This includes 141 base tests, six simulation tests and five maze tests. [Replay the maze and greenhouse checks](docs/VERIFICATION.md#多分支推演验证).
+- **Native** passed type checking only on this machine. The [verification notes](docs/VERIFICATION.md) cover the calendar oracle, replay comparisons against v0.2.2 and v0.4.0, browser checks and packaging.
+- **Default branch cost** — With a valid accelerated frontier, each new branch clones its world once. It starts without a checkpoint and measures new work from the split. [First-write measurements](docs/scheduling.md#分支复制的实际成本) include immediate writes as well as read-only forks.
+- **Search costs** — A short history and a large flat world can favor full replay over accelerated cloning. The [search benchmark](docs/planning.md#推演成本) includes both cases and the paged alternative.
+
+- **Historical v0.3.2 multi-target test suite**: **82/82** passing across `js`, `wasm`, and `wasm-gc` (and `native` verified in pinned-toolchain Linux/Windows/macOS CI & clean Debian/Ubuntu GCC environments) under `moon check --deny-warn` with 0 warnings — including Direction A whitebox calendar guards, optional deep-clone `A/E/M` isolation, optional bucket-indexed `memory_key` deduplication (expected `O(1)` under good key distribution, exact `Eq` collision fallback) across `start`/`try_start`/`load`/`act`/`observe`, uniform read-only `W` callback isolation & deferred failed-transaction telemetry (including failed `observe()`), mutating-estimator checkpoint isolation & fail-closed negative budget guards, Direction E2 zero-double-replay counter proofs, Direction B no-batching, runtime duplicate/collision rollback & optional `max_events_per_minute` termination guards, start/completion canonical payload & duration idempotency, disjoint sequence-gap / `ApplyAtStart` / multi-day locked-HH:MM (2/3/4/5-day + waiting 1-jump controls) / `max_date` / single-day necessary-condition screening & duplicate-memory save checks, `StepReport` array isolation, `FiredTracker` copy-free Frontier delta overlay, Direction C weekday & fail-fast recurrence tests, frozen `v0.2.2` save compatibility, raw unpaired UTF-16 surrogate decode & scalar synthesis guards, host-anchored sandbox load, and the **1,000-event 4-split 16-policy Random Event-Source Migration Differential Test** with random cache destruction.
 - **In-Repo Reproducible Exhaustive & Cross-Version Harnesses (with Raw Logs & CI Execution)**:
   - **All 3,652,059 Gregorian dates** (`0001-01-01` .. `9999-12-31`) + **4,096** random event-source migration scenarios (**262,144** steps + **8,192** E2 load checks across 16 policies × 64 seeds × 4 splits): **0 failures**, bit-identical FNV-1a checksums across `wasm-gc` and `js` — re-run via `moon run cmd/verify --target wasm-gc --release` ([raw log](docs/evidence/verify-harness.log)).
   - **768** cross-version scenarios (**49,152** steps) diffing frozen **`v0.2.2` (`a54ed04`)** directly against current `HEAD` + `StaticEventIndex`: **bit-for-bit identical SHA-256 transcripts** — re-run via `node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc` ([raw log](docs/evidence/cross-version-v022.log)).
@@ -324,7 +458,10 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 ├── replay.mbt                     # Shared event scan, monotonic minute watermark & load validator
 ├── schedule.mbt                   # Static, recurring & dynamic merge plus per-scan revision index
 ├── recurrence_seek.mbt            # Calendar seek without materializing skipped occurrences
-├── branch.mbt                     # Isolated session fork and typed TimelineDiff
+├── branch.mbt                     # Copy-on-write history, typed TimelineDiff and event traces
+├── simulation/                    # Independent, bounded breadth-first exploration
+├── planning.mbt                   # Bounded search and isolated plan execution
+├── paged_array.mbt                # Optional copy-on-write storage for large worlds
 ├── acceleration.mbt               # Opt-in Incremental Frontier (E2 zero-double-replay), bounded checkpoints & eviction
 ├── engine.mbt                     # Constructors, lightweight reads (clock_status/world_snapshot/memories_snapshot/rules_meta) & ops
 ├── jump.mbt                       # Transactional date and minute jumps, previews and prefix rewind
@@ -335,7 +472,7 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 ├── replay_wbtest.mbt              # Event prefix ownership and isolation
 ├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
-├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.4.0)
+├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.5.0)
 ├── docs/
 │   ├── DESIGN.md                  # Architecture, causality invariants, static-index iron laws, and explicit trade-offs
 │   ├── VERIFICATION.md            # Verification harness, multi-round AI red-team log, and benchmark tables
@@ -345,29 +482,39 @@ Full reproducible methodology, commit-anchored audit trace, raw logs, and detail
 │   ├── class_sandbox/             # Scenario 1: High-Freedom 2012 Class Time Capsule Micro-Sandbox (Web Demo engine)
 │   ├── time_capsule/              # Scenario 2: Classic Time Capsule + JSON codec + 0.1->0.2 migrator + frozen v0.2.2 test
 │   ├── greenhouse/                # Scenario 3: Greenhouse Watering (static_events) + tests
-│   └── shop_ledger/               # Scenario 4: Management Cashflow Replay (generate_recurring_events + static_events) + tests
+│   ├── shop_ledger/               # Scenario 4: Management Cashflow Replay (generate_recurring_events + static_events) + tests
+│   └── maze/                      # Scenario 5: Seeded maze, key inventory and timed gate (v0.5.0)
 ├── cmd/
 │   ├── main/                      # Headless CLI demo (runs without browser)
 │   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
+│   ├── bench_fork/                # Clone and first-write benchmark for long histories
+│   ├── bench_pages/               # Flat vs paged grids and a 340-step search with 32 prior actions
 │   ├── bench_schedule/            # 100-year calendar and a changing 2,048-event schedule
 │   ├── bench_rewind/              # Short and deep rewind benchmarks
 │   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
-├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_*) + target-conditional JS type guards
+├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_* + maze_* + lab_*) + target-conditional JS type guards
 ├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + ESM package.json + Layer 3 guide_store.js
 ├── scripts/
 │   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
+│   ├── export-maze.mjs            # Build the offline maze and greenhouse HTML
+│   ├── check-maze.mjs             # Compare maze waves with an independent BFS
+│   ├── check-lab.mjs              # Validate the greenhouse outcomes and branch isolation
+│   ├── check-archive.mjs          # Rebuild a clean ZIP standalone and in a workspace
+│   ├── check-package.mjs          # Check version, source files and generated bundle exclusion after a web build
 │   ├── check-bridge.mjs           # 40 automated adversarial probes (29 legacy tc_* + 11 v0.3 class_sandbox & guide probes)
-│   ├── verify-cross-version.mjs   # Frozen git tag v0.2.2 vs HEAD 768-scenario / 49,152-step SHA-256 differential verifier
+│   ├── verify-cross-version.mjs   # Frozen v0.2.2 / v0.4.0 vs working tree 768-scenario / 49,152-step SHA-256 differential verifier
 │   ├── bench-rewind.mjs           # Same workload on a local baseline commit and the working tree
 │   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
 │   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
 └── .github/workflows/
-    └── stable_check.yml           # Pinned-toolchain CI (1.0.0-rc3+59b6157b9): tests, cmd/verify, v0.2.2 diff & bridge probes
+    └── stable_check.yml           # Pinned-toolchain CI (1.0.0-rc3+59b6157b9): tests, cmd/verify, replay comparisons, bridge & package checks
 ```
 
 ---
 
 ## Reproducible Commands
+
+Run these commands from the module directory. The cross-version and fork comparisons require a Git checkout with the corresponding tags. For a standalone ZIP, use the local commands above or omit the Git-based comparisons. The optional archive test also requires `tar.exe` on Windows or `unzip` on macOS and Linux.
 
 Requires [MoonBit CLI](https://www.moonbitlang.com/download/) and Node.js 18+.
 
@@ -377,7 +524,7 @@ moon fmt
 moon info
 moon check --deny-warn
 
-# 2. Run all unit tests (core + all 4 example scenarios = 82/82)
+# 2. Run all unit tests (core, simulation and five example scenarios)
 moon test --target js --release
 moon test --target wasm-gc --release
 moon test --target wasm
@@ -388,16 +535,23 @@ moon test --target wasm
 moon run cmd/main --target js
 moon run cmd/verify --target wasm-gc --release
 node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
+node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
 
 # 4. Build MoonBit -> JS ESM bundle (debug & release), run 40 adversarial probes, and run benchmarks
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
+node scripts/check-maze.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
+node scripts/check-maze.mjs
+node scripts/export-maze.mjs
 moon run cmd/bench --target js --release
 node scripts/bench.mjs
 moon run cmd/bench_schedule --target js --release
+moon run cmd/bench_pages --target js --release
+node scripts/bench-rewind.mjs --workload fork --baseline v0.4.0
 
 # 5. Verify mooncakes.io package manifest and launch the interactive browser micro-sandbox
-moon package --list
+node scripts/check-package.mjs
+node scripts/check-archive.mjs
 node scripts/serve-web.mjs
 # Open http://127.0.0.1:4173/ in your browser
 ```
@@ -409,6 +563,16 @@ node scripts/serve-web.mjs
 - **Client-side save contract**: Validation guarantees structural, version, rule consistency, deterministic replay, and sound necessary-condition screening for chronological/rewind bounds (not a complete proof of full historical reachability for arbitrary tampered saves); competitive online anti-cheat requires server-authoritative counters and signatures.
 - **CI runner coverage**: `ubuntu-latest` and `windows-latest` run automatically on every push/PR; `macos-latest` is kept as manual `workflow_dispatch` to avoid free-tier queue cancellations.
 - **Remaining work**: A generic JSON codec toolkit beyond the existing story-specific codecs. Branch storage, labels and merge policy stay with the host.
+- **长期计划 · 模块化重构**　保留现有引擎接口，逐步把日历、事件调度和状态快照拆成可独立使用的 MoonBit 包。
+
+<details>
+<summary>预计什么时候完成？</summary>
+
+**下次一定。**
+
+`GameTime::parse("下次")` → `None`
+
+</details>
 
 ---
 

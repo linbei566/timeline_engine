@@ -1,0 +1,73 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/simulation"
+
+import {
+  "linbei566/timeline_engine",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn[W, A, E, M, O] start(@timeline_engine.TimelineEngine[W, A, E, M, O], (@timeline_engine.ClockStatus, W) -> Decision[A], max_depth~ : Int32, max_steps~ : Int32, state_key? : ((@timeline_engine.ClockStatus, W) -> String)?, clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?) -> Result[Simulation[W, A, E, M, O], @timeline_engine.EngineError]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Decision[A] {
+  Options(Array[@timeline_engine.PlanStep[A]])
+  Terminal(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Node[W, A] {
+  id : Int32
+  parent : Int32?
+  depth : Int32
+  world : W
+  clock : @timeline_engine.ClockStatus
+  step : @timeline_engine.PlanStep[A]?
+  status : NodeStatus
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NodeStatus {
+  Live
+  Expanded
+  Terminal(String)
+  Merged(Int32)
+  Cut
+}
+
+type Simulation[W, A, E, M, O]
+pub fn[W, A, E, M, O] Simulation::frontier_ids(Self[W, A, E, M, O]) -> Array[Int32]
+pub fn[W, A, E, M, O] Simulation::node(Self[W, A, E, M, O], Int32) -> Node[W, A]?
+pub fn[W, A, E, M, O] Simulation::path(Self[W, A, E, M, O], Int32) -> Array[@timeline_engine.PlanStep[A]]?
+pub fn[W, A : Eq, E, M : Eq, O] Simulation::step(Self[W, A, E, M, O]) -> Result[Array[Node[W, A]], @timeline_engine.EngineError]
+pub fn[W, A, E, M, O] Simulation::summary(Self[W, A, E, M, O]) -> Summary
+pub fn[W, A, E, M, O] Simulation::terminal_ids(Self[W, A, E, M, O]) -> Array[Int32]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Status {
+  Running
+  Exhausted
+  DepthLimit
+  StepLimit
+  Failed
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Summary {
+  status : Status
+  depth : Int32
+  attempted : Int32
+  rejected : Int32
+  merged : Int32
+  terminals : Int32
+  nodes : Int32
+  live : Int32
+  last_rejection : @timeline_engine.EngineError?
+}
+
+// Type aliases
+
+// Traits

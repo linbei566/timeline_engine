@@ -521,7 +521,7 @@ try {
 
   console.log("=== timeline_engine Cross-Version Differential Verification ===");
   console.log(`Baseline ref : ${baselineRef} (${baselineSha})`);
-  console.log(`Current HEAD : ${headSha}`);
+  console.log(`Working tree : based on ${headSha}`);
   console.log(`Target       : ${target} (--release)`);
   console.log(`Workload     : 768 scenarios (16 EnginePolicy x 48 seeds) x 64 ops = 49,152 steps`);
 
@@ -538,7 +538,7 @@ try {
 
   const curRes = runDriver(currentDir);
   console.log(
-    `[Current  HEAD (${headSha}) + StaticIndex] lines=${curRes.lines.length} sha256=${curRes.sha256} (${curRes.elapsedMs} ms)`,
+    `[Working tree + StaticIndex] lines=${curRes.lines.length} sha256=${curRes.sha256} (${curRes.elapsedMs} ms)`,
   );
 
   if (baseRes.lines.length !== 768 || curRes.lines.length !== 768) {

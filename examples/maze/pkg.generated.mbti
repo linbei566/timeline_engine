@@ -1,0 +1,46 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/examples/maze"
+
+import {
+  "linbei566/timeline_engine",
+  "linbei566/timeline_engine/simulation",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn generate(Int32, Int32, Mode, deadline? : Int32) -> Maze?
+
+// Errors
+
+// Types and methods
+pub struct Maze {
+  width : Int32
+  height : Int32
+  seed : Int32
+  mode : Mode
+  key_cell : Int32
+  deadline : Int32
+  // private fields
+}
+pub fn Maze::engine(Self) -> @timeline_engine.TimelineEngine[World, Int32, Unit, Unit, Unit]
+pub fn Maze::openings(Self) -> Array[Int32]
+pub fn Maze::simulate(Self) -> @simulation.Simulation[World, Int32, Unit, Unit, Unit]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Mode {
+  Plain
+  Key
+  Timed
+}
+
+#derive(Eq, @debug.Debug)
+pub struct World {
+  cell : Int32
+  has_key : Bool
+  closed : Bool
+  // private fields
+}
+
+// Type aliases
+
+// Traits

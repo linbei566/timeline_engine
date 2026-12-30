@@ -1,0 +1,37 @@
+// Check a real local package after the web build, including on Windows.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const root = new URL('../', import.meta.url);
+const read = name => readFileSync(new URL(name, root), 'utf8');
+const version = read('moon.mod').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+assert.ok(version, 'Missing module version');
+const readme = read('README.md');
+assert.equal(readme, read('README.mbt.md'), 'README copies differ');
+assert.ok(readme.includes(`moon add linbei566/timeline_engine@${version}`), 'Update README installation instructions');
+assert.ok(read('CHANGELOG.md').includes(`## [${version}]`), 'Missing changelog entry');
+assert.ok(read('cmd/verify/main.mbt').includes(`timeline_engine v${version} `), 'Update verify banner');
+assert.ok(existsSync(new URL('web/gen/web_bridge.js', root)), 'Run node scripts/build-web.mjs --release first');
+
+const result = spawnSync('moon', ['package', '--list'], {
+  cwd: fileURLToPath(root), encoding: 'utf8', windowsHide: true,
+});
+if (result.error) throw result.error;
+const output = result.stdout + '\n' + result.stderr;
+assert.equal(result.status, 0, output);
+const paths = new Set(output.split(/\r?\n/).map(s => s.trim().replaceAll('\\', '/').replace(/^\.\//, '')));
+for (const name of [
+  'moon.mod', 'moon.pkg', 'LICENSE', 'README.mbt.md', 'branch.mbt', 'planning.mbt',
+  'paged_array.mbt', 'web_bridge/lab_search.mbt', 'scripts/build-web.mjs', 'scripts/check-archive.mjs', 'web/lab.html',
+  'simulation/simulation.mbt', 'examples/maze/grid.mbt', 'examples/maze/movement.mbt',
+  'web_bridge/maze.mbt', 'scripts/check-maze.mjs', 'scripts/export-maze.mjs',
+  'web/maze.html', 'web/maze.css', 'web/maze.js', 'simulation/moon.pkg', 'examples/maze/moon.pkg',
+  'docs/maze.md', 'docs/simulation.md', 'docs/maze-wave.gif', 'docs/maze-preview.png',
+  'docs/evidence/simulation.log', 'docs/evidence/release-guards-v050.log',
+]) assert.ok(paths.has(name), 'Missing file in package: ' + name);
+for (const path of paths) {
+  assert.doesNotMatch(path, /^(web\/gen\/|_build\/|\.moonignore$|AGENTS\.md$)/, 'Unexpected package file: ' + path);
+}
+console.log(`PASS package v${version}: matching metadata, sources included, generated browser bundle excluded`);
