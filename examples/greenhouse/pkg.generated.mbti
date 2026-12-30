@@ -4,6 +4,7 @@ package "linbei566/timeline_engine/examples/greenhouse"
 import {
   "linbei566/timeline_engine",
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
 }
 
 // Values
@@ -18,7 +19,7 @@ pub fn start_greenhouse_session() -> @timeline_engine.TimelineEngine[GreenhouseW
 // Errors
 
 // Types and methods
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum GreenhouseAction {
   OpenValve
   CloseValve
@@ -31,7 +32,7 @@ pub(all) enum GreenhouseEvent {
   Day3Settlement
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum GreenhouseMemory {
   SawPlantOutcome(PlantHealth)
 }
@@ -49,7 +50,7 @@ pub(all) struct GreenhouseWorld {
   notes : Array[String]
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum PlantHealth {
   Seedling
   Thriving

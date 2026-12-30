@@ -1,0 +1,32 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/save_json"
+
+import {
+  "linbei566/timeline_engine",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn[A : @json.FromJson, M : @json.FromJson] decode(String, limits? : Limits) -> Result[@timeline_engine.SaveData[A, M], @timeline_engine.EngineError]
+
+pub fn[A, M] decode_with(String, decode_action~ : (@json.Json) -> Result[A, @timeline_engine.EngineError], decode_memory~ : (@json.Json) -> Result[M, @timeline_engine.EngineError], limits? : Limits) -> Result[@timeline_engine.SaveData[A, M], @timeline_engine.EngineError]
+
+pub fn[A : @json.ToJson, M : @json.ToJson] encode(@timeline_engine.SaveData[A, M], limits? : Limits) -> Result[String, @timeline_engine.EngineError]
+
+pub fn[A, M] encode_with(@timeline_engine.SaveData[A, M], encode_action~ : (A) -> @json.Json, encode_memory~ : (M) -> @json.Json, limits? : Limits) -> Result[String, @timeline_engine.EngineError]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Limits {
+  max_chars : Int32
+  max_actions : Int32
+  max_memories : Int32
+}
+pub fn Limits::default() -> Self
+
+// Type aliases
+
+// Traits

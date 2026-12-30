@@ -95,3 +95,32 @@ test "greenhouse: preview rewinding one minute across the last safe valve start"
   ])
   assert_true(eng.advance_seconds(1) is Err(AfterMaxDate))
 }
+
+///|
+test "greenhouse JSON save remembers the first ending after a rewind" {
+  let source = @greenhouse.start_greenhouse_session()
+  ignore(source.act(WaitHours(4)).unwrap())
+  ignore(source.jump_to_ymd(2026, 4, 3).unwrap())
+  ignore(source.observe(InspectPlant).unwrap())
+  ignore(source.advance_seconds(23).unwrap())
+  let save : @engine.SaveData[
+    @greenhouse.GreenhouseAction,
+    @greenhouse.GreenhouseMemory,
+  ] = @saves.decode(@saves.encode(source.save()).unwrap()).unwrap()
+  let loaded = @engine.TimelineEngine::load(
+    @greenhouse.greenhouse_story_rules(),
+    save,
+    static_events=@greenhouse.greenhouse_static_events(),
+  ).unwrap()
+  assert_eq(loaded.view(), source.view())
+  ignore(loaded.jump_to_ymd(2026, 4, 1).unwrap())
+  ignore(loaded.act(OpenValve).unwrap())
+  ignore(loaded.jump_to_ymd(2026, 4, 3).unwrap())
+  ignore(loaded.observe(InspectPlant).unwrap())
+  assert_eq(loaded.world_snapshot().plant, Thriving)
+  assert_eq(loaded.memories_snapshot(), [
+    SawPlantOutcome(Wilted),
+    SawPlantOutcome(Thriving),
+  ])
+  assert_eq(source.world_snapshot().plant, Wilted)
+}

@@ -1,0 +1,28 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/internal/save_wire"
+
+import {
+  "linbei566/timeline_engine",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn check_counters(Int32, Int32, Int32, Int32?) -> Result[Unit, @timeline_engine.EngineError]
+
+pub fn[A, M] check_header(@timeline_engine.SaveData[A, M]) -> Result[Unit, @timeline_engine.EngineError]
+
+pub fn[A, M] envelope(@timeline_engine.SaveData[A, M], (A) -> @json.Json, (M) -> @json.Json, payload_first? : Bool) -> @json.Json
+
+pub fn is_well_formed_utf16(String) -> Bool
+
+pub fn sanitize_utf16(String) -> String
+
+pub fn[M] unique_decoder((@json.Json) -> Result[M, @timeline_engine.EngineError], (M) -> String) -> (@json.Json) -> Result[M, @timeline_engine.EngineError]
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

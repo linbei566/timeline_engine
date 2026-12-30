@@ -1,5 +1,5 @@
 ///|
-/// Self-contained, strictly validated JSON save/load codec for `class_sandbox` (`format_version = 2`).
+/// Class sandbox payloads and host rules. The v2 envelope is shared with Time Capsule.
 
 ///|
 pub let max_sandbox_save_chars : Int32 = 2000000
@@ -169,104 +169,29 @@ fn encode_sb_memory(m : SandboxMemory) -> Json {
 }
 
 ///|
-fn encode_sb_policy(p : @engine.EnginePolicy) -> Json {
-  let obj : Map[String, Json] = Map([])
-  obj["same_minute_order"] = Json::string(
-    match p.same_minute_order {
-      AutoEventsFirst => "auto_events_first"
-      ActionsFirst => "actions_first"
-    },
-  )
-  obj["same_day_jump"] = Json::string(
-    match p.same_day_jump {
-      NoOp => "no_op"
-      Reject => "reject"
-    },
-  )
-  obj["before_origin"] = Json::string(
-    match p.before_origin {
-      Unreachable => "unreachable"
-      ClampToOrigin => "clamp_to_origin"
-    },
-  )
-  obj["action_completion"] = Json::string(
-    match p.action_completion {
-      ApplyAtCompletion => "apply_at_completion"
-      ApplyAtStart => "apply_at_start"
-    },
-  )
-  Json::object(obj)
+fn limits() -> @saves.Limits {
+  {
+    max_chars: max_sandbox_save_chars,
+    max_actions: max_sandbox_actions,
+    max_memories: max_sandbox_memories,
+  }
 }
 
 ///|
-/// Internal raw encoder; external callers must use `try_encode_sandbox_save_json`
-/// so action count, memory count, and 2,000,000-char size bounds are always enforced symmetrically.
-fn encode_sandbox_save_json(
-  data : @engine.SaveData[SandboxAction, SandboxMemory],
-) -> String {
-  let root : Map[String, Json] = Map([])
-  root["format_version"] = Json::number(data.format_version.to_double())
-  root["story_id"] = sb_safe_json_str(data.story_id)
-  root["rules_version"] = sb_safe_json_str(data.rules_version)
-  root["max_jumps"] = match data.max_jumps {
-    Some(v) => Json::number(v.to_double())
-    None => Json::null()
-  }
-  root["policy"] = encode_sb_policy(data.policy)
-  root["current_time"] = Json::string(data.current_time.format())
-  root["carry_seconds"] = Json::number(data.carry_seconds.to_double())
-  root["next_seq"] = Json::number(data.next_seq.to_double())
-  root["jumps_used"] = Json::number(data.jumps_used.to_double())
-  let acts : Array[Json] = []
-  for i = 0; i < data.active_actions.length(); i = i + 1 {
-    let r = data.active_actions[i]
-    let ro : Map[String, Json] = Map([])
-    ro["seq"] = Json::number(r.seq.to_double())
-    ro["started_at"] = Json::string(r.started_at.format())
-    ro["completed_at"] = Json::string(r.completed_at.format())
-    ro["after_minute_events"] = Json::boolean(r.after_minute_events)
-    ro["payload"] = encode_sb_action(r.payload)
-    acts.push(Json::object(ro))
-  }
-  root["active_actions"] = Json::array(acts)
-  let mems : Array[Json] = []
-  for i = 0; i < data.memories.length(); i = i + 1 {
-    mems.push(encode_sb_memory(data.memories[i]))
-  }
-  root["memories"] = Json::array(mems)
-  Json::object(root).stringify()
-}
-
-///|
-/// Encode a `class_sandbox` `SaveData` into canonical JSON (`format_version = 2`),
-/// enforcing symmetric action count, memory count, and 2,000,000-char size bounds so
-/// any successfully encoded save is guaranteed to be re-importable by `decode_sandbox_save_json`.
+/// Preserve the sandbox's existing payload tags, caps and UTF-16 handling.
 pub fn try_encode_sandbox_save_json(
   data : @engine.SaveData[SandboxAction, SandboxMemory],
 ) -> Result[String, @engine.EngineError] {
-  if data.active_actions.length() > max_sandbox_actions {
-    return Err(
-      CorruptedSave(
-        "active_actions exceeds maximum allowed count (" +
-        max_sandbox_actions.to_string() +
-        ")",
-      ),
-    )
-  }
-  if data.memories.length() > max_sandbox_memories {
-    return Err(
-      CorruptedSave(
-        "memories exceeds maximum allowed count (" +
-        max_sandbox_memories.to_string() +
-        ")",
-      ),
-    )
-  }
-  let encoded = encode_sandbox_save_json(data)
-  if encoded.length() > max_sandbox_save_chars {
-    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
-  }
-  Ok(encoded)
+  @saves.encode_with(
+    {
+      ..data,
+      story_id: sanitize_utf16(data.story_id),
+      rules_version: sanitize_utf16(data.rules_version),
+    },
+    encode_action=encode_sb_action,
+    encode_memory=encode_sb_memory,
+    limits=limits(),
+  )
 }
 
 ///|
@@ -306,22 +231,6 @@ fn sb_get_i32(
 }
 
 ///|
-fn sb_get_opt_i32(
-  obj : Map[String, Json],
-  key : String,
-) -> Result[Int32?, @engine.EngineError] {
-  match obj.get(key) {
-    Some(Null) => Ok(None)
-    Some(_) =>
-      match sb_get_i32(obj, key) {
-        Ok(v) => Ok(Some(v))
-        Err(e) => Err(e)
-      }
-    None => Err(CorruptedSave("missing required field '" + key + "'"))
-  }
-}
-
-///|
 fn sb_get_array(
   obj : Map[String, Json],
   key : String,
@@ -330,45 +239,6 @@ fn sb_get_array(
     Some(Array(arr)) => Ok(arr)
     _ => Err(CorruptedSave("missing or invalid array field '" + key + "'"))
   }
-}
-
-///|
-fn decode_sb_policy(
-  v : Json,
-) -> Result[@engine.EnginePolicy, @engine.EngineError] {
-  let obj = match v {
-    Object(m) => m
-    _ => return Err(CorruptedSave("policy must be an object"))
-  }
-  let same_minute_order : @engine.SameMinuteOrder = match
-    sb_get_str(obj, "same_minute_order") {
-    Ok("auto_events_first") => AutoEventsFirst
-    Ok("actions_first") => ActionsFirst
-    Ok(x) => return Err(CorruptedSave("unknown same_minute_order: " + x))
-    Err(e) => return Err(e)
-  }
-  let same_day_jump : @engine.SameDayJumpPolicy = match
-    sb_get_str(obj, "same_day_jump") {
-    Ok("no_op") => NoOp
-    Ok("reject") => Reject
-    Ok(x) => return Err(CorruptedSave("unknown same_day_jump: " + x))
-    Err(e) => return Err(e)
-  }
-  let before_origin : @engine.BeforeOriginPolicy = match
-    sb_get_str(obj, "before_origin") {
-    Ok("unreachable") => Unreachable
-    Ok("clamp_to_origin") => ClampToOrigin
-    Ok(x) => return Err(CorruptedSave("unknown before_origin: " + x))
-    Err(e) => return Err(e)
-  }
-  let action_completion : @engine.ActionCompletionPolicy = match
-    sb_get_str(obj, "action_completion") {
-    Ok("apply_at_completion") => ApplyAtCompletion
-    Ok("apply_at_start") => ApplyAtStart
-    Ok(x) => return Err(CorruptedSave("unknown action_completion: " + x))
-    Err(e) => return Err(e)
-  }
-  Ok({ same_minute_order, same_day_jump, before_origin, action_completion, })
 }
 
 ///|
@@ -527,169 +397,16 @@ pub fn sb_memory_dedup_key(m : SandboxMemory) -> String {
 }
 
 ///|
-/// Decode and validate a `class_sandbox` save JSON string (`format_version = 2`).
+/// Decode v2 history and apply the sandbox's domain-specific validators.
 pub fn decode_sandbox_save_json(
   raw : String,
 ) -> Result[@engine.SaveData[SandboxAction, SandboxMemory], @engine.EngineError] {
-  if raw.length() > max_sandbox_save_chars {
-    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
-  }
-  if !is_well_formed_utf16(raw) {
-    return Err(CorruptedSave("save JSON contains unpaired UTF-16 surrogate"))
-  }
-  let parsed = try @json.parse(raw) catch {
-    _ => return Err(CorruptedSave("invalid JSON syntax"))
-  } noraise {
-    j => j
-  }
-  let obj = match parsed {
-    Object(m) => m
-    _ => return Err(CorruptedSave("save root must be an object"))
-  }
-  let format_version = match sb_get_i32(obj, "format_version") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if format_version != @engine.current_save_format_version {
-    return Err(
-      SaveVersionMismatch(
-        "expected format_version=" +
-        @engine.current_save_format_version.to_string() +
-        ", got " +
-        format_version.to_string(),
-      ),
-    )
-  }
-  let story_id = match sb_get_str(obj, "story_id") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let rules_version = match sb_get_str(obj, "rules_version") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let max_jumps = match sb_get_opt_i32(obj, "max_jumps") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let policy = match obj.get("policy") {
-    Some(p) =>
-      match decode_sb_policy(p) {
-        Ok(pol) => pol
-        Err(e) => return Err(e)
-      }
-    None => return Err(CorruptedSave("missing required field 'policy'"))
-  }
-  let cur_s = match sb_get_str(obj, "current_time") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let current_time = match @engine.GameTime::parse(cur_s) {
-    Some(t) => t
-    None => return Err(CorruptedSave("invalid current_time: " + cur_s))
-  }
-  let carry_seconds = match sb_get_i32(obj, "carry_seconds") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let next_seq = match sb_get_i32(obj, "next_seq") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let jumps_used = match sb_get_i32(obj, "jumps_used") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let acts_raw = match sb_get_array(obj, "active_actions") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if acts_raw.length() > max_sandbox_actions {
-    return Err(CorruptedSave("active_actions exceeds maximum allowed count"))
-  }
-  let active_actions : Array[@engine.ActionRecord[SandboxAction]] = []
-  for i = 0; i < acts_raw.length(); i = i + 1 {
-    let ro = match acts_raw[i] {
-      Object(m) => m
-      _ => return Err(CorruptedSave("action record must be an object"))
-    }
-    let seq = match sb_get_i32(ro, "seq") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let st_s = match sb_get_str(ro, "started_at") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let started_at = match @engine.GameTime::parse(st_s) {
-      Some(t) => t
-      None => return Err(CorruptedSave("invalid started_at"))
-    }
-    let co_s = match sb_get_str(ro, "completed_at") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let completed_at = match @engine.GameTime::parse(co_s) {
-      Some(t) => t
-      None => return Err(CorruptedSave("invalid completed_at"))
-    }
-    let after_minute_events = match ro.get("after_minute_events") {
-      Some(True) => true
-      Some(False) => false
-      _ =>
-        return Err(CorruptedSave("missing boolean field 'after_minute_events'"))
-    }
-    let payload = match ro.get("payload") {
-      Some(p) =>
-        match decode_sb_action(p) {
-          Ok(a) => a
-          Err(e) => return Err(e)
-        }
-      None => return Err(CorruptedSave("missing action payload"))
-    }
-    active_actions.push({
-      seq,
-      started_at,
-      completed_at,
-      payload,
-      after_minute_events,
-    })
-  }
-  let mems_raw = match sb_get_array(obj, "memories") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if mems_raw.length() > max_sandbox_memories {
-    return Err(CorruptedSave("memories exceeds maximum allowed count"))
-  }
-  let memories : Array[SandboxMemory] = []
-  let seen : Map[String, Bool] = Map([])
-  for i = 0; i < mems_raw.length(); i = i + 1 {
-    match decode_sb_memory(mems_raw[i]) {
-      Ok(m) => {
-        let key = sb_memory_dedup_key(m)
-        if seen.contains(key) {
-          return Err(CorruptedSave("duplicate memory entry in save"))
-        }
-        seen[key] = true
-        memories.push(m)
-      }
-      Err(e) => return Err(e)
-    }
-  }
-  Ok({
-    format_version,
-    story_id,
-    rules_version,
-    max_jumps,
-    policy,
-    current_time,
-    carry_seconds,
-    next_seq,
-    active_actions,
-    memories,
-    jumps_used,
-  })
+  @saves.decode_with(
+    raw,
+    decode_action=decode_sb_action,
+    decode_memory=@wire.unique_decoder(decode_sb_memory, sb_memory_dedup_key),
+    limits=limits(),
+  )
 }
 
 ///|

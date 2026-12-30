@@ -3,7 +3,7 @@
 /// Proves the core `@engine` library works on a completely different domain with ZERO edits to core.
 
 ///|
-#derive(Eq, Debug)
+#derive(Eq, Debug, ToJson, FromJson)
 pub(all) enum PlantHealth {
   Seedling
   Thriving
@@ -20,7 +20,7 @@ pub(all) struct GreenhouseWorld {
 }
 
 ///|
-#derive(Eq, Debug)
+#derive(Eq, Debug, ToJson, FromJson)
 pub(all) enum GreenhouseAction {
   OpenValve
   CloseValve
@@ -35,7 +35,7 @@ pub(all) enum GreenhouseEvent {
 }
 
 ///|
-#derive(Eq, Debug)
+#derive(Eq, Debug, ToJson, FromJson)
 pub(all) enum GreenhouseMemory {
   SawPlantOutcome(PlantHealth)
 }

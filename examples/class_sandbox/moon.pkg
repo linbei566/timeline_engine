@@ -1,4 +1,5 @@
 import {
   "linbei566/timeline_engine" @engine,
-  "moonbitlang/core/json",
+  "linbei566/timeline_engine/save_json" @saves,
+  "linbei566/timeline_engine/internal/save_wire" @wire,
 }

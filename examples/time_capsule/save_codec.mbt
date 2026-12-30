@@ -1,6 +1,5 @@
 ///|
-/// Self-contained JSON serialization / deserialization for Time Capsule SaveData (format_version = 2).
-/// Strictly validates format_version, story_id, rules_version, max_jumps, policy, timestamps, and payloads.
+/// Time Capsule payloads and host rules. The v2 envelope is shared with the sandbox.
 
 ///|
 /// Safety bounds preventing pathological save payloads from freezing single-threaded hosts.
@@ -73,121 +72,32 @@ fn encode_memory_json(m : CapsuleMemory) -> Json {
 }
 
 ///|
-fn encode_policy_json(p : @engine.EnginePolicy) -> Json {
-  let obj : Map[String, Json] = Map([])
-  obj["same_minute_order"] = Json::string(
-    match p.same_minute_order {
-      AutoEventsFirst => "auto_events_first"
-      ActionsFirst => "actions_first"
-    },
-  )
-  obj["same_day_jump"] = Json::string(
-    match p.same_day_jump {
-      NoOp => "no_op"
-      Reject => "reject"
-    },
-  )
-  obj["before_origin"] = Json::string(
-    match p.before_origin {
-      Unreachable => "unreachable"
-      ClampToOrigin => "clamp_to_origin"
-    },
-  )
-  obj["action_completion"] = Json::string(
-    match p.action_completion {
-      ApplyAtCompletion => "apply_at_completion"
-      ApplyAtStart => "apply_at_start"
-    },
-  )
-  Json::object(obj)
-}
-
-///|
-fn decode_policy_json(
-  v : Json,
-) -> Result[@engine.EnginePolicy, @engine.EngineError] {
-  let obj = match v {
-    Object(m) => m
-    _ => return Err(CorruptedSave("policy must be a JSON object"))
-  }
-  let same_minute_order : @engine.SameMinuteOrder = match
-    get_str_field(obj, "same_minute_order") {
-    Ok("auto_events_first") => AutoEventsFirst
-    Ok("actions_first") => ActionsFirst
-    Ok(other) =>
-      return Err(CorruptedSave("unknown same_minute_order: " + other))
-    Err(e) => return Err(e)
-  }
-  let same_day_jump : @engine.SameDayJumpPolicy = match
-    get_str_field(obj, "same_day_jump") {
-    Ok("no_op") => NoOp
-    Ok("reject") => Reject
-    Ok(other) => return Err(CorruptedSave("unknown same_day_jump: " + other))
-    Err(e) => return Err(e)
-  }
-  let before_origin : @engine.BeforeOriginPolicy = match
-    get_str_field(obj, "before_origin") {
-    Ok("unreachable") => Unreachable
-    Ok("clamp_to_origin") => ClampToOrigin
-    Ok(other) => return Err(CorruptedSave("unknown before_origin: " + other))
-    Err(e) => return Err(e)
-  }
-  let action_completion : @engine.ActionCompletionPolicy = match
-    get_str_field(obj, "action_completion") {
-    Ok("apply_at_completion") => ApplyAtCompletion
-    Ok("apply_at_start") => ApplyAtStart
-    Ok(other) =>
-      return Err(CorruptedSave("unknown action_completion: " + other))
-    Err(e) => return Err(e)
-  }
-  Ok({ same_minute_order, same_day_jump, before_origin, action_completion, })
-}
-
-///|
-/// Serialize Layer 1 (active actions & clock) + Layer 2 (memories, jumps, quota, policy) into strict JSON.
-/// Layer 3 (cross-save player guide) is NEVER included here.
+/// Legacy unbounded exporter used by the migration path. Preserve the
+/// original key order and the sanitization of host-created strings.
 pub fn encode_save_json(
   data : @engine.SaveData[CapsuleAction, CapsuleMemory],
 ) -> String {
-  let root : Map[String, Json] = Map([])
-  root["format_version"] = Json::number(data.format_version.to_double())
-  root["story_id"] = safe_json_str(data.story_id)
-  root["rules_version"] = safe_json_str(data.rules_version)
-  root["max_jumps"] = match data.max_jumps {
-    None => Json::null()
-    Some(n) => Json::number(n.to_double())
-  }
-  root["policy"] = encode_policy_json(data.policy)
-  root["current_time"] = Json::string(data.current_time.format())
-  root["carry_seconds"] = Json::number(data.carry_seconds.to_double())
-  root["next_seq"] = Json::number(data.next_seq.to_double())
-  root["jumps_used"] = Json::number(data.jumps_used.to_double())
-  let acts : Array[Json] = []
-  for i = 0; i < data.active_actions.length(); i = i + 1 {
-    let rec = data.active_actions[i]
-    let rec_obj : Map[String, Json] = Map([])
-    rec_obj["seq"] = Json::number(rec.seq.to_double())
-    rec_obj["started_at"] = Json::string(rec.started_at.format())
-    rec_obj["completed_at"] = Json::string(rec.completed_at.format())
-    rec_obj["payload"] = encode_action_json(rec.payload)
-    rec_obj["after_minute_events"] = Json::boolean(rec.after_minute_events)
-    acts.push(Json::object(rec_obj))
-  }
-  root["active_actions"] = Json::array(acts)
-  let mems : Array[Json] = []
-  for i = 0; i < data.memories.length(); i = i + 1 {
-    mems.push(encode_memory_json(data.memories[i]))
-  }
-  root["memories"] = Json::array(mems)
-  Json::object(root).stringify()
+  @wire.envelope(
+    {
+      ..data,
+      story_id: sanitize_utf16(data.story_id),
+      rules_version: sanitize_utf16(data.rules_version),
+    },
+    encode_action_json,
+    encode_memory_json,
+    payload_first=true,
+  ).stringify()
 }
 
 ///|
-/// Checked JSON serializer enforcing the exact same count & byte limits as `decode_save_json`,
-/// guaranteeing that any `Ok(json)` produced here stays within decoder safety bounds.
+/// Check v2 metadata, counts and the UTF-16 length limit before export.
+/// The unchecked legacy encoder above remains available for migration.
 pub fn try_encode_save_json(
   data : @engine.SaveData[CapsuleAction, CapsuleMemory],
 ) -> Result[String, @engine.EngineError] {
+  if @wire.check_header(data) is Err(e) {
+    return Err(e)
+  }
   if data.active_actions.length() > max_saved_actions {
     return Err(
       CorruptedSave(
@@ -235,39 +145,6 @@ fn get_int_field(
 }
 
 ///|
-fn get_optional_int_field(
-  obj : Map[String, Json],
-  key : String,
-) -> Result[Int32?, @engine.EngineError] {
-  match obj.get(key) {
-    Some(Null) => Ok(None)
-    Some(Number(v, ..)) => {
-      if v < 0.0 || v > 2147483647.0 {
-        return Err(
-          CorruptedSave(
-            "field '" + key + "' must be a non-negative Int32 or null",
-          ),
-        )
-      }
-      let i = v.to_int()
-      if i.to_double() != v || i < 0 {
-        Err(
-          CorruptedSave(
-            "field '" + key + "' must be a non-negative integer or null",
-          ),
-        )
-      } else {
-        Ok(Some(i))
-      }
-    }
-    _ =>
-      Err(
-        CorruptedSave("missing or invalid optional integer field '" + key + "'"),
-      )
-  }
-}
-
-///|
 fn get_str_field(
   obj : Map[String, Json],
   key : String,
@@ -275,17 +152,6 @@ fn get_str_field(
   match obj.get(key) {
     Some(String(s)) => Ok(s)
     _ => Err(CorruptedSave("missing or invalid string field '" + key + "'"))
-  }
-}
-
-///|
-fn get_array_field(
-  obj : Map[String, Json],
-  key : String,
-) -> Result[Array[Json], @engine.EngineError] {
-  match obj.get(key) {
-    Some(Array(a)) => Ok(a)
-    _ => Err(CorruptedSave("missing or invalid array field '" + key + "'"))
   }
 }
 
@@ -406,197 +272,20 @@ pub fn memory_dedup_key(m : CapsuleMemory) -> String {
 }
 
 ///|
-/// Parse and validate a JSON save string back into `SaveData`.
+/// Decode v2 history and apply the capsule's domain-specific validators.
 pub fn decode_save_json(
   raw : String,
 ) -> Result[@engine.SaveData[CapsuleAction, CapsuleMemory], @engine.EngineError] {
-  if raw.length() > max_save_json_chars {
-    return Err(CorruptedSave("save JSON exceeds maximum allowed size"))
-  }
-  if !is_well_formed_utf16(raw) {
-    return Err(CorruptedSave("save JSON contains unpaired UTF-16 surrogate"))
-  }
-  let parsed = try @json.parse(raw) catch {
-    _ => return Err(CorruptedSave("invalid JSON syntax"))
-  } noraise {
-    j => j
-  }
-  let obj = match parsed {
-    Object(m) => m
-    _ => return Err(CorruptedSave("save root must be a JSON object"))
-  }
-  let format_version = match get_int_field(obj, "format_version") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if format_version != @engine.current_save_format_version {
-    return Err(
-      SaveVersionMismatch(
-        "expected format_version=" +
-        @engine.current_save_format_version.to_string() +
-        ", got " +
-        format_version.to_string(),
-      ),
-    )
-  }
-  let story_id = match get_str_field(obj, "story_id") {
-    Ok(v) =>
-      if !is_well_formed_utf16(v) {
-        return Err(CorruptedSave("story_id contains unpaired UTF-16 surrogate"))
-      } else {
-        v
-      }
-    Err(e) => return Err(e)
-  }
-  let rules_version = match get_str_field(obj, "rules_version") {
-    Ok(v) =>
-      if !is_well_formed_utf16(v) {
-        return Err(
-          CorruptedSave("rules_version contains unpaired UTF-16 surrogate"),
-        )
-      } else {
-        v
-      }
-    Err(e) => return Err(e)
-  }
-  let max_jumps = match get_optional_int_field(obj, "max_jumps") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let policy = match obj.get("policy") {
-    Some(p) =>
-      match decode_policy_json(p) {
-        Ok(pol) => pol
-        Err(e) => return Err(e)
-      }
-    None => return Err(CorruptedSave("missing required field 'policy'"))
-  }
-  let cur_str = match get_str_field(obj, "current_time") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let current_time = match @engine.GameTime::parse(cur_str) {
-    Some(t) => t
-    None => return Err(CorruptedSave("invalid current_time: " + cur_str))
-  }
-  let carry_seconds = match get_int_field(obj, "carry_seconds") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let next_seq = match get_int_field(obj, "next_seq") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let jumps_used = match get_int_field(obj, "jumps_used") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let acts_raw = match get_array_field(obj, "active_actions") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if acts_raw.length() > max_saved_actions {
-    return Err(
-      CorruptedSave(
-        "active_actions exceeds maximum allowed count (" +
-        max_saved_actions.to_string() +
-        ")",
-      ),
-    )
-  }
-  let active_actions : Array[@engine.ActionRecord[CapsuleAction]] = []
-  for i = 0; i < acts_raw.length(); i = i + 1 {
-    let rec_obj = match acts_raw[i] {
-      Object(m) => m
-      _ => return Err(CorruptedSave("action record must be an object"))
-    }
-    let seq = match get_int_field(rec_obj, "seq") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let started_s = match get_str_field(rec_obj, "started_at") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let started_at = match @engine.GameTime::parse(started_s) {
-      Some(t) => t
-      None => return Err(CorruptedSave("invalid started_at: " + started_s))
-    }
-    let completed_s = match get_str_field(rec_obj, "completed_at") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let completed_at = match @engine.GameTime::parse(completed_s) {
-      Some(t) => t
-      None => return Err(CorruptedSave("invalid completed_at: " + completed_s))
-    }
-    let payload_json = match rec_obj.get("payload") {
-      Some(p) => p
-      None => return Err(CorruptedSave("missing action payload"))
-    }
-    let payload = match decode_action_json(payload_json) {
-      Ok(p) => p
-      Err(e) => return Err(e)
-    }
-    let after_minute_events = match rec_obj.get("after_minute_events") {
-      Some(True) => true
-      Some(False) => false
-      _ =>
-        return Err(
-          CorruptedSave(
-            "missing or invalid boolean field 'after_minute_events'",
-          ),
-        )
-    }
-    active_actions.push({
-      seq,
-      started_at,
-      completed_at,
-      payload,
-      after_minute_events,
-    })
-  }
-  let mems_raw = match get_array_field(obj, "memories") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if mems_raw.length() > max_saved_memories {
-    return Err(
-      CorruptedSave(
-        "memories exceeds maximum allowed count (" +
-        max_saved_memories.to_string() +
-        ")",
-      ),
-    )
-  }
-  let memories : Array[CapsuleMemory] = []
-  let seen_memories : Map[String, Bool] = Map([])
-  for i = 0; i < mems_raw.length(); i = i + 1 {
-    match decode_memory_json(mems_raw[i]) {
-      Ok(m) => {
-        let key = memory_dedup_key(m)
-        if seen_memories.contains(key) {
-          return Err(CorruptedSave("duplicate memory entry in save"))
-        }
-        seen_memories[key] = true
-        memories.push(m)
-      }
-      Err(e) => return Err(e)
-    }
-  }
-  Ok({
-    format_version,
-    story_id,
-    rules_version,
-    max_jumps,
-    policy,
-    current_time,
-    carry_seconds,
-    next_seq,
-    active_actions,
-    memories,
-    jumps_used,
-  })
+  @saves.decode_with(
+    raw,
+    decode_action=decode_action_json,
+    decode_memory=@wire.unique_decoder(decode_memory_json, memory_dedup_key),
+    limits={
+      max_chars: max_save_json_chars,
+      max_actions: max_saved_actions,
+      max_memories: max_saved_memories,
+    },
+  )
 }
 
 ///|

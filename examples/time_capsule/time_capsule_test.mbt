@@ -749,3 +749,26 @@ test "v0.3.0 backward compatibility: frozen v0.2.2 format_version=2 save JSON lo
     is Err(CorruptedSave(_)),
   )
 }
+
+///|
+test "checked v2 exporter rejects invalid envelope counters and version before encoding" {
+  let data = @time_capsule.start_capsule_session().save()
+  for
+    bad in [
+      { ..data, carry_seconds: 60, },
+      { ..data, next_seq: 0, },
+      { ..data, max_jumps: Some(0), jumps_used: 1, },
+    ] {
+    assert_true(
+      @time_capsule.try_encode_save_json(bad) is Err(CorruptedSave(_)),
+    )
+    assert_true(
+      @time_capsule.decode_save_json(@time_capsule.encode_save_json(bad))
+      is Err(CorruptedSave(_)),
+    )
+  }
+  assert_true(
+    @time_capsule.try_encode_save_json({ ..data, format_version: 1, })
+    is Err(SaveVersionMismatch(_)),
+  )
+}
