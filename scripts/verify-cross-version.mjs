@@ -19,7 +19,7 @@
  *   node scripts/verify-cross-version.mjs [--baseline v0.2.2] [--target js|wasm-gc|native]
  */
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -475,18 +475,12 @@ function copyCurrentRootPkg(dstDir) {
 
 function extractGitRef(ref, dstDir) {
   fs.mkdirSync(dstDir, { recursive: true });
-  const tarBuf = execFileSync("git", ["archive", "--format=tar", ref], {
-    cwd: repoRoot,
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  const tarRes = spawnSync("tar", ["-xf", "-", "-C", dstDir], {
-    input: tarBuf,
-    encoding: "utf8",
-  });
-  if (tarRes.error) throw tarRes.error;
-  if (tarRes.status !== 0) {
-    throw new Error(`tar extraction failed: ${tarRes.stderr}`);
-  }
+  // Git Bash on Windows can resolve tar to MSYS tar. A Windows drive
+  // path after -C can close its stdin early, causing spawnSync to report
+  // EOF. Keep the archive in our temporary directory and use a local path.
+  const tar = path.join(path.dirname(dstDir), "baseline.tar");
+  run("git", ["archive", "--format=tar", "-o", tar, ref], { cwd: repoRoot });
+  run("tar", ["-xf", "../baseline.tar"], { cwd: dstDir });
 }
 
 function runDriver(dir) {

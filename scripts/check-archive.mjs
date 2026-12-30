@@ -58,8 +58,13 @@ try {
   // Windows tar can replace non-ASCII characters in argv with '?'. Keep
   // the Unicode working directory and pass only the relative ZIP path.
   const zipPath = relative(engine, archive);
-  if (process.platform === 'win32') run(engine, 'tar.exe', '-xf', zipPath);
-  else run(engine, 'unzip', '-q', zipPath);
+  if (process.platform === 'win32') {
+    // The tar bundled with Git Bash only supports tar archives, not ZIP.
+    const bsdtar = join(process.env.SystemRoot, 'System32', 'tar.exe');
+    run(engine, bsdtar, '-xf', zipPath);
+  } else {
+    run(engine, 'unzip', '-q', zipPath);
+  }
   assert.ok(!existsSync(join(engine, 'web', 'gen')), 'Generated output leaked into the ZIP');
   // Scan the exact archive contents before generating any output in this tree.
   run(root, process.execPath, 'scripts/check-privacy.mjs', '--only', engine);
