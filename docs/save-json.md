@@ -34,6 +34,14 @@ test "从枯萎的温室读档，回到第一天开阀" {
   assert_eq(loaded.view(), game.view())
 
   ignore(loaded.jump_to_ymd(2026, 4, 1).unwrap())
+  assert_eq(loaded.clock_status().history_epoch, 1)
+  let resumed = @engine.TimelineEngine::load(
+    @gh.greenhouse_story_rules(),
+    loaded.save(),
+    static_events=@gh.greenhouse_static_events(),
+  ).unwrap()
+  assert_eq(resumed.view(), loaded.view())
+  assert_eq(resumed.clock_status().history_epoch, 0)
   ignore(loaded.act(OpenValve).unwrap())
   ignore(loaded.jump_to_ymd(2026, 4, 3).unwrap())
   assert_eq(loaded.world_snapshot().plant, Thriving)
@@ -42,6 +50,8 @@ test "从枯萎的温室读档，回到第一天开阀" {
 ```
 
 示例中的 `unwrap()` 用于测试断言。实际接入时处理 `Err(EngineError)`，读档和回放都成功后再替换当前会话。文件、浏览器存储或云端的读写由应用决定。
+
+**读档会新建会话。** `history_epoch` 是当前会话内的历史修订号。上例回拨一次后它变为 1，保存再读入时会从 0 开始。比较恢复结果可检查 `view()`、记忆和行动记录。若界面用 `actions_since` 增量刷新，读档后先重新读取完整行动列表，再用新会话的修订号和序号跟踪后续变化。
 
 ## 自定义格式
 
@@ -58,12 +68,13 @@ test "从枯萎的温室读档，回到第一天开阀" {
 
 ## 兼容性验证
 
-在源码根目录执行前两条命令。最后一条还需要本地 Git 仓库、`v0.5.0` 标签和 tar。
+在源码根目录执行前两条命令。跨版本检查还需要本地 Git 仓库、对应版本标签和 tar。
 
 ```sh
 moon test save_json examples/greenhouse examples/time_capsule examples/class_sandbox --target js --release
 node scripts/check-archive.mjs
 node scripts/check-save-compat.mjs
+node scripts/check-save-compat.mjs v0.5.1
 ```
 
-[跨版本脚本](../scripts/check-save-compat.mjs)分别编译 v0.5.0 和当前源码的网页桥接。它在两个版本里执行相同的行动，比较原始存档字符串，再交换存档继续游戏，并与未中断的会话核对。覆盖两个示例的中文、表情、回拨、记忆和剩余秒数。新项目的自定义载荷仍需自行验证。
+[跨版本脚本](../scripts/check-save-compat.mjs)将 v0.5.0、v0.5.1 分别与当前源码的网页桥接进行对照。每轮在两个版本里执行相同的行动，比较原始存档字符串，再交换存档继续游戏，并与未中断的会话核对。覆盖两个示例的中文、表情、回拨、记忆和剩余秒数。新项目的自定义载荷仍需自行验证。

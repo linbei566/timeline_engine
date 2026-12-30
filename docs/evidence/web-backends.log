@@ -1,10 +1,29 @@
 node scripts/build-web.mjs --release
-node scripts/bench-web.mjs
+node scripts/bench-web.mjs (3 consecutive runs)
 Node v24.16.0 win32 x64
-JS  raw=2286701  gzip-9=193920 bytes
-Wasm-GC + adapter  raw=393216  gzip-9=150856 bytes
-Local initialization (median of 5 fresh processes)  JS=74.72 ms  Wasm-GC=55.59 ms
-Median of 7 alternating runs after 2 warmups, including JSON.parse.
-Key maze 101x61 seed 2130, reset through exhaustion  JS=49.04 ms  Wasm-GC=25.55 ms
-Greenhouse, 100 solve + enumerate pairs across both policies  JS=30.33 ms  Wasm-GC=14.13 ms
+JS + contract  raw=2288615  gzip-9=194723 bytes
+Wasm-GC + adapter + contract  raw=395454  gzip-9=151830 bytes
+Local initialization (median of 5 fresh processes)  JS=26.34 ms  Wasm-GC=21.19 ms
+Median of 7 alternating runs after 2 warmups. Maze and greenhouse include JSON.parse.
+Key maze 101x61 seed 2130, reset through exhaustion  JS=50.10 ms  Wasm-GC=24.84 ms
+Greenhouse, 100 solve + enumerate pairs across both policies  JS=31.76 ms  Wasm-GC=14.20 ms
+50,000 short date jumps (string result)  JS=8.70 ms  Wasm-GC=8.31 ms
+PASS full response parity and expected results
+Node v24.16.0 win32 x64
+JS + contract  raw=2288615  gzip-9=194723 bytes
+Wasm-GC + adapter + contract  raw=395454  gzip-9=151830 bytes
+Local initialization (median of 5 fresh processes)  JS=26.25 ms  Wasm-GC=21.08 ms
+Median of 7 alternating runs after 2 warmups. Maze and greenhouse include JSON.parse.
+Key maze 101x61 seed 2130, reset through exhaustion  JS=49.00 ms  Wasm-GC=26.84 ms
+Greenhouse, 100 solve + enumerate pairs across both policies  JS=31.75 ms  Wasm-GC=14.69 ms
+50,000 short date jumps (string result)  JS=8.01 ms  Wasm-GC=10.22 ms
+PASS full response parity and expected results
+Node v24.16.0 win32 x64
+JS + contract  raw=2288615  gzip-9=194723 bytes
+Wasm-GC + adapter + contract  raw=395454  gzip-9=151830 bytes
+Local initialization (median of 5 fresh processes)  JS=26.41 ms  Wasm-GC=20.71 ms
+Median of 7 alternating runs after 2 warmups. Maze and greenhouse include JSON.parse.
+Key maze 101x61 seed 2130, reset through exhaustion  JS=48.53 ms  Wasm-GC=25.72 ms
+Greenhouse, 100 solve + enumerate pairs across both policies  JS=31.02 ms  Wasm-GC=14.52 ms
+50,000 short date jumps (string result)  JS=8.89 ms  Wasm-GC=10.21 ms
 PASS full response parity and expected results

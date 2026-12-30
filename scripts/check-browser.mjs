@@ -5,6 +5,7 @@
 // Alternatively use an installed browser via PLAYWRIGHT_CHANNEL=chrome or msedge.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createWebServer } from './serve-web.mjs';
 
@@ -39,19 +40,140 @@ async function sandbox(page) {
   assert.equal(await page.textContent('#game-clock'), '2012-07-28 14:10');
 }
 
+// Keep exactly this one browser context across navigation. Other tests
+// start with empty slots, so a stale local save cannot make this pass.
+async function crossBackendSaves(origin) {
+  const page = await browser.newPage({ serviceWorkers: 'block' });
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const open = async name => {
+    await page.goto(origin + '/?backend=' + name);
+    await page.locator('html[data-backend]').waitFor({ state: 'attached' });
+    assert.equal(await page.getAttribute('html', 'data-backend'), name);
+    assert.equal(await page.textContent('#game-clock'), '2012-07-28 14:00');
+  };
+  try {
+    await open('js');
+    await page.click('#btn-pass-10m');
+    await page.click('#btn-save-b');
+    await open('wasm-gc');
+    await page.click('#btn-load-b');
+    assert.equal(await page.textContent('#game-clock'), '2012-07-28 14:10');
+    await page.click('#btn-pass-30m');
+    await page.click('#btn-save-a');
+    await open('js');
+    await page.click('#btn-load-a');
+    assert.equal(await page.textContent('#game-clock'), '2012-07-28 14:40');
+    await page.click('#btn-load-b');
+    assert.equal(await page.textContent('#game-clock'), '2012-07-28 14:10');
+    assert.deepEqual(errors, []);
+    console.log('PASS sandbox save slots: JS → Wasm-GC → JS, both slots independent');
+  } finally {
+    await page.close();
+  }
+}
+
+async function sandboxLayout(page) {
+  await sandbox(page);
+  for (const [width, height] of [[1280, 800], [1366, 768], [375, 812], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    const layout = await page.evaluate(async () => {
+      await document.fonts.ready;
+      // Measure the actual text. Controls can move between rows, but a date
+      // or the last character of a message count should never split off.
+      function lines(element) {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const rects = [...range.getClientRects()].filter(r => r.width > 0);
+        const rows = [];
+        for (const rect of rects) {
+          const y = rect.top + rect.height / 2;
+          if (!rows.some(row => Math.abs(row - y) < 4)) rows.push(y);
+        }
+        return rows.length;
+      }
+      const count = document.querySelector('#chat-count');
+      const labels = count.childElementCount ? [...count.children] : [count];
+      return {
+        count: Math.max(...labels.map(lines)),
+        dates: [...document.querySelectorAll('[data-quick-date]')].map(lines),
+        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      };
+    });
+    assert.deepEqual(layout, { count: 1, dates: [1, 1, 1, 1, 1], overflow: false }, width + '×' + height);
+  }
+}
+
+const mimeTests = {
+  'wrong-mime': 'application/octet-stream',
+  'wasm-charset': 'application/wasm; charset=utf-8',
+};
+
+// Patch only the responses for this context. The Wasm export name is a
+// length-prefixed string followed by the function kind byte. Keeping its
+// length unchanged leaves a valid module with a missing zero-argument API.
+function intercept(route, asset, fault) {
+  if (fault === 'both-404' || fault === asset + '-404') {
+    return route.fulfill({ status: 404, body: 'Missing bridge' });
+  }
+  if (asset === 'wasm' && fault === 'abort') return route.abort();
+  if (asset === 'wasm' && fault === 'malformed') {
+    return route.fulfill({ contentType: 'application/wasm', body: 'bad binary' });
+  }
+  if (asset === 'wasm' && mimeTests[fault]) {
+    const body = readFileSync(new URL('../web/gen/web_bridge.wasm', import.meta.url));
+    return route.fulfill({ contentType: mimeTests[fault], body });
+  }
+  if (fault === 'missing-' + asset) {
+    const body = readFileSync(new URL('../web/gen/web_bridge.' + asset, import.meta.url));
+    const offset = body.indexOf('sb_view');
+    assert.ok(offset > 0);
+    if (asset === 'wasm') assert.deepEqual([body[offset - 1], body[offset + 7]], [7, 0]);
+    body.write('sb_xiew', offset);
+    return route.fulfill({ body, contentType: asset === 'wasm' ? 'application/wasm' : 'text/javascript' });
+  }
+  return route.continue();
+}
+
+async function errorPanel(page, url) {
+  const panel = page.locator('#backend-error');
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /无法载入|载入失败/);
+  assert.equal(await page.getAttribute('html', 'data-backend'), null);
+  const reload = panel.locator('button[type="button"]');
+  assert.equal(await reload.innerText(), '重新加载');
+  const selected = url.searchParams.get('backend');
+  const alternate = panel.locator('a');
+  assert.equal(await alternate.count(), selected ? 1 : 0);
+  if (selected) {
+    if (selected === 'wasm-gc') assert.match(await panel.innerText(), /wasm/i);
+    const other = new URL(url);
+    other.searchParams.set('backend', selected === 'js' ? 'wasm-gc' : 'js');
+    assert.equal(await alternate.getAttribute('href'), other.href);
+  }
+  return { reload, alternate };
+}
+
 const server = createWebServer();
 const channel = process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
 const browser = await chromium.launch({ headless: true, channel });
 console.log('Headless', channel || 'chromium', browser.version());
 
 // A fresh, nonpersistent context for every navigation keeps saves and caches isolated.
-async function check(url, backend, exercise, blockWasm = false) {
+async function check(url, backend, exercise, fault = '') {
   const offline = url.protocol === 'file:';
+  const requested = url.searchParams.get('backend');
   const page = await browser.newPage({ reducedMotion: 'reduce', serviceWorkers: 'block' });
   page.setDefaultTimeout(15000);
   const requests = [];
   const errors = [];
+  const warnings = [];
+  let restored = false;
   let wasmType;
+  page.on('console', msg => {
+    if (msg.type() === 'warning') warnings.push(msg.text());
+  });
   page.on('response', response => {
     if (new URL(response.url()).pathname.endsWith('/gen/web_bridge.wasm')) {
       wasmType = response.headers()['content-type'];
@@ -62,24 +184,37 @@ async function check(url, backend, exercise, blockWasm = false) {
     if (offline) await page.context().setOffline(true);
     await page.route('**/*', route => {
       const target = new URL(route.request().url());
+      if (target.origin !== url.origin) return route.abort();
       const asset = target.pathname.match(/\/gen\/web_bridge\.(js|wasm)$/)?.[1];
-      if (asset) requests.push(asset);
-      if (target.origin !== url.origin || (blockWasm && asset === 'wasm')) return route.abort();
-      return route.continue();
+      if (!asset) return route.continue();
+      requests.push(asset);
+      return intercept(route, asset, restored ? '' : fault);
     });
     await page.goto(url.href);
+    const expected = [];
+    if (!offline && requested !== 'js') expected.push('wasm');
+    if (!offline && (backend === 'js' || requested === 'js' || fault === 'both-404')) expected.push('js');
     if (backend === 'error') {
-      const message = page.locator('#backend-error');
-      await message.waitFor();
-      assert.match(await message.innerText(), /wasm/i);
-      const retry = new URL(url);
-      retry.searchParams.set('backend', 'js');
-      assert.equal(await message.locator('a').getAttribute('href'), retry.href);
-      assert.equal(await page.getAttribute('html', 'data-backend'), null);
+      const { reload, alternate } = await errorPanel(page, url);
+      assert.deepEqual(requests, expected);
+      // Retry after restoring a missing asset, or leave it broken and
+      // follow the alternate backend link. Both must produce a working UI.
+      if (fault !== 'abort') {
+        restored = fault === 'both-404' || fault === 'missing-wasm';
+        const next = restored || requested === 'js' ? 'wasm-gc' : 'js';
+        await (restored ? reload : alternate).click();
+        await exercise(page);
+        assert.equal(new URL(page.url()).searchParams.get('backend'), restored ? requested : next);
+        assert.equal(await page.getAttribute('html', 'data-backend'), next);
+        expected.push(next === 'js' ? 'js' : 'wasm');
+      }
     } else {
       await page.locator('html[data-backend]').waitFor({ state: 'attached' });
       assert.equal(await page.getAttribute('html', 'data-backend'), backend);
-      if (!offline && backend === 'wasm-gc') assert.equal(wasmType, 'application/wasm');
+      if (!offline && backend === 'wasm-gc') {
+        assert.equal(wasmType, mimeTests[fault] || 'application/wasm');
+      }
+      if (requested === 'wasm') assert.ok(warnings.some(text => /backend.*自动/.test(text)), warnings.join('\n'));
       await exercise(page);
       if (offline) {
         assert.equal(await page.getAttribute('#labLink', 'href'), '#lab');
@@ -89,13 +224,12 @@ async function check(url, backend, exercise, blockWasm = false) {
         assert.equal(await page.getAttribute('html', 'data-backend'), backend);
         await lab(page);
       }
-      assert.deepEqual(errors, []);
     }
-    const expected = backend === 'js' ? (blockWasm ? ['wasm', 'js'] : ['js']) : ['wasm'];
-    assert.deepEqual(requests, offline ? [] : expected);
-    console.log('PASS', url.pathname.split('/').at(-1) + url.search, backend, requests.join(' → ') || 'offline');
+    assert.deepEqual(errors, []);
+    assert.deepEqual(requests, expected);
+    console.log('PASS', url.pathname.split('/').at(-1) + url.search, fault || exercise.name, backend, requests.join(' → ') || 'offline');
   } catch (error) {
-    console.error('FAIL', url.href, { blockWasm, requests, errors });
+    console.error('FAIL', url.href, { fault, requests, errors });
     throw error;
   } finally {
     await page.close();
@@ -112,11 +246,27 @@ try {
     await check(forced, 'wasm-gc', exercise);
     await check(new URL(file + '?backend=js', origin), 'js', exercise);
     await check(auto, 'wasm-gc', exercise);
-    await check(auto, 'js', exercise, true);
-    await check(forced, 'error', exercise, true);
+    await check(auto, 'js', exercise, 'abort');
+    await check(forced, 'error', exercise, 'abort');
   }
+  const sandboxURL = query => new URL('index.html' + (query ? '?backend=' + query : ''), origin);
+  for (const fault of ['missing-wasm', 'wasm-404', 'malformed']) {
+    await check(sandboxURL(), 'js', sandbox, fault);
+  }
+  await check(sandboxURL('wasm-gc'), 'error', sandbox, 'missing-wasm');
+  await check(sandboxURL('wasm-gc'), 'error', sandbox, 'malformed');
+  for (const fault of Object.keys(mimeTests)) {
+    await check(sandboxURL('wasm-gc'), 'wasm-gc', sandbox, fault);
+  }
+  await check(sandboxURL('wasm'), 'wasm-gc', sandbox);
+  await check(sandboxURL('wasm'), 'js', sandbox, 'wasm-404');
+  await check(sandboxURL('js'), 'error', sandbox, 'js-404');
+  await check(sandboxURL('js'), 'error', sandbox, 'missing-js');
+  await check(sandboxURL(), 'error', sandbox, 'both-404');
   await check(new URL('../_build/maze-demo.html', import.meta.url), 'js', maze);
   await check(new URL('../_build/maze-demo-wasm.html', import.meta.url), 'wasm-gc', maze);
+  await check(sandboxURL(), 'wasm-gc', sandboxLayout);
+  await crossBackendSaves(origin);
 } finally {
   server.close();
   await browser.close();

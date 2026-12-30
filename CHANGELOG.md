@@ -7,6 +7,8 @@ All notable changes to `linbei566/timeline_engine` are documented in this file.
 
 ## [0.5.2] - Unreleased
 
+- Check the complete web API before displaying a loaded backend. Keep JS function arity on Wasm-GC, allow multiple sessions to share one compiled module, and retry or switch on initialization errors without requiring top-level await.
+- Keep chat counts and quick dates readable on narrow screens. Verify public checksums against only the ZIP and both offline pages with `node scripts/check-archive.mjs --stage`.
 - Explore by arrival time with second-level ordering, or keep the default breadth-first layers and allow rewinds. [Rank terminal outcomes](docs/routes.md) and reconstruct the best paths. Compact history modes can replay on demand.
 - The [three browser demos](docs/web-backends.md) compile from the same MoonBit sources to Wasm-GC and JS. Automatic mode tries Wasm-GC first. Explicit backend selection makes comparison reproducible. The offline maze and greenhouse ship as separate single-file builds for each target.
 - Added [JS/Wasm-GC comparisons](scripts/check-wasm.mjs), [headless browser checks](scripts/check-browser.mjs) and [local size and performance measurements](scripts/bench-web.mjs). Both targets are verified from the source archive and a moon.work workspace.

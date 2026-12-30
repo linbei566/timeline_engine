@@ -1,16 +1,18 @@
 // Release smoke test. Always exercise a ZIP made from this checkout, never a
-// developer's installed module. Only the generated temporary tree is changed.
+// developer's installed module. With --stage, keep a clean local set of
+// the verified public assets in a new directory under _build/.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const version = readFileSync(join(root, 'moon.mod'), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 assert.ok(version, 'Missing version');
-const temp = mkdtempSync(join(tmpdir(), 'timeline zip '));
+const temp = mkdtempSync(join(tmpdir(), 'timeline 验收 zip '));
 const engine = join(temp, 'engine');
 const app = join(temp, 'consumer');
 const run = (cwd, cmd, ...args) => execFileSync(cmd, args, {
@@ -21,6 +23,29 @@ const builds = [
   { backend: 'js', file: 'web_bridge.js', offline: 'maze-demo.html' },
   { backend: 'wasm-gc', file: 'web_bridge.wasm', offline: 'maze-demo-wasm.html' },
 ];
+
+// Include only the three distributable assets. Never enumerate an existing
+// output directory to make a manifest: it may also contain local QA notes.
+function stage(archive) {
+  const parent = process.argv.includes('--stage') ? join(root, '_build') : temp;
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, 'release-' + version + '-'));
+  const assets = [archive, ...builds.map(b => join(engine, '_build', b.offline))];
+  const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const lines = assets.map(file => {
+    const name = basename(file);
+    copyFileSync(file, join(dir, name));
+    return digest(file) + '  ' + name;
+  });
+  const manifest = join(dir, 'SHA256SUMS.txt');
+  writeFileSync(manifest, lines.join('\n') + '\n');
+  const files = readdirSync(dir).filter(name => name !== basename(manifest)).sort();
+  const expected = files.map(name => digest(join(dir, name)) + '  ' + name);
+  assert.deepEqual(readFileSync(manifest, 'utf8').trimEnd().split('\n').sort(), expected);
+  assert.equal(files.length, 3);
+  console.log('PASS manifest: one source ZIP and two standalone HTML files');
+  if (process.argv.includes('--stage')) console.log('Staged: ' + dir);
+}
 
 try {
   run(root, 'moon', 'package', '--target-dir', join(temp, 'dist'));
@@ -104,6 +129,7 @@ try {
   }
   script('check-package');
   console.log('PASS moon.work: local import, fresh debug and stale release regression');
+  stage(archive);
 } catch (error) {
   if (error.stderr) console.error(error.stderr.slice(-2500));
   throw error;

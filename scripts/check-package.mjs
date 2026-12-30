@@ -33,7 +33,7 @@ for (const name of [
   'simulation/time.mbt', 'simulation/ranking.mbt', 'simulation/history.mbt',
   'docs/routes.md', 'cmd/routes/main.mbt', 'cmd/routes/moon.pkg',
   'cmd/bench_history/main.mbt', 'cmd/bench_history/moon.pkg', 'docs/evidence/routes-memory.log',
-  'web/runtime.js', 'web/wasm-bridge.js', 'web/index.html', 'web/app.js', 'web/lab.js', 'web/package.json',
+  'web/runtime.js', 'web/bridge-contract.js', 'web/wasm-bridge.js', 'web/index.html', 'web/app.js', 'web/lab.js', 'web/package.json',
   'scripts/check-wasm.mjs', 'scripts/check-browser.mjs', 'scripts/bench-web.mjs', 'scripts/serve-web.mjs',
   'scripts/check-bridge.mjs', 'scripts/check-lab.mjs', 'docs/web-backends.md', 'docs/evidence/web-backends.log',
   'docs/evidence/v052-checks.log',

@@ -1,66 +1,102 @@
-timeline_engine v0.5.2 candidate / Windows x64 / moonc 1.0.0-rc3+59b6157b9 / Node v24.16.0
+timeline_engine v0.5.2 candidate 2 / Windows x64 / moonc 1.0.0-rc3+59b6157b9 / Node v24.16.0
 
-moon test --target js --deny-warn  (Debug, then Release)
+moon test --target js --deny-warn (Debug, then Release)
 Total tests: 178, passed: 178, failed: 0.
 Total tests: 178, passed: 178, failed: 0.
-moon test --target wasm --deny-warn  (Debug, then Release)
+moon test --target wasm --deny-warn (Debug, then Release)
 Total tests: 178, passed: 178, failed: 0.
 Total tests: 178, passed: 178, failed: 0.
-moon test --target wasm-gc --deny-warn  (Debug, then Release)
+moon test --target wasm-gc --deny-warn (Debug, then Release)
 Total tests: 178, passed: 178, failed: 0.
 Total tests: 178, passed: 178, failed: 0.
 
-node scripts/check-wasm.mjs  (Debug, then Release, selected output)
+Build then node scripts/check-wasm.mjs, selected output
+[build-web] Running (debug): moon build web_bridge --target js --output-json
+[build-web] Running (debug): moon build web_bridge --target wasm-gc --output-json
 PASS JS vs Wasm-GC: bridge (372 calls)
+PASS greenhouse lab: policy search, all 62 BFS outcomes, first different event, minute boundary, preview isolation, fork, rewind, guards and demo isolation
 PASS JS vs Wasm-GC: lab (63 calls)
 PASS maze: 18 boards, 72273 nodes, 78 replayed trails, deadline ties, guards and isolation
 PASS JS vs Wasm-GC: maze (2754 calls)
-PASS JS vs Wasm-GC: all 48 exports, 3763 calls, bidirectional TC/SB saves and Unicode
+PASS argument guards and unchanged sessions/stats: 30 exports, 48 positions, 536 calls
+PASS MoonBit signatures, arity, mismatched exports and isolated sessions from one module
+PASS JS vs Wasm-GC: all 48 exports, 3767 calls, bidirectional TC/SB saves and Unicode
+[build-web] Running (release): moon build web_bridge --target js --output-json --release
+[build-web] Running (release): moon build web_bridge --target wasm-gc --output-json --release
 PASS JS vs Wasm-GC: bridge (372 calls)
+PASS greenhouse lab: policy search, all 62 BFS outcomes, first different event, minute boundary, preview isolation, fork, rewind, guards and demo isolation
 PASS JS vs Wasm-GC: lab (63 calls)
 PASS maze: 18 boards, 72273 nodes, 78 replayed trails, deadline ties, guards and isolation
 PASS JS vs Wasm-GC: maze (2754 calls)
-PASS JS vs Wasm-GC: all 48 exports, 3763 calls, bidirectional TC/SB saves and Unicode
+PASS argument guards and unchanged sessions/stats: 30 exports, 48 positions, 536 calls
+PASS MoonBit signatures, arity, mismatched exports and isolated sessions from one module
+PASS JS vs Wasm-GC: all 48 exports, 3767 calls, bidirectional TC/SB saves and Unicode
 
-node scripts/check-browser.mjs
+node scripts/check-browser.mjs (Release, per browser)
 Headless msedge 159.0.4402.78
-PASS maze.html?backend=wasm-gc wasm-gc wasm
-PASS maze.html?backend=js js js
-PASS maze.html wasm-gc wasm
-PASS maze.html js wasm → js
-PASS maze.html?backend=wasm-gc error wasm
-PASS lab.html?backend=wasm-gc wasm-gc wasm
-PASS lab.html?backend=js js js
-PASS lab.html wasm-gc wasm
-PASS lab.html js wasm → js
-PASS lab.html?backend=wasm-gc error wasm
-PASS index.html?backend=wasm-gc wasm-gc wasm
-PASS index.html?backend=js js js
-PASS index.html wasm-gc wasm
-PASS index.html js wasm → js
-PASS index.html?backend=wasm-gc error wasm
-PASS maze-demo.html js offline
-PASS maze-demo-wasm.html wasm-gc offline
-
-PLAYWRIGHT_CHANNEL=chrome node scripts/check-browser.mjs
+PASS maze.html?backend=wasm-gc maze wasm-gc wasm
+PASS maze.html?backend=js maze js js
+PASS maze.html maze wasm-gc wasm
+PASS maze.html abort js wasm → js
+PASS maze.html?backend=wasm-gc abort error wasm
+PASS lab.html?backend=wasm-gc lab wasm-gc wasm
+PASS lab.html?backend=js lab js js
+PASS lab.html lab wasm-gc wasm
+PASS lab.html abort js wasm → js
+PASS lab.html?backend=wasm-gc abort error wasm
+PASS index.html?backend=wasm-gc sandbox wasm-gc wasm
+PASS index.html?backend=js sandbox js js
+PASS index.html sandbox wasm-gc wasm
+PASS index.html abort js wasm → js
+PASS index.html?backend=wasm-gc abort error wasm
+PASS index.html missing-wasm js wasm → js
+PASS index.html wasm-404 js wasm → js
+PASS index.html malformed js wasm → js
+PASS index.html?backend=wasm-gc missing-wasm error wasm → wasm
+PASS index.html?backend=wasm-gc malformed error wasm → js
+PASS index.html?backend=wasm-gc wrong-mime wasm-gc wasm
+PASS index.html?backend=wasm-gc wasm-charset wasm-gc wasm
+PASS index.html?backend=wasm sandbox wasm-gc wasm
+PASS index.html?backend=wasm wasm-404 js wasm → js
+PASS index.html?backend=js js-404 error js → wasm
+PASS index.html?backend=js missing-js error js → wasm
+PASS index.html both-404 error wasm → js → wasm
+PASS maze-demo.html maze js offline
+PASS maze-demo-wasm.html maze wasm-gc offline
+PASS index.html sandboxLayout wasm-gc wasm
+PASS sandbox save slots: JS → Wasm-GC → JS, both slots independent
 Headless chrome 159.0.8154.113
-PASS maze.html?backend=wasm-gc wasm-gc wasm
-PASS maze.html?backend=js js js
-PASS maze.html wasm-gc wasm
-PASS maze.html js wasm → js
-PASS maze.html?backend=wasm-gc error wasm
-PASS lab.html?backend=wasm-gc wasm-gc wasm
-PASS lab.html?backend=js js js
-PASS lab.html wasm-gc wasm
-PASS lab.html js wasm → js
-PASS lab.html?backend=wasm-gc error wasm
-PASS index.html?backend=wasm-gc wasm-gc wasm
-PASS index.html?backend=js js js
-PASS index.html wasm-gc wasm
-PASS index.html js wasm → js
-PASS index.html?backend=wasm-gc error wasm
-PASS maze-demo.html js offline
-PASS maze-demo-wasm.html wasm-gc offline
+PASS maze.html?backend=wasm-gc maze wasm-gc wasm
+PASS maze.html?backend=js maze js js
+PASS maze.html maze wasm-gc wasm
+PASS maze.html abort js wasm → js
+PASS maze.html?backend=wasm-gc abort error wasm
+PASS lab.html?backend=wasm-gc lab wasm-gc wasm
+PASS lab.html?backend=js lab js js
+PASS lab.html lab wasm-gc wasm
+PASS lab.html abort js wasm → js
+PASS lab.html?backend=wasm-gc abort error wasm
+PASS index.html?backend=wasm-gc sandbox wasm-gc wasm
+PASS index.html?backend=js sandbox js js
+PASS index.html sandbox wasm-gc wasm
+PASS index.html abort js wasm → js
+PASS index.html?backend=wasm-gc abort error wasm
+PASS index.html missing-wasm js wasm → js
+PASS index.html wasm-404 js wasm → js
+PASS index.html malformed js wasm → js
+PASS index.html?backend=wasm-gc missing-wasm error wasm → wasm
+PASS index.html?backend=wasm-gc malformed error wasm → js
+PASS index.html?backend=wasm-gc wrong-mime wasm-gc wasm
+PASS index.html?backend=wasm-gc wasm-charset wasm-gc wasm
+PASS index.html?backend=wasm sandbox wasm-gc wasm
+PASS index.html?backend=wasm wasm-404 js wasm → js
+PASS index.html?backend=js js-404 error js → wasm
+PASS index.html?backend=js missing-js error js → wasm
+PASS index.html both-404 error wasm → js → wasm
+PASS maze-demo.html maze js offline
+PASS maze-demo-wasm.html maze wasm-gc offline
+PASS index.html sandboxLayout wasm-gc wasm
+PASS sandbox save slots: JS → Wasm-GC → JS, both slots independent
 
 Selected output from cmd/verify, verify-cross-version.mjs and check-save-compat.mjs
 [1/3] Exhaustive Gregorian Calendar (0001-01-01..9999-12-31): 3652059 dates verified (roundtrip + leap + days_in_month + Sakamoto weekday oracle), 0 failures | fnv1a64=324f59bed1f8a4dd

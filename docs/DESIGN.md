@@ -256,7 +256,7 @@ sequenceDiagram
 │   ├── export-maze.mjs            # Build the offline maze and greenhouse HTML
 │   ├── check-maze.mjs             # Compare maze waves with an independent BFS
 │   ├── check-lab.mjs              # Validate the greenhouse outcomes and branch isolation
-│   ├── check-archive.mjs          # Rebuild a clean ZIP standalone and in a workspace
+│   ├── check-archive.mjs          # Check ZIP and workspace builds, optionally stage public assets and checksums
 │   ├── check-save-compat.mjs      # Byte and replay comparison against v0.5.0
 │   ├── check-package.mjs          # Check version, source files and generated bundle exclusion after a web build
 │   ├── check-bridge.mjs           # 40 automated adversarial probes (29 legacy tc_* + 11 v0.3 class_sandbox & guide probes)

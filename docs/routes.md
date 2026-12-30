@@ -7,7 +7,7 @@
 | 坐船 | 1 | 09:00 | 10 |
 | 步行 | 5 | 08:25 | 5 |
 
-在当前源码根目录运行[过河示例](../cmd/routes/main.mbt)。本页用到的新增接口尚未包含在 Mooncakes v0.5.1 中。
+在当前源码根目录运行[过河示例](../cmd/routes/main.mbt)。本页的时间排序、结局评分和可选历史策略需要 v0.5.2 或更新版本。
 
 ```sh
 moon run cmd/routes --target js --release

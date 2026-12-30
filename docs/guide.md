@@ -70,6 +70,10 @@ node scripts/check-package.mjs
 
 若只想运行网页，在构建后执行 `node scripts/serve-web.mjs`，打开 [迷宫](http://127.0.0.1:4173/maze.html)、[温室](http://127.0.0.1:4173/lab.html)或[班级时间胶囊](http://127.0.0.1:4173/)。网页优先使用 Wasm-GC，初始化失败后使用 JavaScript。离线版由 `export-maze.mjs` 生成，两份单文件各自包含迷宫与温室。详见[指定后端与性能对照](web-backends.md)。
 
+### 本地准备发布文件
+
+运行 `node scripts/check-archive.mjs --stage`，通过解压重建、文档示例和工作区复测后，终端会打印新目录的位置。目录下只有源码 ZIP、两份离线 HTML 和 `SHA256SUMS.txt`。清单只校验前三个文件，独立测试报告和提示词留在目录外。此命令不会上传或发布。
+
 ## 花园规则
 
 The example below starts from an empty garden. Jump past the bloom check, rewind to water the garden, then compare the two outcomes. The world changes, but the character remembers both observations.
@@ -195,7 +199,7 @@ Import `"linbei566/timeline_engine/simulation" @sim` in your `moon.pkg` for step
 - [Simulation API and example](simulation.md) · [Maze rules](../examples/maze/movement.mbt) · [Greenhouse comparison](../web_bridge/lab_search.mbt)
 - Use a state key only when merging equal keys preserves the question you want to answer. The maze keeps the first arrival per state. The greenhouse retains every start time.
 
-The current source tree also supports arrival-time order, top-k terminal scores and optional replay from sparse snapshots. Run `moon run cmd/routes --target js --release` from the repository root for a [worked example](routes.md). These additions are not in the published v0.5.1 package.
+The current source tree also supports arrival-time order, top-k terminal scores and optional replay from sparse snapshots. Run `moon run cmd/routes --target js --release` from the repository root for a [worked example](routes.md). These additions require v0.5.2 or later.
 
 ## JSON saves (v0.5.1)
 

@@ -105,6 +105,7 @@ body {
 
 .quick-dates {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: center;
 }
@@ -174,6 +175,7 @@ body {
 .btn-chip {
   font-family: var(--mono);
   font-size: 12px;
+  white-space: nowrap;
   padding: 5px 8px;
   background: #fff;
 }
@@ -905,6 +907,31 @@ body {
   font-size: 11px;
   color: var(--ink-muted);
   margin-top: 2px;
+}
+
+/* 标题和消息数优先并排，说明独占下一行。窄屏下整枚徽标换行。 */
+.qq-panel .panel-header {
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+
+.qq-panel .panel-header > div {
+  display: contents;
+}
+
+.qq-panel .panel-sub {
+  order: 1;
+  flex-basis: 100%;
+}
+
+#chat-count {
+  white-space: nowrap;
+}
+
+#chat-heading,
+.contact-tab > span:first-child,
+.chat-sender {
+  overflow-wrap: anywhere;
 }
 
 .contact-tabs {

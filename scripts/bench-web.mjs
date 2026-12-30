@@ -6,11 +6,16 @@ import { gzipSync } from 'node:zlib';
 
 const js = new URL('../web/gen/web_bridge.js', import.meta.url);
 const wasm = new URL('../web/gen/web_bridge.wasm', import.meta.url);
+const contract = new URL('../web/bridge-contract.js', import.meta.url);
 const adapter = new URL('../web/wasm-bridge.js', import.meta.url);
 
 // Bypass the common browser loader. A Wasm failure must fail this benchmark.
 async function load(backend) {
-  if (backend === 'js') return import(js);
+  if (backend === 'js') {
+    const [{ assertBridge }, api] = await Promise.all([import(contract), import(js)]);
+    assertBridge(api);
+    return api;
+  }
   const { createWasmBridge } = await import(adapter);
   return createWasmBridge(readFileSync(wasm));
 }
@@ -82,6 +87,21 @@ function checkGreenhouse(rows) {
   }
 }
 
+// A small call can spend a larger fraction of its time crossing the
+// boundary. Vary the minute and retain every string for untimed comparison.
+function dates(bridge) {
+  const results = new Array(50000);
+  for (let i = 0; i < results.length; i++) {
+    results[i] = bridge.smoke_jump_date(2028, 2, 29, 13, i % 60, 2024, 2, 29);
+  }
+  return results;
+}
+
+function checkDates(results) {
+  const expected = Array.from({ length: 60 }, (_, i) => 'OK:2024-02-29 13:' + String(i).padStart(2, '0'));
+  assert.ok(results.every((value, i) => value === expected[i % 60]));
+}
+
 function measure(bridges, label, run, check) {
   const times = [[], []];
   for (let i = 0; i < 9; i++) {
@@ -106,16 +126,17 @@ if (process.argv[2] === '--init') {
   assert.equal(typeof bridge.maze_reset, 'function');
   console.log(ms);
 } else {
-  if (![js, wasm, adapter].every(existsSync) || [js, wasm].some(file => existsSync(new URL(file.href + '.map')))) {
+  if (![js, wasm, contract, adapter].every(existsSync) || [js, wasm].some(file => existsSync(new URL(file.href + '.map')))) {
     throw new Error('Expected both Release builds. Run node scripts/build-web.mjs --release');
   }
   console.log('Node', process.version, process.platform, process.arch);
-  sizes('JS', [js]);
-  sizes('Wasm-GC + adapter', [wasm, adapter]);
+  sizes('JS + contract', [js, contract]);
+  sizes('Wasm-GC + adapter + contract', [wasm, adapter, contract]);
   startup();
   const bridges = [await load('js'), await load('wasm')];
-  console.log('Median of 7 alternating runs after 2 warmups, including JSON.parse.');
+  console.log('Median of 7 alternating runs after 2 warmups. Maze and greenhouse include JSON.parse.');
   measure(bridges, 'Key maze 101x61 seed 2130, reset through exhaustion', maze, checkMaze);
   measure(bridges, 'Greenhouse, 100 solve + enumerate pairs across both policies', greenhouse, checkGreenhouse);
+  measure(bridges, '50,000 short date jumps (string result)', dates, checkDates);
   console.log('PASS full response parity and expected results');
 }

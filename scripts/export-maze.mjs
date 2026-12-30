@@ -43,17 +43,19 @@ ${maze.template}
 ${lab.template}
 <script type="module">
 ${init}
-const isLab = location.hash === '#lab';
-const page = document.getElementById(isLab ? 'page-lab' : 'page-maze');
-document.body.append(page.content);
-document.documentElement.dataset.backend = '${backend}';
-document.querySelector('[data-runtime]').textContent = '${backend === 'js' ? 'JavaScript' : 'Wasm-GC'}';
-window.addEventListener('hashchange', () => location.reload());
-if (isLab) {
-  document.title = ${JSON.stringify(lab.title)};
-  ${lab.code}
-} else {
-  ${maze.code}
+function show(bridge) {
+  const isLab = location.hash === '#lab';
+  const page = document.getElementById(isLab ? 'page-lab' : 'page-maze');
+  document.body.append(page.content);
+  document.documentElement.dataset.backend = '${backend}';
+  document.querySelector('[data-runtime]').textContent = '${backend === 'js' ? 'JavaScript' : 'Wasm-GC'}';
+  window.addEventListener('hashchange', () => location.reload());
+  if (isLab) {
+    document.title = ${JSON.stringify(lab.title)};
+    ${lab.code}
+  } else {
+    ${maze.code}
+  }
 }
 </script></body></html>`;
   writeFileSync(target, html);
@@ -61,14 +63,21 @@ if (isLab) {
 }
 
 emit('maze-demo.html', 'js',
-  `import * as bridge from 'data:text/javascript;base64,${encoded('gen/web_bridge.js')}';`);
+  `import * as bridge from 'data:text/javascript;base64,${encoded('gen/web_bridge.js')}';
+show(bridge);`);
+
+// Resolve the adapter's one static dependency within this standalone file.
+const spec = "from './bridge-contract.js'";
+const adapter = read('wasm-bridge.js');
+assert.ok(adapter.includes(spec), 'Missing bridge contract import');
+const inline = adapter.replace(spec, `from 'data:text/javascript;base64,${encoded('bridge-contract.js')}'`);
 emit('maze-demo-wasm.html', 'wasm-gc', `
-import { createWasmBridge } from 'data:text/javascript;base64,${encoded('wasm-bridge.js')}';
+import { createWasmBridge } from 'data:text/javascript;base64,${Buffer.from(inline).toString('base64')}';
 const bytes = Uint8Array.from(atob('${encoded('gen/web_bridge.wasm')}'), c => c.charCodeAt(0));
-const bridge = await createWasmBridge(bytes).catch(error => {
+createWasmBridge(bytes).then(show, error => {
   const message = document.createElement('p');
   message.id = 'backend-error';
   message.textContent = '此浏览器无法运行 Wasm-GC 离线版，请打开 JavaScript 版 maze-demo.html。';
   document.body.replaceChildren(message);
-  throw error;
+  console.error(error);
 });`);
