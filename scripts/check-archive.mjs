@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -39,10 +39,12 @@ function stage(archive) {
   });
   const manifest = join(dir, 'SHA256SUMS.txt');
   writeFileSync(manifest, lines.join('\n') + '\n');
-  const files = readdirSync(dir).filter(name => name !== basename(manifest)).sort();
-  const expected = files.map(name => digest(join(dir, name)) + '  ' + name);
-  assert.deepEqual(readFileSync(manifest, 'utf8').trimEnd().split('\n').sort(), expected);
+  const files = readdirSync(dir).filter(name => name !== basename(manifest));
   assert.equal(files.length, 3);
+  // Compare whole records on both sides. Digest order is unrelated to filename order.
+  const expected = files.map(name => digest(join(dir, name)) + '  ' + name);
+  const actual = readFileSync(manifest, 'utf8').trimEnd().split(/\r?\n/);
+  assert.deepEqual(actual.sort(), expected.sort());
   console.log('PASS manifest: one source ZIP and two standalone HTML files');
   if (process.argv.includes('--stage')) console.log('Staged: ' + dir);
 }
@@ -51,8 +53,11 @@ try {
   run(root, 'moon', 'package', '--target-dir', join(temp, 'dist'));
   const archive = join(temp, 'dist', 'publish', `linbei566-timeline_engine-${version}.zip`);
   mkdirSync(engine);
-  if (process.platform === 'win32') run(engine, 'tar.exe', '-xf', archive);
-  else run(engine, 'unzip', '-q', archive);
+  // Windows tar can replace non-ASCII characters in argv with '?'. Keep
+  // the Unicode working directory and pass only the relative ZIP path.
+  const zipPath = relative(engine, archive);
+  if (process.platform === 'win32') run(engine, 'tar.exe', '-xf', zipPath);
+  else run(engine, 'unzip', '-q', zipPath);
   assert.ok(!existsSync(join(engine, 'web', 'gen')), 'Generated output leaked into the ZIP');
   script('build-web', '--release');
   script('check-package');
