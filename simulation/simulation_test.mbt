@@ -405,3 +405,17 @@ fn check_mutable_history(history : @simulation.History) -> Unit raise {
   assert_eq(s.node(0).unwrap().world, [])
   assert_eq(source.world_snapshot(), [])
 }
+
+///|
+/// Public aliases support both explicit type annotations and qualified methods.
+test "ordinary simulation keeps its five-parameter API" {
+  let source = @engine.TimelineEngine::start(toy_rules())
+  let sim : @simulation.Simulation[Int32, Int32, Int32, Int32, Unit] = @simulation.start(
+    source,
+    (_, w) => if w == 0 { Options([Act(1)]) } else { Terminal("ok") },
+    max_depth=1,
+    max_steps=1,
+  ).unwrap()
+  assert_eq(@simulation.Simulation::run(sim).unwrap().status, Exhausted)
+  assert_eq(@simulation.Simulation::path(sim, 1), Some([Act(1)]))
+}

@@ -1,0 +1,7 @@
+import {
+  "linbei566/timeline_engine" @engine,
+  "linbei566/timeline_engine/examples/class_sandbox" @classroom,
+  "linbei566/timeline_engine/simulation" @sim,
+}
+
+pkgtype(kind: "executable")

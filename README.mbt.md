@@ -20,6 +20,10 @@
 
 [用代码重现第一个岔路口](docs/maze.md#从一次选择到两条时间线) · [画面与代码对照](docs/maze.md#画面与代码对照) · [逐层推演 API](docs/simulation.md) · [坐船和步行，谁先到？（按时间推演与排名）](docs/routes.md)
 
+**源码预览** · [带着记忆回到过去](docs/informed.md) · [最少改几步能改变结局？](docs/rewrite.md) · 运行 `moon run cmd/capsule --target js` 体验冰可乐赌约。
+
+[自动检查结局和死路](docs/verification-report.md) · [保存推演再继续](docs/progress.md) · 运行 `node scripts/check-progress.mjs`，让两个进程接力推演末班船。
+
 ## Install & Quick Start
 
 在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [Mooncakes 上的 v0.5.2](https://mooncakes.io/docs/linbei566/timeline_engine)。

@@ -1,4 +1,4 @@
-// Run with node scripts/check-save-compat.mjs [v0.5.0|v0.5.1]. Requires that local
+// Run with node scripts/check-save-compat.mjs [v0.5.0|v0.5.1|v0.5.2]. Requires that local
 // tag, git, tar and MoonBit. Build both bridges from source outside _build.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tag = process.argv[2] ?? 'v0.5.0';
-assert.ok(['v0.5.0', 'v0.5.1'].includes(tag), 'Expected v0.5.0 or v0.5.1');
+assert.ok(['v0.5.0', 'v0.5.1', 'v0.5.2'].includes(tag), 'Expected v0.5.0, v0.5.1 or v0.5.2');
 const temp = mkdtempSync(join(tmpdir(), 'timeline-save-'));
 const run = (cwd, cmd, ...args) => execFileSync(cmd, args, {
   cwd, encoding: 'utf8', windowsHide: true,

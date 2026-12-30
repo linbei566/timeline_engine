@@ -4,14 +4,42 @@ package "linbei566/timeline_engine/simulation"
 import {
   "linbei566/timeline_engine",
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
 }
 
 // Values
-pub fn[W, A, E, M, O] start(@timeline_engine.TimelineEngine[W, A, E, M, O], (@timeline_engine.ClockStatus, W) -> Decision[A], max_depth~ : Int32, max_steps~ : Int32, order? : Order, ranking? : Ranking[W, A]?, history? : History, state_key? : ((@timeline_engine.ClockStatus, W) -> String)?, clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?) -> Result[Simulation[W, A, E, M, O], @timeline_engine.EngineError]
+pub fn[W, A : Eq, E, M : Eq, O : Eq] minimum_rewrite(@timeline_engine.TimelineEngine[W, A, E, M, O], Array[@timeline_engine.PlanStep[Move[A, O]]], (Int32, @timeline_engine.ClockStatus, Knowledge[W, M]) -> Array[@timeline_engine.PlanStep[Move[A, O]]], (@timeline_engine.ClockStatus, Knowledge[W, M]) -> Bool, max_steps~ : Int32, protected_slots? : Array[Int32], clones? : CloneHooks[W, A, M, O], clone_action? : ((A) -> A)?, clone_observation? : ((O) -> O)?) -> Result[RewriteSearch[A, O], @timeline_engine.EngineError]
+
+pub let progress_version : Int32
+
+pub fn[W, A : Eq, E, M : Eq, O] resume_informed(Progress[Knowledge[W, M], Move[A, O], A, M], (@timeline_engine.SaveData[A, M]) -> Result[@timeline_engine.TimelineEngine[W, A, E, M, O], @timeline_engine.EngineError], (@timeline_engine.ClockStatus, Knowledge[W, M]) -> Decision[Move[A, O]], profile~ : String, max_depth? : Int32, max_steps? : Int32, ranking? : Ranking[Knowledge[W, M], Move[A, O]]?, state_key? : ((@timeline_engine.ClockStatus, Knowledge[W, M]) -> String)?, clones? : CloneHooks[W, A, M, O], clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?, clone_memory? : ((M) -> M)?, clone_observation? : ((O) -> O)?) -> Result[Traversal[Knowledge[W, M], Move[A, O], W, A, E, M, O], @timeline_engine.EngineError]
+
+pub fn[W, A : Eq, E, M : Eq, O] resume_search(Progress[W, A, A, M], (@timeline_engine.SaveData[A, M]) -> Result[@timeline_engine.TimelineEngine[W, A, E, M, O], @timeline_engine.EngineError], (@timeline_engine.ClockStatus, W) -> Decision[A], profile~ : String, max_depth? : Int32, max_steps? : Int32, ranking? : Ranking[W, A]?, state_key? : ((@timeline_engine.ClockStatus, W) -> String)?, clones? : CloneHooks[W, A, M, O], clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?) -> Result[Traversal[W, A, W, A, E, M, O], @timeline_engine.EngineError]
+
+pub fn[W, A, E, M, O] start(@timeline_engine.TimelineEngine[W, A, E, M, O], (@timeline_engine.ClockStatus, W) -> Decision[A], max_depth~ : Int32, max_steps~ : Int32, order? : Order, ranking? : Ranking[W, A]?, history? : History, state_key? : ((@timeline_engine.ClockStatus, W) -> String)?, clones? : CloneHooks[W, A, M, O], clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?) -> Result[Traversal[W, A, W, A, E, M, O], @timeline_engine.EngineError]
+
+pub fn[W, A, E, M, O] start_informed(@timeline_engine.TimelineEngine[W, A, E, M, O], (@timeline_engine.ClockStatus, Knowledge[W, M]) -> Decision[Move[A, O]], max_depth~ : Int32, max_steps~ : Int32, order? : Order, ranking? : Ranking[Knowledge[W, M], Move[A, O]]?, history? : History, state_key? : ((@timeline_engine.ClockStatus, Knowledge[W, M]) -> String)?, clones? : CloneHooks[W, A, M, O], clone_world? : ((W) -> W)?, clone_action? : ((A) -> A)?, clone_memory? : ((M) -> M)?, clone_observation? : ((O) -> O)?) -> Result[Traversal[Knowledge[W, M], Move[A, O], W, A, E, M, O], @timeline_engine.EngineError]
+
+pub fn[W, A : Eq, E, M : Eq, O] try_informed(@timeline_engine.TimelineEngine[W, A, E, M, O], Array[@timeline_engine.PlanStep[Move[A, O]]], clones? : CloneHooks[W, A, M, O], clone_observation? : ((O) -> O)?) -> Result[@timeline_engine.TimelineEngine[W, A, E, M, O], @timeline_engine.EngineError]
 
 // Errors
 
 // Types and methods
+pub struct CloneHooks[W, A, M, O] {
+  world : ((W) -> W)?
+  action : ((A) -> A)?
+  memory : ((M) -> M)?
+  observation : ((O) -> O)?
+}
+pub fn[W, A, M, O] CloneHooks::new(world? : (W) -> W, action? : (A) -> A, memory? : (M) -> M, observation? : (O) -> O) -> Self[W, A, M, O]
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub struct ClosedLoop {
+  members : Array[Int32]
+  id : Int32
+  cycle : Array[Int32]
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum Decision[A] {
   Options(Array[@timeline_engine.PlanStep[A]])
@@ -19,17 +47,37 @@ pub(all) enum Decision[A] {
 }
 
 #derive(Eq, @debug.Debug)
+pub struct EndingResult {
+  label : String
+  status : Reachability
+}
+pub impl @json.ToJson for EndingResult
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum History {
   Full
   PathsOnly
   Every(Int32)
 }
 
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub struct Knowledge[W, M] {
+  world : W
+  memories : Array[M]
+}
+pub fn[W, M] Knowledge::new(W, Array[M], clone_world? : ((W) -> W)?, clone_memory? : ((M) -> M)?) -> Self[W, M]
+
 #derive(Eq, @debug.Debug)
 pub(all) enum Merit {
   Goal(Int64)
   Fallback(Int64)
   Ignore
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) enum Move[A, O] {
+  Do(A)
+  Observe(O)
 }
 
 #derive(Eq, @debug.Debug)
@@ -43,7 +91,7 @@ pub struct Node[W, A] {
   status : NodeStatus
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum NodeStatus {
   Live
   Expanded
@@ -52,16 +100,36 @@ pub(all) enum NodeStatus {
   Cut
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum Objective {
   Minimize
   Maximize
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum Order {
   ByDepth
   ByTime
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Progress[V, T, A, M] {
+  version : Int32
+  profile : String
+  order : Order
+  history : History
+  max_depth : Int32
+  max_steps : Int32
+  status : Status
+  attempted : Int32
+  rejected : Int32
+  last_rejection : @timeline_engine.EngineError?
+  nodes : Array[SavedNode[V, T]]
+  seen : Map[String, Int32]?
+  ranking : SavedRanking?
+  frontier : Array[SavedFrontier[T, A, M]]
+  arrivals : Array[SavedArrival[T, A, M]]
+  anchors : Array[SavedAnchor[A, M]]
 }
 
 #derive(Eq, @debug.Debug)
@@ -79,21 +147,74 @@ pub(all) struct Ranking[W, A] {
   limit : Int32
 }
 
-type Simulation[W, A, E, M, O]
-pub fn[W, A, E, M, O] Simulation::best(Self[W, A, E, M, O]) -> RankedPlan[A]?
-pub fn[W, A, E, M, O] Simulation::frontier_ids(Self[W, A, E, M, O]) -> Array[Int32]
-pub fn[W, A, E, M, O] Simulation::in_flight(Self[W, A, E, M, O]) -> Int32
-pub fn[W, A, E, M, O] Simulation::node(Self[W, A, E, M, O], Int32) -> Node[W, A]?
-pub fn[W, A, E, M, O] Simulation::path(Self[W, A, E, M, O], Int32) -> Array[@timeline_engine.PlanStep[A]]?
-pub fn[W, A, E, M, O] Simulation::ranked(Self[W, A, E, M, O]) -> Array[RankedPlan[A]]
-pub fn[W, A, E, M, O] Simulation::retained_worlds(Self[W, A, E, M, O]) -> Int32
-pub fn[W, A : Eq, E, M : Eq, O] Simulation::run(Self[W, A, E, M, O]) -> Result[Summary, @timeline_engine.EngineError]
-pub fn[W, A : Eq, E, M : Eq, O] Simulation::step(Self[W, A, E, M, O]) -> Result[Array[Node[W, A]], @timeline_engine.EngineError]
-pub fn[W, A, E, M, O] Simulation::summary(Self[W, A, E, M, O]) -> Summary
-pub fn[W, A, E, M, O] Simulation::terminal_ids(Self[W, A, E, M, O]) -> Array[Int32]
-pub fn[W, A, E, M, O] Simulation::try_node(Self[W, A, E, M, O], Int32) -> Result[Node[W, A]?, @timeline_engine.EngineError]
+#derive(Eq, @debug.Debug)
+pub(all) enum Reachability {
+  Reachable(Int32)
+  Unreachable
+  Unknown
+}
 
 #derive(Eq, @debug.Debug)
+pub struct RewritePlan[A, O] {
+  steps : Array[@timeline_engine.PlanStep[Move[A, O]]]
+  changed : Array[Int32]
+}
+
+#derive(Eq, @debug.Debug)
+pub struct RewriteSearch[A, O] {
+  best : RewritePlan[A, O]?
+  complete : Bool
+  attempted : Int32
+  rejected : Int32
+  last_rejection : @timeline_engine.EngineError?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SavedAnchor[A, M] {
+  id : Int32
+  save : @timeline_engine.SaveData[A, M]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SavedArrival[T, A, M] {
+  serial : Int32
+  parent : Int32
+  step : @timeline_engine.PlanStep[T]
+  save : @timeline_engine.SaveData[A, M]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SavedFrontier[T, A, M] {
+  id : Int32
+  moves : Array[@timeline_engine.PlanStep[T]]
+  save : @timeline_engine.SaveData[A, M]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SavedNode[V, T] {
+  parent : Int32?
+  depth : Int32
+  clock : @timeline_engine.ClockStatus
+  step : @timeline_engine.PlanStep[T]?
+  status : NodeStatus
+  view : V?
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct SavedRanking {
+  objective : Objective
+  limit : Int32
+  scores : Array[SavedScore]
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct SavedScore {
+  id : Int32
+  goal : Bool
+  score : Int64
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum Status {
   Running
   Exhausted
@@ -101,6 +222,27 @@ pub(all) enum Status {
   StepLimit
   Failed
 }
+
+pub(all) enum StoryCheck[V, T] {
+  Invariant(String, (Node[V, T]) -> Bool)
+  MissedWindow(String, (Node[V, T]) -> Bool)
+}
+
+#derive(Eq, @debug.Debug)
+pub struct StoryReport {
+  summary : Summary
+  certified : Bool
+  complete : Bool
+  endings : Array[EndingResult]
+  undeclared : Array[EndingResult]
+  dead_ends : Array[Int32]
+  rejected_only : Array[Int32]
+  cuts : Array[Int32]
+  violations : Array[Violation]
+  closed_loops : Array[ClosedLoop]
+  failure : @timeline_engine.EngineError?
+}
+pub impl @json.ToJson for StoryReport
 
 #derive(Eq, @debug.Debug)
 pub struct Summary {
@@ -115,6 +257,33 @@ pub struct Summary {
   last_rejection : @timeline_engine.EngineError?
 }
 
+type Traversal[V, T, W, A, E, M, O]
+pub fn[V, T, W, A, E, M, O] Traversal::best(Self[V, T, W, A, E, M, O]) -> RankedPlan[T]?
+pub fn[V, T, W, A, E, M, O] Traversal::checkpoint(Self[V, T, W, A, E, M, O], String) -> Result[Progress[V, T, A, M], @timeline_engine.EngineError]
+pub fn[V, T, W, A, E, M, O] Traversal::frontier_ids(Self[V, T, W, A, E, M, O]) -> Array[Int32]
+pub fn[V, T, W, A, E, M, O] Traversal::in_flight(Self[V, T, W, A, E, M, O]) -> Int32
+pub fn[V, T, W, A, E, M, O] Traversal::node(Self[V, T, W, A, E, M, O], Int32) -> Node[V, T]?
+pub fn[V, T, W, A, E, M, O] Traversal::path(Self[V, T, W, A, E, M, O], Int32) -> Array[@timeline_engine.PlanStep[T]]?
+pub fn[V, T, W, A, E, M, O] Traversal::ranked(Self[V, T, W, A, E, M, O]) -> Array[RankedPlan[T]]
+pub fn[V, T, W, A, E, M, O] Traversal::retained_worlds(Self[V, T, W, A, E, M, O]) -> Int32
+pub fn[V, T, W, A : Eq, E, M : Eq, O] Traversal::run(Self[V, T, W, A, E, M, O]) -> Result[Summary, @timeline_engine.EngineError]
+pub fn[V, T, W, A : Eq, E, M : Eq, O] Traversal::step(Self[V, T, W, A, E, M, O]) -> Result[Array[Node[V, T]], @timeline_engine.EngineError]
+pub fn[V, T, W, A, E, M, O] Traversal::summary(Self[V, T, W, A, E, M, O]) -> Summary
+pub fn[V, T, W, A, E, M, O] Traversal::terminal_ids(Self[V, T, W, A, E, M, O]) -> Array[Int32]
+pub fn[V, T, W, A, E, M, O] Traversal::try_node(Self[V, T, W, A, E, M, O], Int32) -> Result[Node[V, T]?, @timeline_engine.EngineError]
+pub fn[V, T, W, A, E, M, O] Traversal::verify(Self[V, T, W, A, E, M, O], Array[String], certified? : Bool, checks? : Array[StoryCheck[V, T]]) -> Result[StoryReport, @timeline_engine.EngineError]
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub struct Violation {
+  name : String
+  id : Int32
+  count : Int32
+  missed_window : Bool
+}
+
 // Type aliases
+pub type InformedSimulation[W, A, E, M, O] = Traversal[Knowledge[W, M], Move[A, O], W, A, E, M, O]
+
+pub type Simulation[W, A, E, M, O] = Traversal[W, A, W, A, E, M, O]
 
 // Traits

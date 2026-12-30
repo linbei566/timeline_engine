@@ -24,7 +24,7 @@ pub struct Maze {
 }
 pub fn Maze::engine(Self) -> @timeline_engine.TimelineEngine[World, Int32, Unit, Unit, Unit]
 pub fn Maze::openings(Self) -> Array[Int32]
-pub fn Maze::simulate(Self) -> @simulation.Simulation[World, Int32, Unit, Unit, Unit]
+pub fn Maze::simulate(Self) -> @simulation.Traversal[World, Int32, World, Int32, Unit, Unit, Unit]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Mode {

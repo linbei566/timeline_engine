@@ -1,6 +1,6 @@
 ///|
 /// Whether lower or higher scores are preferable within each outcome class.
-#derive(Eq, Debug)
+#derive(Eq, Debug, ToJson, FromJson)
 pub(all) enum Objective {
   Minimize
   Maximize
@@ -110,11 +110,11 @@ fn[W, A] Leaders::consider(self : Leaders[W, A], node : Node[W, A]) -> Unit {
 }
 
 ///|
-fn[W, A, E, M, O] Simulation::ranked_plan(
-  self : Simulation[W, A, E, M, O],
+fn[V, T, W, A, E, M, O] Traversal::ranked_plan(
+  self : Traversal[V, T, W, A, E, M, O],
   objective : Objective,
   entry : RankEntry,
-) -> RankedPlan[A] {
+) -> RankedPlan[T] {
   {
     id: entry.id,
     score: objective.rank_key(entry.key),
@@ -128,9 +128,9 @@ fn[W, A, E, M, O] Simulation::ranked_plan(
 /// Best outcome so far, or None when there are no scored candidates. Ties
 /// favor shorter paths, then earlier discovery. Lookup takes O(1) before
 /// reconstructing this path and applying any action clone hook.
-pub fn[W, A, E, M, O] Simulation::best(
-  self : Simulation[W, A, E, M, O],
-) -> RankedPlan[A]? {
+pub fn[V, T, W, A, E, M, O] Traversal::best(
+  self : Traversal[V, T, W, A, E, M, O],
+) -> RankedPlan[T]? {
   guard self.leaders is Enabled(config, _, first) else { return None }
   first.val.map(entry => self.ranked_plan(config.objective, entry))
 }
@@ -139,9 +139,9 @@ pub fn[W, A, E, M, O] Simulation::best(
 /// Return the retained outcomes best first. Each call sorts a snapshot of
 /// the k retained entries in O(k log k), then reconstructs fresh paths
 /// without rerunning the scorer.
-pub fn[W, A, E, M, O] Simulation::ranked(
-  self : Simulation[W, A, E, M, O],
-) -> Array[RankedPlan[A]] {
+pub fn[V, T, W, A, E, M, O] Traversal::ranked(
+  self : Traversal[V, T, W, A, E, M, O],
+) -> Array[RankedPlan[T]] {
   guard self.leaders is Enabled(config, heap, _) else { return [] }
   let entries = heap.to_array()
   entries.rev_in_place()

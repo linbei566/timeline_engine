@@ -188,7 +188,7 @@ pub fn[A, M] decode_with(
     _ =>
       return Err(CorruptedSave("invalid JSON syntax or duplicate object key"))
   }
-  if !valid_tree(parsed, 128) {
+  if !@wire.valid_tree(parsed, 128) {
     return Err(
       CorruptedSave("save contains invalid JSON data or nesting exceeds 128"),
     )

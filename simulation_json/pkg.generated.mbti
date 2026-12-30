@@ -1,0 +1,25 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/simulation_json"
+
+import {
+  "linbei566/timeline_engine",
+  "linbei566/timeline_engine/simulation",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn[V : @json.FromJson, T : @json.FromJson, A : @json.FromJson, M : @json.FromJson] decode(String, max_chars? : Int32) -> Result[@simulation.Progress[V, T, A, M], @timeline_engine.EngineError]
+
+pub fn[V, T, A, M] decode_with(String, decode_view~ : (@json.Json) -> Result[V, @timeline_engine.EngineError], decode_move~ : (@json.Json) -> Result[T, @timeline_engine.EngineError], decode_action~ : (@json.Json) -> Result[A, @timeline_engine.EngineError], decode_memory~ : (@json.Json) -> Result[M, @timeline_engine.EngineError], max_chars? : Int32) -> Result[@simulation.Progress[V, T, A, M], @timeline_engine.EngineError]
+
+pub fn[V : @json.ToJson, T : @json.ToJson, A : @json.ToJson, M : @json.ToJson] encode(@simulation.Progress[V, T, A, M], max_chars? : Int32) -> Result[String, @timeline_engine.EngineError]
+
+pub fn[V, T, A, M] encode_with(@simulation.Progress[V, T, A, M], encode_view~ : (V) -> @json.Json, encode_move~ : (T) -> @json.Json, encode_action~ : (A) -> @json.Json, encode_memory~ : (M) -> @json.Json, max_chars? : Int32) -> Result[String, @timeline_engine.EngineError]
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

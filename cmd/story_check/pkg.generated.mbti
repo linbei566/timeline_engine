@@ -1,0 +1,22 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/cmd/story_check"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+type Action
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+type Place
+
+// Type aliases
+
+// Traits

@@ -67,6 +67,8 @@ try {
   assert.equal(routes.replaceAll('\r\n', '\n').trim(), sample?.trim(), 'Route example differs from documentation');
   script('check-wasm');
   script('export-maze');
+  script('check-progress');
+  console.log('PASS checkpoint in both directions: JS and Wasm-GC');
   for (const { file, offline } of builds) {
     const html = readFileSync(join(engine, '_build', offline), 'utf8');
     assert.ok(html.includes('page-maze') && html.includes('page-lab'));
@@ -108,8 +110,9 @@ try {
   testExample('garden', 'garden_test.mbt', [gardenPkg, garden]);
   testExample('simulation_demo', 'valve_test.mbt', blocks('docs/simulation.md'));
   testExample('route_demo', 'valve_rank_test.mbt', blocks('docs/routes.md'));
+  testExample('informed_demo', 'memory_test.mbt', blocks('docs/informed.md'));
   testExample('json_save', 'save_test.mbt', blocks('docs/save-json.md', '## 自定义格式'));
-  console.log('PASS moon.work: README, garden, simulation, ranked routes and JSON save examples');
+  console.log('PASS moon.work: README, garden, simulation, ranked routes, informed replay and JSON save examples');
 
   // Put deliberately stale bundles where an incorrect workspace copy would look.
   for (const { backend, file } of builds) {
