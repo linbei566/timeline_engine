@@ -2,9 +2,15 @@
 
 用 MoonBit 编写的游戏时间线引擎，无第三方依赖。跳到未来时，它会结算沿途发生的事件。回到过去时，它会撤销之后的行动，重新计算世界状态，同时保留角色的记忆。
 
-**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [离线版 Wasm-GC](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo-wasm.html) · [离线版 JS](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo.html)
+**[▶ 一分钟验收 · 十四年后，谁请可乐？](docs/hackathon.md#一分钟验收)** · [离线体验](docs/guide.md#从源码重建网页) · [九项验收对照](docs/hackathon.md#九项验收对照) · [AI 测试与复现](docs/ai-validation.md)
 
-[安装与使用](#install--quick-start) · [Wasm-GC 与 JS 对照](docs/web-backends.md) · [测试与性能](#测试与性能) · [黑客松验收](docs/hackathon.md) · [Developer guide](docs/guide.md)
+从这份源码的根目录运行 `moon run cmd/capsule --target js --release`。角色去 2026 年读同桌的时间胶囊，再回到 2012 年。教室和时钟都恢复了，角色还记得答案。七步里只改第 4 步，冰可乐就从你请变成了同桌请。
+
+**当前源码 v0.6.0-rc.1**　候选版请用[本地 ZIP 接入](docs/guide.md#用本地-zip-接入)，网页跟随主干部署。已发布的 Mooncakes v0.5.2 可直接运行下方的[温室示例](#install--quick-start)。只想验证已发布功能，可在源码里执行 `moon run cmd/main --target js`，观察回拨后聊天清空、记忆保留。
+
+[流光迷宫](https://linbei566.github.io/timeline_engine/maze.html) · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [离线版 Wasm-GC](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo-wasm.html) · [离线版 JS](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo.html)
+
+[安装与使用](#install--quick-start) · [Wasm-GC 与 JS 对照](docs/web-backends.md) · [测试与性能](#测试与性能) · [Developer guide](docs/guide.md)
 
 ## 流光迷宫 · 多分支推演
 
@@ -16,17 +22,17 @@
 
 ![流光迷宫实机演示。光点在岔路分开，第一条路线赶在关闸前通过，另一条超时](docs/maze-wave.gif)
 
-**试着改变结局。** 选「大型」和「限时闸门」，保留种子 `2130`。第一条路线在第 118 分钟通过。把关闸时间从 119 改成 118，再跑一次。由于同一分钟先关闸，这条路线也会超时。
+**试着改变结局。** 选「大型」和「限时闸门」，保留种子 `2130`。点「跑完」，查看出口记录。自动关闸时间为 119 分钟，第一条路线在第 118 分钟通过。输入 `118`，点「应用设置」再点「跑完」。由于同一分钟先关闸，这条路线也会超时。
 
 [用代码重现第一个岔路口](docs/maze.md#从一次选择到两条时间线) · [画面与代码对照](docs/maze.md#画面与代码对照) · [逐层推演 API](docs/simulation.md) · [坐船和步行，谁先到？（按时间推演与排名）](docs/routes.md)
 
-**源码预览** · [带着记忆回到过去](docs/informed.md) · [最少改几步能改变结局？](docs/rewrite.md) · 运行 `moon run cmd/capsule --target js` 体验冰可乐赌约。
+**源码预览** · [带着记忆回到过去](docs/informed.md) · [最少改几步能改变结局？](docs/rewrite.md)
 
 [自动检查结局和死路](docs/verification-report.md) · [保存推演再继续](docs/progress.md) · 运行 `node scripts/check-progress.mjs`，让两个进程接力推演末班船。
 
 ## Install & Quick Start
 
-在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [Mooncakes 上的 v0.5.2](https://mooncakes.io/docs/linbei566/timeline_engine)。
+若已按本地接入指南配置候选版，跳过这条安装命令。以下命令在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [Mooncakes 上的稳定版 v0.5.2](https://mooncakes.io/docs/linbei566/timeline_engine)。
 
 ```sh
 moon add linbei566/timeline_engine@0.5.2
@@ -61,6 +67,8 @@ test "回到过去开阀，植物存活，角色依然记得它曾经枯萎" {
 [JSON 存读档](docs/save-json.md) · [从零编写游戏规则](docs/guide.md#花园规则) · [本地 ZIP 接入](docs/guide.md#用本地-zip-接入) · [构建网页](docs/guide.md#从源码重建网页)
 
 ## 测试与性能
+
+[当前源码的回归用例](docs/ai-validation.md)可用 `node scripts/check-review.mjs` 复跑，独立核对 64,990 次改写搜索和 4,096 张有限图。
 
 v0.5.2 覆盖 **178 项** MoonBit 测试、**262,144 步**差分验证、[48 个网页接口的双端对照](docs/web-backends.md)和[新旧版双向读档测试](docs/save-json.md#兼容性验证)。
 

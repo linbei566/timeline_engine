@@ -10,7 +10,7 @@ Run `moon add linbei566/timeline_engine@0.5.2` in your MoonBit module. Import th
 
 ## 本地源码
 
-本节使用 [v0.5.2 源码包](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/linbei566-timeline_engine-0.5.2.zip)。使用其他版本时，把下文依赖版本改为对应的 `engine/moon.mod` 版本。
+本节使用本地候选版 `0.6.0-rc.1`。请使用与下方 `moon.mod` 匹配的源码 ZIP。若使用 [已发布的 v0.5.2 源码包](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/linbei566-timeline_engine-0.5.2.zip)，请把依赖版本换成 `0.5.2`。
 
 ### 用本地 ZIP 接入
 
@@ -37,7 +37,7 @@ members = ["engine", "consumer"]
 
 ```text
 name = "example/consumer"
-import { "linbei566/timeline_engine@0.5.2", }
+import { "linbei566/timeline_engine@0.6.0-rc.1", }
 ```
 
 在 `consumer/moon.pkg` 导入包。这个例子仅在测试中使用它，业务代码也需要时去掉末尾的 `for "test"`。
@@ -68,11 +68,13 @@ node scripts/check-package.mjs
 
 构建脚本从本次编译的产物清单定位网页桥接文件。在生成目录中创建缺失的 `web/gen/.moonignore`，避免再次打包时夹带网页产物。已有的自定义忽略规则会原样保留。
 
-若只想运行网页，在构建后执行 `node scripts/serve-web.mjs`，打开 [迷宫](http://127.0.0.1:4173/maze.html)、[温室](http://127.0.0.1:4173/lab.html)或[班级时间胶囊](http://127.0.0.1:4173/)。网页优先使用 Wasm-GC，初始化失败后使用 JavaScript。离线版由 `export-maze.mjs` 生成，两份单文件各自包含迷宫与温室。详见[指定后端与性能对照](web-backends.md)。
+在当前仓库根目录运行 `node scripts/build-web.mjs --release` 后，可直接打开 `_build/acceptance.html` 离线体验一分钟验收。它使用独立的 MoonBit JS 模块。也可以执行 `node scripts/serve-web.mjs`，打开[一分钟验收](http://127.0.0.1:4173/acceptance.html)、[迷宫](http://127.0.0.1:4173/maze.html)、[温室](http://127.0.0.1:4173/lab.html)或[班级时间胶囊](http://127.0.0.1:4173/)。后面三个页面优先使用 Wasm-GC，初始化失败后使用 JavaScript。离线版由 `export-maze.mjs` 生成，两份单文件各自包含迷宫与温室。详见[指定后端与性能对照](web-backends.md)。
 
 ### 本地准备发布文件
 
-运行 `node scripts/check-archive.mjs --stage`，通过解压重建、文档示例和工作区复测后，终端会打印新目录的位置。目录下只有源码 ZIP、两份离线 HTML 和 `SHA256SUMS.txt`。清单只校验前三个文件，独立测试报告和提示词留在目录外。此命令不会上传或发布。
+运行 `node scripts/check-archive.mjs --stage`，通过解压重建、文档示例和工作区复测后，终端会打印新目录的位置。当前源码会生成源码 ZIP、三份离线 HTML（含 `acceptance.html`）和 `SHA256SUMS.txt`。清单校验这四个文件。原始报告和提示词不在交付目录内。此命令不会上传或发布。
+
+在 Release 构建和离线导出后执行 `node scripts/check-privacy.mjs`，检查包清单、网页、离线页面和嵌入模块。归档自检还会对解压后的文件逐项检查，Pages 部署会检查待上传目录。脚本只报告文件、行号和问题类别。发布前还应人工检查截图、文字和提交署名。脚本无法判断所有自由文本中的身份信息，也不扫描远端历史。
 
 ## 花园规则
 
@@ -298,5 +300,5 @@ fn preview_example(
 ## Scope and limitations
 
 - **Client-side save contract**: Validation guarantees structural, version, rule consistency, deterministic replay, and sound necessary-condition screening for chronological/rewind bounds (not a complete proof of full historical reachability for arbitrary tampered saves); competitive online anti-cheat requires server-authoritative counters and signatures.
-- **CI runner coverage**: `ubuntu-latest` and `windows-latest` run automatically on every push/PR; `macos-latest` is kept as manual `workflow_dispatch` to avoid free-tier queue cancellations.
+- Pushes to `main` and pull requests run CI on `ubuntu-latest`, `windows-latest` and `macos-latest` automatically. Ubuntu also runs the independent review suites and browser checks.
 - Use [save_json](save-json.md) to encode and decode v2 saves. Your application chooses where to store a branch and how to label or merge it.

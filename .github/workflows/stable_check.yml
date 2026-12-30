@@ -5,7 +5,6 @@ on:
     branches:
       - main
   pull_request:
-  workflow_dispatch:
 
 env:
   # Pin exact verified MoonBit compiler release for deterministic CI reproducibility
@@ -18,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     continue-on-error: false
     steps:
@@ -89,13 +88,19 @@ jobs:
           node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
           node scripts/check-save-compat.mjs
           node scripts/check-save-compat.mjs v0.5.1
+          node scripts/check-save-compat.mjs v0.5.2
           node scripts/build-web.mjs --debug
           node scripts/check-wasm.mjs
           node scripts/build-web.mjs --release
           node scripts/check-wasm.mjs
           node scripts/export-maze.mjs
           node scripts/check-package.mjs
+          node scripts/check-privacy.mjs
           node scripts/check-archive.mjs
+
+      - name: Cross-check both independent simulation suites
+        if: runner.os == 'Linux'
+        run: node scripts/check-review.mjs
 
       - name: Check browser backends, startup fallback and standalone demos
         if: runner.os == 'Linux'
@@ -104,54 +109,3 @@ jobs:
         run: |
           npm install --prefix _build/browser-tool --no-save --no-package-lock --ignore-scripts playwright-core@1.58.2
           node scripts/check-browser.mjs
-
-  check_macos_manual:
-    if: github.event_name == 'workflow_dispatch'
-    name: check (macos-latest, manual)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Cache pinned MoonBit toolchain (macOS)
-        id: moon-cache-macos
-        uses: actions/cache@v4
-        with:
-          path: ~/.moon
-          key: moonbit-${{ runner.os }}-${{ runner.arch }}-${{ env.MOONBIT_VERSION }}
-
-      - name: Install pinned MoonBit toolchain (macOS)
-        if: steps.moon-cache-macos.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s "$MOONBIT_VERSION"
-
-      - name: Add MoonBit to PATH (macOS)
-        shell: bash
-        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-
-      - name: Verify pinned moon version
-        run: |
-          moon version --all
-          node -e "const { execSync } = require('node:child_process'); const out = execSync('moon version --all', { encoding: 'utf8' }); if (!out.includes(process.env.MOONBIT_VERSION)) { console.error('Expected ' + process.env.MOONBIT_VERSION + ', got:\n' + out); process.exit(1); }"
-
-      - name: moon check, tests, exhaustive verifier, cross-version oracle, and bridge
-        run: |
-          moon check --deny-warn
-          moon test --target all --release
-          moon run cmd/verify --target wasm-gc --release
-          node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
-          node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
-          node scripts/check-save-compat.mjs
-          node scripts/check-save-compat.mjs v0.5.1
-          node scripts/build-web.mjs --release
-          node scripts/check-wasm.mjs
-          node scripts/export-maze.mjs
-          node scripts/check-package.mjs
-          node scripts/check-archive.mjs

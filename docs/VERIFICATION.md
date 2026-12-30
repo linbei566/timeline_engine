@@ -2,13 +2,24 @@
 
 [返回首页](../README.md) · [复现命令](#一键本地复现命令) · [性能基准](#性能基准索引) · [审计记录](evidence/audit-trace.md) · [问题与修复](#检查点与分支修复)
 
+## 发布版与仓库快照
+
+| 复核对象 | 复核方式与结果 |
+| --- | --- |
+| 已发布 v0.5.2 | 在空缓存的独立项目中执行 `moon add linbei566/timeline_engine@0.5.2`，运行 [README](../README.md#install--quick-start) 温室示例，JS 与 Wasm GC 各 1/1 通过。下载的 Mooncakes ZIP 与发布清单 SHA-256 一致，见下方。 |
+| 主干基线 [`78a1e06`](https://github.com/linbei566/timeline_engine/commit/78a1e06c3d7de8e7b962539cf35f1c6eeb14cebd) | [Windows 和 Ubuntu 自动检查](https://github.com/linbei566/timeline_engine/actions/runs/52748537971)与 [macOS 手动检查](https://github.com/linbei566/timeline_engine/actions/runs/52748541686)成功。干净源码副本上 JS Release 共 178/178 通过，三个原申报场景共 30/30 通过。 |
+| 本页对应的验收源码 | 本地 JS、Wasm、Wasm GC 的 Debug 和 Release 各 219/219 通过。Native 本地完成静态检查。自动化流程见[当前工作流](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml)，线上结果请按对应的提交号核对。 |
+| 独立复核 | [两轮 AI 验收与回归](ai-validation.md)区分历史快照和当前可复跑的程序。可用 `node scripts/check-review.mjs` 做双端对照。 |
+
+v0.5.2 源码 ZIP 的 SHA-256 为 `708a06ead5c62063fefbf2c786b3e646e3595eb778641853ce8d205d5e08410b`。旧标签中的归档自检在排序摘要时可能误报，在 Windows 含非 ASCII 字符的临时目录下也可能解压失败。主干基线修复了 [自检脚本](../scripts/check-archive.mjs)。上述三平台记录对应修复后的提交。复查旧版游戏功能可直接运行 `moon run cmd/main --target js` 和示例测试，归档自检请使用修复后的仓库源码。
+
 ## v0.5.2 网页后端对照
 
-[本地复测记录](evidence/v052-checks.log)覆盖 JS、Wasm 与 Wasm-GC 的 Debug 和 Release 六组构建，各 178/178 通过。JS 与 Wasm-GC 每种构建模式对照 3,767 次调用。Windows 上的 Chrome 与 Edge 各通过 31 个浏览器场景。v0.5.2 与 v0.5.0、v0.5.1 的两个示例存档均能双向读取和续玩。本机缺少 C 编译器，Native 仅做全目标静态检查。
+[v0.5.2 第二个候选包的复测记录](evidence/v052-checks.log)覆盖 JS、Wasm 与 Wasm-GC 的 Debug 和 Release 六组构建，各 178/178 通过。JS 与 Wasm-GC 每种构建模式对照 3,767 次调用。Windows 上的 Chrome 与 Edge 各通过 31 个浏览器场景。v0.5.2 与 v0.5.0、v0.5.1 的两个示例存档均能双向读取和续玩。本机缺少 C 编译器，Native 仅做全目标静态检查。
 
 [复现说明与基准](web-backends.md)给出浏览器后端选择、下载体积与本地运行耗时。[双端对照脚本](../scripts/check-wasm.mjs)直接创建 Wasm-GC 实例和独立 JS 会话。两端分别执行全部 48 个接口，核对时间胶囊和班级沙盒跨端读档后的操作、Unicode、秒余量及错误响应。迷宫的每层节点同时接受独立搜索结果核对，温室按两种同分钟顺序验证 62 个结局。
 
-[浏览器测试](../scripts/check-browser.mjs)包括三个页面各五种启动场景、十二组额外故障和参数测试、两份离线演示、四种窗口尺寸下的排版核对，以及从 JS 存档到 Wasm-GC 再回 JS 的续玩。所有检查在临时浏览器上下文完成。CI 只在 Ubuntu 的常规检查中运行浏览器测试，macOS 仍由手动工作流触发。
+[浏览器测试](../scripts/check-browser.mjs)包括三个页面各五种启动场景、十二组额外故障和参数测试、两份离线演示、四种窗口尺寸下的排版核对，以及从 JS 存档到 Wasm-GC 再回 JS 的续玩。所有检查在临时浏览器上下文完成。当前源码在推送到 `main` 和收到拉取请求时自动运行 Ubuntu、Windows 和 macOS 三平台检查，浏览器测试仅在 Ubuntu 运行。
 
 ### 网页与交付修复
 
@@ -141,7 +152,7 @@ flowchart TD
 
 ### 一键本地复现命令
 
-在项目根目录执行。网页双端验证使用 MoonBit CLI 与 Node.js 24。完整的 `--target all` 测试需要本机 C 编译器。只有源码 ZIP 时可先执行第一组命令。跨版本对照需要带对应标签的 Git 仓库。解压检查在 Windows 使用 `tar.exe`，其他平台使用 `unzip`。
+在项目根目录执行。网页双端验证使用 MoonBit CLI 与 Node.js 24。完整的 `--target all` 测试需要本机 C 编译器。使用当前源码 ZIP 时可先执行第一组命令。若使用 v0.5.2 的历史发布包，见[版本区别](#发布版与仓库快照)。跨版本对照需要带对应标签的 Git 仓库。解压检查在 Windows 使用 `tar.exe`，其他平台使用 `unzip`。
 
 ```bash
 moon check --target all --deny-warn
@@ -151,6 +162,7 @@ moon test --target wasm --release
 node scripts/build-web.mjs --release
 node scripts/check-wasm.mjs
 node scripts/check-package.mjs
+node scripts/check-privacy.mjs
 node scripts/check-archive.mjs
 ```
 
@@ -167,6 +179,7 @@ node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
 node scripts/check-save-compat.mjs
 node scripts/check-save-compat.mjs v0.5.1
+node scripts/check-save-compat.mjs v0.5.2
 node scripts/build-web.mjs --debug && node scripts/check-wasm.mjs
 node scripts/build-web.mjs --release && node scripts/check-wasm.mjs
 node scripts/bench-web.mjs
@@ -194,9 +207,9 @@ moon package --list
 ### 远端 CI 实测记录
 
 - 工作流配置：[`.github/workflows/stable_check.yml`](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml)（已固定官方 MoonBit 工具链版本 **`1.0.0-rc3+59b6157b9`** 并做版本强断言，且随每次 CI 直接执行 `cmd/verify` 与 `scripts/verify-cross-version.mjs`）。
-- 必需门禁平台：`ubuntu-latest` + `windows-latest`（每次 push/PR 自动覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI、`cmd/verify` 全量历法与 4,096 场景差分、`v0.2.2` 和 `v0.4.0` 跨版本 SHA-256 对拍、debug/release 双模式 40 项桥接探针、温室实验和发包清单检查；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿，`v0.3.0` 对应 PR #1 CI [Run #51782966171](https://github.com/linbei566/timeline_engine/actions/runs/51782966171) 与三平台固定工具链全绿 [Run #51813168581](https://github.com/linbei566/timeline_engine/actions/runs/51813168581)，`v0.3.1` 对应双平台全绿 [Run #51940424045](https://github.com/linbei566/timeline_engine/actions/runs/51940424045)）。
+- 推送到 `main` 和拉取请求自动在 `ubuntu-latest`、`windows-latest` 和 `macos-latest` 上运行检查（覆盖 `native`、`js`、`wasm`、`wasm-gc` 的 debug/release 测试、未跟踪 `.mbti` 漂移检查、CLI、`cmd/verify` 全量历法与 4,096 场景差分、`v0.2.2` 和 `v0.4.0` 跨版本 SHA-256 对拍、debug/release 双模式 40 项桥接探针、温室实验和发包清单检查；`v0.2.2` 对应 CI [Run #51685091106](https://github.com/linbei566/timeline_engine/actions/runs/51685091106) 三平台全绿，`v0.3.0` 对应 PR #1 CI [Run #51782966171](https://github.com/linbei566/timeline_engine/actions/runs/51782966171) 与三平台固定工具链全绿 [Run #51813168581](https://github.com/linbei566/timeline_engine/actions/runs/51813168581)，`v0.3.1` 对应双平台全绿 [Run #51940424045](https://github.com/linbei566/timeline_engine/actions/runs/51940424045)）。
 - `v0.1.0`～`v0.3.1` 均已实测发布至 [`mooncakes.io`](https://mooncakes.io/docs/linbei566/timeline_engine)（含 GitHub Releases），并在全新空白工程通过 `moon add linbei566/timeline_engine@0.3.1` 完成洁净室验装。
-- **明确未自动化项**：`macos-latest` 因免费 runner 队列频繁超时被设为 `workflow_dispatch` 手动触发，未随每次 push 自动执行。
+- 三个平台独立运行，任一平台失败都会影响总结果。上面的历史记录按当时的工作流标注。
 
 ---
 

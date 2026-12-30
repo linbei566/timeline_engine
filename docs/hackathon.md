@@ -2,24 +2,57 @@
 
 [返回首页](../README.md) · [安装与使用](guide.md) · [完整测试与复现命令](VERIFICATION.md) · [版本记录](../CHANGELOG.md)
 
-## 先看两个例子
+## 一分钟验收
 
-- 在[流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)选择「大型」和「限时闸门」，保留种子 `2130`。把关闸时间从 119 分钟改成 118 分钟，原本能过的第一条路线也会被挡住。见[分支与事件的对应关系](maze.md)。
-- 在[温室](https://linbei566.github.io/timeline_engine/lab.html)展开「推演最晚开阀时间」，切换正午的结算顺序，观察 11:55 开始的行动如何改变结果。见[逐分钟对照](planning.md)。
+**十四年后，谁请可乐？**　双击候选包附带的 `acceptance.html` 即可离线体验。只有源码时，可[本地生成互动页面](guide.md#从源码重建网页)，也可以直接在项目根目录运行下面的命令。
 
-## 验收入口
+```sh
+moon run cmd/capsule --target js --release
+```
 
-| 项目 | 证据 |
+| 操作 | 观察结果 | 验证的能力 |
+| --- | --- | --- |
+| 先选「西瓜」，去 2026 年读胶囊 | 得知同桌最爱吃芒果干 | 观察产生角色记忆 |
+| 带着记忆回到 2012 年 | 教室与出发时相同，时钟回到 7 月 28 日 14:00，仍记得芒果干 | 世界回拨与记忆保留 |
+| 保持默认设置，搜索最少改动 | 只替换七步中的第 4 步，重放后改由同桌请客 | 固定其他六步的等长改写与结局验证 |
+
+**再试两种选择。** 在结果页点「修改限制」，锁住第 4 步再搜索，原答案不能改变，结果应为无解。点「换个答案再试」，选「芒果干」走完同样的流程，结果应为零步改动。下方测试会核对这三种情况。
+
+```sh
+moon test cmd/capsule --target js --release --deny-warn
+```
+
+[网页和命令行共用的 MoonBit 规则](../internal/capsule/story.mbt) · [断言](../cmd/capsule/main_wbtest.mbt) · [搜索边界](rewrite.md) · [两轮 AI 复核与可复跑用例](ai-validation.md)
+
+### 手头只有已发布的 v0.5.2
+
+带记忆的路线搜索、最小改写、剧情检查和推演进度保存属于后续源码。验证已发布版时可以从 [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) 安装，照 [README 的温室测试](../README.md#install--quick-start) 复现。若使用 [v0.5.2 源码](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.2)，执行以下命令。
+
+```sh
+moon run cmd/main --target js
+moon test examples/time_capsule examples/greenhouse examples/shop_ledger --target js --release
+```
+
+第一条是经典时间胶囊，回拨后应看到 `chat_count=0`、`memories=1`，先后写「苹果」和「梨」会翻转赌约。第二条覆盖原申报的三个场景，共 30 项。经典时间胶囊和上面的班级沙盒采用不同故事规则。
+
+## 九项验收对照
+
+| 月度要求 | 可核对的交付物 |
 |---|---|
-| MoonBit 实现与工具链 | [根包](../moon.pkg)、[推演子包](../simulation/moon.pkg)和[固定编译器版本的工作流](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml) |
-| 公开源码与开发记录 | [提交历史](https://github.com/linbei566/timeline_engine/commits/main/) · [变更记录](../CHANGELOG.md) |
-| 核心行为 | [实现对照](#申报目标与实际交付) · [设计及边界](DESIGN.md) |
-| 安装、使用和复现 | [README](../README.md) · [从 ZIP 接入](guide.md#用本地-zip-接入) · [自定义规则](guide.md#花园规则) |
-| 自动检查、构建和测试 | [GitHub Actions](https://github.com/linbei566/timeline_engine/actions/workflows/stable_check.yml) · [源码包回归](../scripts/check-archive.mjs) |
-| 可运行示例 | [三项原始场景](#三个申报场景的验收结果) · [班级沙盒](https://linbei566.github.io/timeline_engine/) · [班级截图](demo-preview.png) · [迷宫](maze.md) |
-| 核心路径覆盖 | [完整验证记录](VERIFICATION.md) · [复测输出](evidence/release-guards-v050.log) |
-| 包发布 | [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.5.2](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.2) |
-| 许可证 | [Apache-2.0](../LICENSE) · [模块声明](../moon.mod) |
+| 1. MoonBit 为主要实现语言，moonc ≥ 1.0.0-rc3 | [根包](../moon.pkg)与[推演子包](../simulation/moon.pkg)使用 MoonBit。工作流固定 `1.0.0-rc3+59b6157b9`，本地用 `moon version --all` 核对 |
+| 2. 公开仓库与清晰记录 | [主干提交历史](https://github.com/linbei566/timeline_engine/commits/main/) · [变更记录](../CHANGELOG.md) |
+| 3. 源码结构与申报功能 | [申报目标与实现](#申报目标与实际交付) · [设计与边界](DESIGN.md) |
+| 4. README、安装、使用与复现 | [README](../README.md) · [独立项目接入](guide.md#用本地-zip-接入) · [自定义规则](guide.md#花园规则) |
+| 5. 持续集成覆盖检查、构建、测试 | [工作流](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml) · [按提交查看最新结果](https://github.com/linbei566/timeline_engine/actions/workflows/stable_check.yml) · [历史基线](VERIFICATION.md#发布版与仓库快照) |
+| 6. 能运行的示例 | [命令行示例](../cmd/main/main.mbt) · [三个申报场景](#三个申报场景的验收结果) · [流光迷宫](https://linbei566.github.io/timeline_engine/maze.html) |
+| 7. 核心功能测试 | [复现命令](VERIFICATION.md#一键本地复现命令) · [v0.5.2 候选版记录](evidence/v052-checks.log) · [源码独立对照](ai-validation.md) |
+| 8. 发布到 Mooncakes | [包与 API](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.5.2 发布文件](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.2) |
+| 9. 开源协议与来源 | [Apache-2.0](../LICENSE) · [模块声明](../moon.mod) · [分工与致谢](#分工与致谢) |
+
+### 再试两个边界
+
+- [流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)选「大型」「限时闸门」和种子 `2130`，保留自动关闸时间 119，点「跑完」。出口记录中的第一条路线在第 118 分钟通过。输入 `118`，点「应用设置」再点「跑完」，同一条路线变为超时。[规则说明](maze.md)
+- 在[温室](https://linbei566.github.io/timeline_engine/lab.html)展开「推演最晚开阀时间」，切换正午结算顺序，观察 11:55 开始的同一行动能否救活植物。[逐分钟对照](planning.md)
 
 ### 申报目标与实际交付
 
@@ -69,31 +102,6 @@
 | DeepSeek · v0.5.2 | 错版模块即使缺少零参数接口也能通过初始化，带参包装函数丢失参数个数 | [启动检查与双端回归](VERIFICATION.md#网页与交付修复)覆盖导出缺失、多余、参数个数错误及错误输入前后的状态 |
 | Gemini · v0.5.2 | 本地清单包含测试提示词，双端失败时仍显示 JS 切换链接，班级沙盒出现单字折行 | [发布文件与页面回归](VERIFICATION.md#网页与交付修复)逐个核对交付文件，并测试重试路径和四种窗口大小 |
 
-## Verified Usage Scenarios
-
-All five examples live under `examples/` and share the same timeline core.
-
-1. **High-Freedom 2012 Class Time Capsule Micro-Sandbox** (`examples/class_sandbox` — **Live Browser Demo**)
-   - **Who uses it**: Narrative / time-loop / open-sandbox designers demonstrating emergent causality with zero quest rails.
-   - **Inputs**: 5 contacts (`高二(3)班群`, `班长`, `死党`, `同桌`, `班主任`) × 5 orthogonal desktop verbs (chat, forward ANY message to ANY room including self-echo, window-nudge/poke, deploy Layer 2 future secrets, write multi-secret《2026 预言书》capsules + cola bet + free calendar jumping via `ClampToOrigin`), backed by 20 `v0.3.0` static/recurring events + 4 genuinely cancellable dynamic events.
-   - **Verified results**: Forwarding a friend's private confession to the homeroom teacher genuinely cancels his 2026 dynamic confession event (absent from `fired_event_ids`); poking the teacher 3× schedules a dynamic homework raid that vanishes on rewind; stacking future secrets triggers a 2026 class uproar and naturally updates the zero-popup yellow desktop sticky note; `CalendarDate::weekday()` drives live weekday display (`2012-07-28 星期六` ↔ `2026-07-28 星期二`).
-
-2. **Classic Time Capsule Choice Rewriting** (`examples/time_capsule`)
-   - **Inputs**: Calendar jumps (2012 ↔ 2026), timed dialogue actions, read-only `observe(OpenCapsule)`, `0.1.0 -> 0.2.0` save migration, and frozen `v0.2.2` backward-compatibility save loading.
-   - **Verified results**: Full backward compatibility with `v0.2.2` `format_version = 2` saves (`full_replays = 0` via E2); causality isolation guarantees memory alone never alters the world without concrete actions.
-
-3. **Life Simulation / Multi-Day Scheduled Settlement** (`examples/greenhouse`)
-   - **Inputs**: Valve toggling, waiting hours, and `v0.3.0` `static_events` multi-day moisture/settlement ticks.
-   - **Verified results**: Skipping to Day 3 wilts the plant; rewinding to Day 1 and opening the valve saves it while remembering both timelines.
-
-4. **Management Game / Deterministic Replay & Cashflow Auditing** (`examples/shop_ledger`)
-   - **Inputs**: Restocking, dynamic pricing, and `v0.3.0` `generate_recurring_events(Daily)` + `static_events` (10 daily sales + 2 rent dates = 12 static events).
-   - **Verified results**: Over-pricing triggers Day-10 bankruptcy; rewinding to Day 3 recovers cashflow deterministically with bit-identical ledger replay.
-
-5. **Branching Maze** ([walkthrough](maze.md))
-   - Each wave advances all live branches by one move. Merging preserves inventory and the direction of the final approach. Arrival records show the earliest outcome per retained state.
-   - On the 65 × 39 map with seed 2130, the two approaches arrive at minutes 118 and 144. Moving the gate closure from minute 119 to 118 changes the first outcome from success to timeout.
-
 ## 相关 MoonBit 工具
 
 本项目面向游戏内的时钟、行动历史和跨回溯记忆。对比其他库时，可以按所需能力选择。
@@ -108,7 +116,6 @@ All five examples live under `examples/` and share the same timeline core.
 
 ## 分工与致谢
 
-- **Project Direction, Game Mechanics & Final Sign-Off**: `@linbei566`
-- **[Codex](https://github.com/codex)** — 核心架构与性能优化、分钟跳转、周期调度、分支对比、温室调试页与回归验证
-- **Gemini（Antigravity）** — 引擎核心与示例实现、高自由度微沙盒、网页桥接、前端持久化、自动化测试与基准工程
-- **DeepSeek（Deepseek Harness）** — 独立参考模型黑盒模糊测试（10,240 组 / 53.2 万次随机操作）、极限历法边界挖掘与破坏性黑盒审计
+- 项目作者负责玩法设计、功能取舍、验收场景和最终复核。
+- Codex 与 Gemini 参与引擎、示例、网页、测试和文档开发。DeepSeek 与 Gemini 分别进行独立算法对照和外部游戏接入测试。[复现方式与验证范围](ai-validation.md)
+- 时间线核心、班级沙盒与迷宫使用项目自定义的规则和示例。运行时依赖 MoonBit 标准库，浏览器测试使用 Playwright。相关生态项目用于说明功能边界。

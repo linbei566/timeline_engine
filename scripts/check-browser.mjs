@@ -1,4 +1,4 @@
-// Optional, after building the web bridge and exporting both offline demos:
+// Optional, after building the web bridge and exporting the offline demos:
 // npm install --prefix _build/browser-tool --no-save --no-package-lock playwright-core@1.58.2
 // node _build/browser-tool/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
 // node scripts/check-browser.mjs
@@ -155,6 +155,62 @@ async function errorPanel(page, url) {
   return { reload, alternate };
 }
 
+// The walkthrough uses its own compiled classroom story. Exercise the
+// deployed layout and the fully offline one without ever contacting a third party.
+async function walkthrough(url, width) {
+  const offline = url.protocol === 'file:';
+  const page = await browser.newPage({
+    viewport: { width, height: 800 }, offline, serviceWorkers: 'block',
+  });
+  const errors = [];
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('**/*', route => {
+    const target = new URL(route.request().url());
+    if (['data:', 'file:'].includes(target.protocol) || (!offline && target.origin === url.origin)) {
+      return route.continue();
+    }
+    errors.push('Unexpected external request');
+    return route.abort();
+  });
+  const advance = async () => {
+    await page.click('#next');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  };
+  try {
+    await page.goto(url.href);
+    await page.locator('#next:enabled').waitFor();
+    const origin = await page.innerText('#clock');
+    assert.equal(origin, '2012-07-28 14:00');
+    await advance();
+    assert.match(await page.innerText('#title'), /芒果干/);
+    assert.equal(await page.innerText('#clock'), '2026-07-29 14:00');
+    await advance();
+    assert.equal(await page.innerText('#clock'), origin);
+    assert.match(await page.innerText('#memory'), /芒果干/);
+    await advance();
+    assert.match(await page.innerText('#title'), /只改第 4 步/);
+    assert.match(await page.innerText('#result'), /我请客.*同桌请客/);
+    await page.click('#back');
+    await page.check('#lock');
+    await advance();
+    assert.match(await page.innerText('#proof'), /无解/);
+    await advance();
+    await page.check('[value="mango"]');
+    await advance();
+    await advance();
+    await advance();
+    assert.match(await page.innerText('#proof'), /^0 处改动/);
+    await page.click('#reset');
+    assert.ok(await page.isChecked('[value="melon"]'));
+    assert.equal(await page.innerText('#clock'), origin);
+    assert.deepEqual(errors, []);
+    console.log('PASS acceptance: rewind, one edit, locked, zero edits, reset', width, offline ? 'offline' : 'web');
+  } finally {
+    await page.close();
+  }
+}
+
 const server = createWebServer();
 const channel = process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
 const browser = await chromium.launch({ headless: true, channel });
@@ -267,6 +323,8 @@ try {
   await check(new URL('../_build/maze-demo-wasm.html', import.meta.url), 'wasm-gc', maze);
   await check(sandboxURL(), 'wasm-gc', sandboxLayout);
   await crossBackendSaves(origin);
+  await walkthrough(new URL('acceptance.html', origin), 1280);
+  await walkthrough(new URL('../_build/acceptance.html', import.meta.url), 375);
 } finally {
   server.close();
   await browser.close();

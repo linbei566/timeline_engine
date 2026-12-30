@@ -44,8 +44,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p _site/gen
-          cp web/*.html web/*.css web/*.js _site/
-          cp web/gen/web_bridge.js web/gen/web_bridge.wasm _site/gen/
+          cp web/{index,lab,maze,acceptance}.html web/{style,lab,maze,acceptance}.css _site/
+          cp web/{app,guide_store,lab,maze,runtime,bridge-contract,wasm-bridge,acceptance}.js _site/
+          cp web/gen/web_bridge.js web/gen/web_bridge.wasm web/gen/capsule.js _site/gen/
+          node scripts/check-privacy.mjs --only _site
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site

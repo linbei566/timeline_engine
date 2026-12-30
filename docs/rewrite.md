@@ -2,7 +2,7 @@
 
 [时间胶囊示例](../cmd/capsule/main.mbt)里，角色读过同桌的公开胶囊，带着记忆回到 2012 年，却把答案写成了「西瓜」。锁定往返、观察、封存、打赌和重逢六步，只允许修改答案。把第四步换成「芒果干」，十四年后请喝冰可乐的人就变成了同桌。
 
-在仓库根目录运行 `moon run cmd/capsule --target js --release`。示例从[带记忆的推演](informed.md)取出输掉赌约的完整路径 `baseline`，再用同一个起点 `source` 搜索。下面沿用示例中的 `clones`，让搜索和回放共用同一份拷贝设置。
+在仓库根目录运行 `moon run cmd/capsule --target js --release`。[共享求解函数](../internal/capsule/story.mbt)从[带记忆的推演](informed.md)取出输掉赌约的完整路径 `baseline`，再用同一个起点 `source` 搜索。下面沿用示例中的 `clones`，让搜索和回放共用同一份拷贝设置。
 
 ```moonbit
 let search = @sim.minimum_rewrite(

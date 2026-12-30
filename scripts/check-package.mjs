@@ -10,13 +10,21 @@ const version = read('moon.mod').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 assert.ok(version, 'Missing module version');
 const readme = read('README.md');
 assert.equal(readme, read('README.mbt.md'), 'README copies differ');
-assert.ok(readme.includes(`moon add linbei566/timeline_engine@${version}`), 'Update README installation instructions');
+if (version.includes('-')) {
+  // The candidate is consumed through moon.work until the registry release.
+  assert.ok(readme.includes(`v${version}`), 'Update README candidate version');
+  assert.ok(read('docs/guide.md').includes(`"linbei566/timeline_engine@${version}"`), 'Update local ZIP instructions');
+  assert.ok(readme.includes('moon add linbei566/timeline_engine@0.5.2'), 'Keep the published install instructions');
+} else {
+  assert.ok(readme.includes(`moon add linbei566/timeline_engine@${version}`), 'Update README installation instructions');
+}
 assert.ok(read('CHANGELOG.md').includes(`## [${version}]`), 'Missing changelog entry');
 assert.ok(read('cmd/verify/main.mbt').includes(`timeline_engine v${version} `), 'Update verify banner');
 for (const ext of ['js', 'wasm']) {
   assert.ok(existsSync(new URL('web/gen/web_bridge.' + ext, root)), 'Run node scripts/build-web.mjs --release first');
 }
 
+assert.ok(existsSync(new URL('web/gen/capsule.js', root)), 'Build the walkthrough first');
 const result = spawnSync('moon', ['package', '--list'], {
   cwd: fileURLToPath(root), encoding: 'utf8', windowsHide: true,
 });
@@ -37,7 +45,10 @@ for (const name of [
   'simulation_json/wire.mbt', 'simulation_json/pkg.generated.mbti', 'internal/save_wire/tree.mbt',
   'cmd/story_check/main.mbt', 'cmd/story_check/moon.pkg', 'scripts/check-progress.mjs',
   'docs/verification-report.md', 'docs/progress.md',
-  'cmd/capsule/main.mbt', 'cmd/capsule/moon.pkg',
+  'cmd/capsule/main.mbt', 'cmd/capsule/moon.pkg', 'internal/capsule/story.mbt', 'internal/capsule/moon.pkg',
+  'web/acceptance.html', 'web/acceptance.css', 'web/acceptance.js', 'scripts/check-privacy.mjs',
+  'docs/ai-validation.md', 'scripts/check-review.mjs', 'internal/review/README.md',
+  'internal/review/r1/main.mbt', 'internal/review/r2/main.mbt',
   'docs/routes.md', 'cmd/routes/main.mbt', 'cmd/routes/moon.pkg',
   'cmd/bench_history/main.mbt', 'cmd/bench_history/moon.pkg', 'docs/evidence/routes-memory.log',
   'web/runtime.js', 'web/bridge-contract.js', 'web/wasm-bridge.js', 'web/index.html', 'web/app.js', 'web/lab.js', 'web/package.json',

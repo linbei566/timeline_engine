@@ -1,5 +1,7 @@
 # 网页推演 · Wasm-GC 与 JavaScript
 
+[一分钟验收](hackathon.md#一分钟验收)的网页单独加载由 MoonBit 编译的 `capsule.js`，与[命令行示例](../cmd/capsule/main.mbt)使用同一套推演。下文所述的 48 个双端接口仅用于班级沙盒、温室与迷宫。
+
 迷宫、温室、班级沙盒共用 [MoonBit 桥接包](../web_bridge/moon.pkg)。页面负责交互和绘图，MoonBit 计算行动、事件和时间线。以同一张迷宫为例，切换后端应得到相同的岔路、合并位置与出口时间。
 
 ## 运行与切换

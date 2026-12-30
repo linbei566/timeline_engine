@@ -1,7 +1,17 @@
 # Changelog
 
 All notable changes to `linbei566/timeline_engine` are documented in this file.
-`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.5.2`.
+`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.6.0-rc.1`.
+
+---
+
+## [0.6.0-rc.1] - 2026-12-30 (local release candidate)
+
+- [Explore choices based on remembered facts](docs/informed.md) and [find the fewest replacements](docs/rewrite.md) in a fixed-length story. Lock choices that must stay unchanged.
+- [Check endings and closed loops](docs/verification-report.md), inspect witnesses and distinguish incomplete searches from a verified absence.
+- [Save and resume a search](docs/progress.md) with pending moves and rankings. The optional `simulation_json` package stores version 1 search checkpoints independently of version 2 game saves. Provide the same rules, profile and clone hooks when restoring trusted checkpoints.
+- Existing `start`, `Simulation` and `try_plan` callers can keep their current code. Reuse `CloneHooks` for mutable data and construct custom views with `Knowledge::new`.
+- Run the [interactive walkthrough](docs/hackathon.md) or [independent checks](docs/ai-validation.md) from source. CI runs on Linux, Windows and macOS for pushes to main and pull requests.
 
 ---
 

@@ -24,13 +24,15 @@ const builds = [
   { backend: 'wasm-gc', file: 'web_bridge.wasm', offline: 'maze-demo-wasm.html' },
 ];
 
-// Include only the three distributable assets. Never enumerate an existing
+// Use an explicit allowlist of distributable assets. Never enumerate an existing
 // output directory to make a manifest: it may also contain local QA notes.
 function stage(archive) {
   const parent = process.argv.includes('--stage') ? join(root, '_build') : temp;
   mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, 'release-' + version + '-'));
-  const assets = [archive, ...builds.map(b => join(engine, '_build', b.offline))];
+  const pages = [...builds.map(b => join(engine, '_build', b.offline)), join(engine, '_build', 'acceptance.html')];
+  const assets = [archive, ...pages];
+  script('check-privacy', '--only', ...pages);
   const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
   const lines = assets.map(file => {
     const name = basename(file);
@@ -40,12 +42,12 @@ function stage(archive) {
   const manifest = join(dir, 'SHA256SUMS.txt');
   writeFileSync(manifest, lines.join('\n') + '\n');
   const files = readdirSync(dir).filter(name => name !== basename(manifest));
-  assert.equal(files.length, 3);
+  assert.equal(files.length, assets.length);
   // Compare whole records on both sides. Digest order is unrelated to filename order.
   const expected = files.map(name => digest(join(dir, name)) + '  ' + name);
   const actual = readFileSync(manifest, 'utf8').trimEnd().split(/\r?\n/);
   assert.deepEqual(actual.sort(), expected.sort());
-  console.log('PASS manifest: one source ZIP and two standalone HTML files');
+  console.log('PASS manifest: one source ZIP and three standalone HTML files');
   if (process.argv.includes('--stage')) console.log('Staged: ' + dir);
 }
 
@@ -59,7 +61,14 @@ try {
   if (process.platform === 'win32') run(engine, 'tar.exe', '-xf', zipPath);
   else run(engine, 'unzip', '-q', zipPath);
   assert.ok(!existsSync(join(engine, 'web', 'gen')), 'Generated output leaked into the ZIP');
+  // Scan the exact archive contents before generating any output in this tree.
+  run(root, process.execPath, 'scripts/check-privacy.mjs', '--only', engine);
   script('build-web', '--release');
+  const demo = readFileSync(join(engine, '_build', 'acceptance.html'), 'utf8');
+  assert.ok(demo.includes(readFileSync(join(engine, 'web/gen/capsule.js')).toString('base64')));
+  assert.ok(!demo.includes("import('./gen/"), 'Offline walkthrough needs a separate module');
+  script('check-privacy', '--only', 'web');
+  console.log('PASS privacy: extracted source and browser assets');
   script('check-package');
   const routes = run(engine, 'moon', 'run', 'cmd/routes', '--target', 'js', '--release');
   const routeDoc = readFileSync(join(engine, 'docs/routes.md'), 'utf8').replaceAll('\r\n', '\n');
@@ -77,7 +86,7 @@ try {
       assert.equal(html.includes(base64), target.file === file, 'Missing or extra backend in ' + offline);
     }
   }
-  console.log('PASS extracted ZIP: JS and Wasm-GC, repackage, demos and both offline files');
+  console.log('PASS extracted ZIP: JS and Wasm-GC, repackage, demos and all three offline files');
 
   mkdirSync(app);
   // Compile the instructions distributed in the ZIP. Extract examples from
@@ -115,22 +124,26 @@ try {
   console.log('PASS moon.work: README, garden, simulation, ranked routes, informed replay and JSON save examples');
 
   // Put deliberately stale bundles where an incorrect workspace copy would look.
-  for (const { backend, file } of builds) {
-    const stale = join(engine, '_build', backend, 'release', 'build', 'web_bridge');
+  const bundles = [
+    ...builds.map(b => ({ ...b, pkg: 'web_bridge' })),
+    { backend: 'js', file: 'capsule.js', pkg: 'internal/capsule' },
+  ];
+  for (const { backend, file, pkg } of bundles) {
+    const stale = join(engine, '_build', backend, 'release', 'build', pkg);
     mkdirSync(stale, { recursive: true });
     writeFileSync(join(stale, file), 'stale standalone bundle');
   }
   for (const profile of ['debug', 'release']) {
     script('build-web', '--' + profile);
-    for (const { backend, file } of builds) {
+    for (const { backend, file, pkg } of bundles) {
       const deployed = join(engine, 'web', 'gen', file);
-      const lines = run(engine, 'moon', 'build', 'web_bridge', '--target', backend,
+      const lines = run(engine, 'moon', 'build', pkg, '--target', backend,
         '--output-json', ...(profile === 'release' ? ['--release'] : []));
       const artifact = lines.trim().split(/\r?\n/).map(line => JSON.parse(line)).find(
-        a => a.$message_type === 'artifact' && a.package === 'linbei566/timeline_engine/web_bridge'
+        a => a.$message_type === 'artifact' && a.package === 'linbei566/timeline_engine/' + pkg
           && a.target_backend === backend);
       assert.ok(artifact, 'No matching ' + backend + ' artifact');
-      assert.ok(readFileSync(artifact.path).equals(readFileSync(deployed)), 'Wrong workspace bundle: ' + backend);
+      assert.ok(readFileSync(artifact.path).equals(readFileSync(deployed)), 'Wrong workspace bundle: ' + file);
       assert.equal(existsSync(deployed + '.map'), profile === 'debug' && existsSync(artifact.path + '.map'));
     }
     script('check-wasm');

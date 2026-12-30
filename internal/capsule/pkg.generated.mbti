@@ -1,0 +1,41 @@
+// Generated file, DON'T EDIT IT
+package "linbei566/timeline_engine/internal/capsule"
+
+import {
+  "linbei566/timeline_engine",
+  "linbei566/timeline_engine/examples/class_sandbox",
+  "linbei566/timeline_engine/simulation",
+}
+
+// Values
+pub fn capsule_trial(Bool, Bool) -> String
+
+pub fn decide(@timeline_engine.ClockStatus, @simulation.Knowledge[@class_sandbox.SandboxWorld, @class_sandbox.SandboxMemory]) -> @simulation.Decision[@simulation.Move[@class_sandbox.SandboxAction, @class_sandbox.SandboxObservation]]
+
+pub let public_wall : @timeline_engine.CalendarDate
+
+pub fn solve(Bool, Bool) -> Trial
+
+// Errors
+
+// Types and methods
+pub struct Trial {
+  origin : String
+  future : String
+  back : String
+  finish : String
+  same_world : Bool
+  initially_known : Bool
+  after_read : Bool
+  retained : Bool
+  before : @class_sandbox.SandboxWorld
+  after : @class_sandbox.SandboxWorld?
+  changed : Array[Int32]
+  attempts : Int32
+  length : Int32
+  locked : Bool
+}
+
+// Type aliases
+
+// Traits
