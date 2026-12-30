@@ -2,7 +2,7 @@
 
 用 MoonBit 编写的游戏时间线引擎，无第三方依赖。跳到未来时，它会结算沿途发生的事件。回到过去时，它会撤销之后的行动，重新计算世界状态，同时保留角色的记忆。
 
-**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [下载 v0.5.1 离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.1/maze-demo.html)
+**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [离线版 Wasm-GC](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo-wasm.html) · [离线版 JS](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/maze-demo.html)
 
 [安装与使用](#install--quick-start) · [Wasm-GC 与 JS 对照](docs/web-backends.md) · [测试与性能](#测试与性能) · [黑客松验收](docs/hackathon.md) · [Developer guide](docs/guide.md)
 
@@ -18,16 +18,14 @@
 
 **试着改变结局。** 选「大型」和「限时闸门」，保留种子 `2130`。第一条路线在第 118 分钟通过。把关闸时间从 119 改成 118，再跑一次。由于同一分钟先关闸，这条路线也会超时。
 
-[用代码重现第一个岔路口](docs/maze.md#从一次选择到两条时间线) · [画面与代码对照](docs/maze.md#画面与代码对照) · [逐层推演 API](docs/simulation.md) · [坐船和步行，谁先到？（源码示例）](docs/routes.md)
+[用代码重现第一个岔路口](docs/maze.md#从一次选择到两条时间线) · [画面与代码对照](docs/maze.md#画面与代码对照) · [逐层推演 API](docs/simulation.md) · [坐船和步行，谁先到？（按时间推演与排名）](docs/routes.md)
 
 ## Install & Quick Start
 
-在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [Mooncakes 稳定版](https://mooncakes.io/docs/linbei566/timeline_engine)。想试用 v0.5.2 的按时间推演和 Wasm-GC 网页，可先用[候选源码包](docs/guide.md#用本地-zip-接入)。
+在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [Mooncakes 上的 v0.5.2](https://mooncakes.io/docs/linbei566/timeline_engine)。
 
 ```sh
-moon add linbei566/timeline_engine@0.5.1
-# v0.5.2 发布后可升级
-# moon add linbei566/timeline_engine@0.5.2
+moon add linbei566/timeline_engine@0.5.2
 ```
 
 用内置温室试一次回溯。把这行导入加到测试包的 `moon.pkg`。

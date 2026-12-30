@@ -4,7 +4,7 @@
 
 ## v0.5.2 网页后端对照
 
-[本地复测记录](evidence/v052-checks.log)覆盖 JS、Wasm 与 Wasm-GC 的 Debug 和 Release 六组构建，各 178/178 通过。JS 与 Wasm-GC 每种构建模式对照 3,767 次调用。Windows 上的 Chrome 与 Edge 各通过 31 个浏览器场景。v0.5.0、v0.5.1 与候选版的两个示例存档均能双向读取和续玩。本机缺少 C 编译器，Native 仅做全目标静态检查。
+[本地复测记录](evidence/v052-checks.log)覆盖 JS、Wasm 与 Wasm-GC 的 Debug 和 Release 六组构建，各 178/178 通过。JS 与 Wasm-GC 每种构建模式对照 3,767 次调用。Windows 上的 Chrome 与 Edge 各通过 31 个浏览器场景。v0.5.2 与 v0.5.0、v0.5.1 的两个示例存档均能双向读取和续玩。本机缺少 C 编译器，Native 仅做全目标静态检查。
 
 [复现说明与基准](web-backends.md)给出浏览器后端选择、下载体积与本地运行耗时。[双端对照脚本](../scripts/check-wasm.mjs)直接创建 Wasm-GC 实例和独立 JS 会话。两端分别执行全部 48 个接口，核对时间胶囊和班级沙盒跨端读档后的操作、Unicode、秒余量及错误响应。迷宫的每层节点同时接受独立搜索结果核对，温室按两种同分钟顺序验证 62 个结局。
 

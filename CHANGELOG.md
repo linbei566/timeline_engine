@@ -5,7 +5,7 @@ All notable changes to `linbei566/timeline_engine` are documented in this file.
 
 ---
 
-## [0.5.2] - Unreleased
+## [0.5.2] - 2026-12-30
 
 - Check the complete web API before displaying a loaded backend. Keep JS function arity on Wasm-GC, allow multiple sessions to share one compiled module, and retry or switch on initialization errors without requiring top-level await.
 - Keep chat counts and quick dates readable on narrow screens. Verify public checksums against only the ZIP and both offline pages with `node scripts/check-archive.mjs --stage`.

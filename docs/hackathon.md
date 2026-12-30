@@ -18,7 +18,7 @@
 | 自动检查、构建和测试 | [GitHub Actions](https://github.com/linbei566/timeline_engine/actions/workflows/stable_check.yml) · [源码包回归](../scripts/check-archive.mjs) |
 | 可运行示例 | [三项原始场景](#三个申报场景的验收结果) · [班级沙盒](https://linbei566.github.io/timeline_engine/) · [班级截图](demo-preview.png) · [迷宫](maze.md) |
 | 核心路径覆盖 | [完整验证记录](VERIFICATION.md) · [复测输出](evidence/release-guards-v050.log) |
-| 包发布 | [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.5.1](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.1) |
+| 包发布 | [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.5.2](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.2) |
 | 许可证 | [Apache-2.0](../LICENSE) · [模块声明](../moon.mod) |
 
 ### 申报目标与实际交付
@@ -42,7 +42,7 @@
 | [温室浇水](../examples/greenhouse/greenhouse_test.mbt) | 第 1 天未开阀，跳到第 3 天，植物枯萎。 | 回到第 1 天开阀，再跳到第 3 天，植物存活。 |
 | [小卖部账本](../examples/shop_ledger/shop_ledger_test.mbt) | 提价后未补货，第 10 天扣租后现金余额为 **−50**。 | 回到第 3 天调价并补货，同一结算期末现金余额为 **320**。 |
 
-**v0.5.2 候选** · [过河示例](routes.md)展示相同步数预算下的不同路线与评分目标。[网页对照](web-backends.md)检查每一步状态、跨后端读档和不支持 Wasm-GC 时的启动行为。
+**v0.5.2** · [过河示例](routes.md)展示相同步数预算下的不同路线与评分目标。[网页对照](web-backends.md)检查每一步状态、跨后端读档和不支持 Wasm-GC 时的启动行为。
 
 **v0.5.1** · [通用 JSON 存档](save-json.md)在时间胶囊和班级沙盒中共用 v2 读写逻辑。温室演示如何用自动派生的行动与记忆类型存档。
 

@@ -4,7 +4,7 @@
 
 ## 跑一次完整存读档
 
-在 MoonBit 项目里执行 `moon add linbei566/timeline_engine@0.5.1`。把以下导入放进测试包的 `moon.pkg`。
+在 MoonBit 项目里执行 `moon add linbei566/timeline_engine@0.5.2`。把以下导入放进测试包的 `moon.pkg`。
 
 ```moonbit
 import {

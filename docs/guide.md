@@ -6,11 +6,11 @@
 
 `timeline_engine` is a zero-dependency MoonBit library for deterministic game clocks, scheduled events and timeline replay. It targets JavaScript, Wasm, Wasm-GC and Native.
 
-Run `moon add linbei566/timeline_engine@0.5.1` in your MoonBit module. Import the root package for timeline operations. The optional [`simulation` package](simulation.md) explores multiple choices one layer at a time. For a runnable example using the included greenhouse rules, follow the [quick start](../README.md#install--quick-start).
+Run `moon add linbei566/timeline_engine@0.5.2` in your MoonBit module. Import the root package for timeline operations. The optional [`simulation` package](simulation.md) explores multiple choices one layer at a time. For a runnable example using the included greenhouse rules, follow the [quick start](../README.md#install--quick-start).
 
 ## 本地源码
 
-本节使用 v0.5.2 候选源码包。使用其他版本时，把下文依赖版本改为对应的 `engine/moon.mod` 版本。
+本节使用 [v0.5.2 源码包](https://github.com/linbei566/timeline_engine/releases/download/v0.5.2/linbei566-timeline_engine-0.5.2.zip)。使用其他版本时，把下文依赖版本改为对应的 `engine/moon.mod` 版本。
 
 ### 用本地 ZIP 接入
 
@@ -199,7 +199,7 @@ Import `"linbei566/timeline_engine/simulation" @sim` in your `moon.pkg` for step
 - [Simulation API and example](simulation.md) · [Maze rules](../examples/maze/movement.mbt) · [Greenhouse comparison](../web_bridge/lab_search.mbt)
 - Use a state key only when merging equal keys preserves the question you want to answer. The maze keeps the first arrival per state. The greenhouse retains every start time.
 
-The current source tree also supports arrival-time order, top-k terminal scores and optional replay from sparse snapshots. Run `moon run cmd/routes --target js --release` from the repository root for a [worked example](routes.md). These additions require v0.5.2 or later.
+Version 0.5.2 also supports arrival-time order, top-k terminal scores and optional replay from sparse snapshots. Run `moon run cmd/routes --target js --release` from the repository root for a [worked example](routes.md).
 
 ## JSON saves (v0.5.1)
 
