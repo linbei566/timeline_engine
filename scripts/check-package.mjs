@@ -44,7 +44,7 @@ for (const name of [
   'simulation_json/moon.pkg', 'simulation_json/encode.mbt', 'simulation_json/decode.mbt',
   'simulation_json/wire.mbt', 'simulation_json/pkg.generated.mbti', 'internal/save_wire/tree.mbt',
   'cmd/story_check/main.mbt', 'cmd/story_check/moon.pkg', 'scripts/check-progress.mjs',
-  'docs/verification-report.md', 'docs/progress.md',
+  'docs/verification-report.md', 'docs/progress.md', 'docs/consumer.md', 'docs/evidence/v060-checks.log',
   'cmd/capsule/main.mbt', 'cmd/capsule/moon.pkg', 'internal/capsule/story.mbt', 'internal/capsule/moon.pkg',
   'web/acceptance.html', 'web/acceptance.css', 'web/acceptance.js', 'scripts/check-privacy.mjs',
   'docs/ai-validation.md', 'scripts/check-review.mjs', 'internal/review/README.md',

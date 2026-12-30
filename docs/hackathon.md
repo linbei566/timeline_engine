@@ -4,7 +4,7 @@
 
 ## 一分钟验收
 
-**十四年后，谁请可乐？**　双击候选包附带的 `acceptance.html` 即可离线体验。只有源码时，可[本地生成互动页面](guide.md#从源码重建网页)，也可以直接在项目根目录运行下面的命令。
+**[▶ 十四年后，谁请可乐？](https://linbei566.github.io/timeline_engine/acceptance.html)**　[下载单文件离线版](https://github.com/linbei566/timeline_engine/releases/download/v0.6.0/acceptance.html)后双击打开。也可以[本地构建](guide.md#从源码重建网页)，或在源码根目录运行下面的命令。
 
 ```sh
 moon run cmd/capsule --target js --release
@@ -24,9 +24,9 @@ moon test cmd/capsule --target js --release --deny-warn
 
 [网页和命令行共用的 MoonBit 规则](../internal/capsule/story.mbt) · [断言](../cmd/capsule/main_wbtest.mbt) · [搜索边界](rewrite.md) · [两轮 AI 复核与可复跑用例](ai-validation.md)
 
-### 手头只有已发布的 v0.5.2
+### 验证原申报的三个场景
 
-带记忆的路线搜索、最小改写、剧情检查和推演进度保存属于后续源码。验证已发布版时可以从 [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) 安装，照 [README 的温室测试](../README.md#install--quick-start) 复现。若使用 [v0.5.2 源码](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.2)，执行以下命令。
+从 [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) 安装 v0.6.0 后，可按 [README 的温室测试](../README.md#install--quick-start) 验证接入。若已有 [v0.6.0 源码](https://github.com/linbei566/timeline_engine/releases/tag/v0.6.0)，可直接运行以下命令。
 
 ```sh
 moon run cmd/main --target js
@@ -45,8 +45,8 @@ moon test examples/time_capsule examples/greenhouse examples/shop_ledger --targe
 | 4. README、安装、使用与复现 | [README](../README.md) · [独立项目接入](guide.md#用本地-zip-接入) · [自定义规则](guide.md#花园规则) |
 | 5. 持续集成覆盖检查、构建、测试 | [工作流](https://github.com/linbei566/timeline_engine/blob/main/.github/workflows/stable_check.yml) · [按提交查看最新结果](https://github.com/linbei566/timeline_engine/actions/workflows/stable_check.yml) · [历史基线](VERIFICATION.md#发布版与仓库快照) |
 | 6. 能运行的示例 | [命令行示例](../cmd/main/main.mbt) · [三个申报场景](#三个申报场景的验收结果) · [流光迷宫](https://linbei566.github.io/timeline_engine/maze.html) |
-| 7. 核心功能测试 | [复现命令](VERIFICATION.md#一键本地复现命令) · [v0.5.2 候选版记录](evidence/v052-checks.log) · [源码独立对照](ai-validation.md) |
-| 8. 发布到 Mooncakes | [包与 API](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.5.2 发布文件](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.2) |
+| 7. 核心功能测试 | [复现命令](VERIFICATION.md#一键本地复现命令) · [v0.6.0 实测记录](evidence/v060-checks.log) · [源码独立对照](ai-validation.md) |
+| 8. 发布到 Mooncakes | [包与 API](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.6.0 发布文件](https://github.com/linbei566/timeline_engine/releases/tag/v0.6.0) |
 | 9. 开源协议与来源 | [Apache-2.0](../LICENSE) · [模块声明](../moon.mod) · [分工与致谢](#分工与致谢) |
 
 ### 再试两个边界
@@ -74,6 +74,8 @@ moon test examples/time_capsule examples/greenhouse examples/shop_ledger --targe
 | [时间胶囊](../examples/time_capsule/time_capsule_test.mbt) | 角色问出答案后回溯。聊天记录消失，角色仍记得答案。封存“苹果”并打赌，2026 年同桌欠主角一瓶可乐。 | 改为封存“梨”，再到同一天，主角反欠同桌一瓶可乐。 |
 | [温室浇水](../examples/greenhouse/greenhouse_test.mbt) | 第 1 天未开阀，跳到第 3 天，植物枯萎。 | 回到第 1 天开阀，再跳到第 3 天，植物存活。 |
 | [小卖部账本](../examples/shop_ledger/shop_ledger_test.mbt) | 提价后未补货，第 10 天扣租后现金余额为 **−50**。 | 回到第 3 天调价并补货，同一结算期末现金余额为 **320**。 |
+
+**v0.6.0** · [带记忆推演](informed.md)和[最小改写](rewrite.md)解释冰可乐赌约如何翻转。[剧情验证](verification-report.md)区分已找到、未知和可证明不可达的结局。[进度存档](progress.md)支持跨进程保存与恢复。
 
 **v0.5.2** · [过河示例](routes.md)展示相同步数预算下的不同路线与评分目标。[网页对照](web-backends.md)检查每一步状态、跨后端读档和不支持 Wasm-GC 时的启动行为。
 

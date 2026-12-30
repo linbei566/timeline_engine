@@ -4,7 +4,7 @@
 
 ## 跑一次完整存读档
 
-在 MoonBit 项目里执行 `moon add linbei566/timeline_engine@0.5.2`。把以下导入放进测试包的 `moon.pkg`。
+在 MoonBit 项目里执行 `moon add linbei566/timeline_engine@0.6.0`。把以下导入放进测试包的 `moon.pkg`。
 
 ```moonbit
 import {
@@ -75,6 +75,7 @@ moon test save_json examples/greenhouse examples/time_capsule examples/class_san
 node scripts/check-archive.mjs
 node scripts/check-save-compat.mjs
 node scripts/check-save-compat.mjs v0.5.1
+node scripts/check-save-compat.mjs v0.5.2
 ```
 
-[跨版本脚本](../scripts/check-save-compat.mjs)将 v0.5.0、v0.5.1 分别与当前源码的网页桥接进行对照。每轮在两个版本里执行相同的行动，比较原始存档字符串，再交换存档继续游戏，并与未中断的会话核对。覆盖两个示例的中文、表情、回拨、记忆和剩余秒数。新项目的自定义载荷仍需自行验证。
+[跨版本脚本](../scripts/check-save-compat.mjs)将 v0.5.0、v0.5.1、v0.5.2 分别与当前源码的网页桥接进行对照。每轮在两个版本里执行相同的行动，比较原始存档字符串，再交换存档继续游戏，并与未中断的会话核对。覆盖两个示例的中文、表情、回拨、记忆和剩余秒数。新项目的自定义载荷仍需自行验证。

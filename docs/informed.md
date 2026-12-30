@@ -1,6 +1,6 @@
 # 让角色带着记忆回到过去
 
-从仓库根目录运行 `moon run cmd/capsule --target js --release`。这是[班级时间胶囊](../cmd/capsule/main.mbt)的七步推演。网页和 CLI 共用[同一段求解逻辑](../internal/capsule/story.mbt)，使用现有的[校园规则](../examples/class_sandbox/class_sandbox.mbt)。本页接口处于源码预览阶段，尚未包含在 Mooncakes v0.5.2 中。
+从仓库根目录运行 `moon run cmd/capsule --target js --release`。这是[班级时间胶囊](../cmd/capsule/main.mbt)的七步推演。网页和 CLI 共用[同一段求解逻辑](../internal/capsule/story.mbt)，使用现有的[校园规则](../examples/class_sandbox/class_sandbox.mbt)。本页接口从 v0.6.0 起提供。
 
 角色在 2026 年 7 月 29 日读到同桌的公开胶囊，记住她最爱吃芒果干。按日期跳转会保留出发时的 14:00，若选 7 月 28 日，距当天 14:30 公开还差半小时。回到 2012 年，教室和钟表都和出发时一样，角色却多了一条记忆。现在可以写下答案、封存、打赌，再去未来看谁请谁喝冰可乐。拿输掉赌约的路径调用 [`minimum_rewrite`](rewrite.md)，锁定其中六步，就能验证只改第四步能不能赢。
 

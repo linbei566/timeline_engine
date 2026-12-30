@@ -209,7 +209,8 @@ sequenceDiagram
 ├── branch.mbt                     # Copy-on-write history, typed TimelineDiff and event traces
 ├── save_json/                     # Optional v2 save codec with derived and custom payloads
 ├── internal/save_wire/            # Shared wire layout and string handling for existing formats
-├── simulation/                    # Independent, bounded breadth-first exploration
+├── simulation/                    # Bounded searches, observations, rewrites and story verification
+├── simulation_json/               # Optional v1 checkpoint codec for paused searches
 ├── planning.mbt                   # Bounded search and isolated plan execution
 ├── paged_array.mbt                # Optional copy-on-write storage for large worlds
 ├── acceleration.mbt               # Opt-in Incremental Frontier (E2 zero-double-replay), bounded checkpoints & eviction
@@ -222,7 +223,7 @@ sequenceDiagram
 ├── replay_wbtest.mbt              # Event prefix ownership and isolation
 ├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
-├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.5.2)
+├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.6.0)
 ├── docs/
 │   ├── guide.md                   # Local installation, custom rules, API examples and migration
 │   ├── hackathon.md               # Deliverables, acceptance evidence and credits
@@ -240,6 +241,8 @@ sequenceDiagram
 │   ├── main/                      # Headless CLI demo (runs without browser)
 │   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
 │   ├── routes/                    # Arrival times, scoring objectives and sparse replay
+│   ├── capsule/                   # Replay and rewrite the classroom bet
+│   ├── story_check/               # Verify a story and continue across processes
 │   ├── bench_history/             # Retained memory in large and small worlds
 │   ├── bench_fork/                # Clone and first-write benchmark for long histories
 │   ├── bench_pages/               # Flat vs paged grids and a 340-step search with 32 prior actions

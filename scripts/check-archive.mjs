@@ -107,14 +107,18 @@ try {
   writeFileSync(join(app, 'smoke_test.mbt'), test);
   run(app, 'moon', 'test', 'smoke_test.mbt', '--target', 'js', '--deny-warn');
 
-  function testExample(dir, name, snippets) {
+  function testExample(dir, name, snippets, targets = ['js']) {
     assert.equal(snippets.length, 2, 'Expected imports and test for ' + dir);
     const example = join(app, dir);
     mkdirSync(example);
     writeFileSync(join(example, 'moon.pkg'), snippets[0]);
     writeFileSync(join(example, name), snippets[1]);
-    run(example, 'moon', 'test', name, '--target', 'js', '--release', '--deny-warn');
+    for (const target of targets) {
+      run(example, 'moon', 'test', name, '--target', target, '--release', '--deny-warn');
+    }
   }
+  testExample('consumer_vault', 'vault_test.mbt', blocks('docs/consumer.md'), ['js', 'wasm-gc', 'wasm']);
+  console.log('PASS v0.6 consumer: informed search, checkpoint, story report and rewrite on three targets');
   testExample('quickstart', 'demo_test.mbt', blocks('README.md'));
   testExample('garden', 'garden_test.mbt', [gardenPkg, garden]);
   testExample('simulation_demo', 'valve_test.mbt', blocks('docs/simulation.md'));

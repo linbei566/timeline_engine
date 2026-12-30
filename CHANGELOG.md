@@ -1,7 +1,17 @@
 # Changelog
 
 All notable changes to `linbei566/timeline_engine` are documented in this file.
-`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.6.0-rc.2`.
+`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.6.0`.
+
+---
+
+## [0.6.0] - 2026-12-31
+
+- [Play the time capsule](https://linbei566.github.io/timeline_engine/acceptance.html) to see a character remember a fact after rewinding. [Informed searches](docs/informed.md) can use that fact to find the [fewest edits](docs/rewrite.md) to a fixed-length story while keeping selected steps unchanged.
+- [Verify story outcomes](docs/verification-report.md) with replayable paths, dead ends, missed windows and closed loops. Incomplete searches report missing endings as unknown. A proof of absence requires exhaustive exploration and explicit host certification.
+- [Pause a search and continue in another process](docs/progress.md), including moves in transit and previously ranked results. The optional `simulation_json` package handles trusted v1 search checkpoints. Game saves remain v2.
+- Existing `start`, `Simulation` and `try_plan` calls remain supported. Provide the same host rules and copy policies on restore. Mutable payloads can share a `CloneHooks` configuration.
+- Includes the six RC2 fixes below. [Validation](docs/VERIFICATION.md) covers the installed-package example, cross-backend comparisons and reproducible independent checks.
 
 ---
 

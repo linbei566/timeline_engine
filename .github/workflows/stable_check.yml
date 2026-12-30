@@ -69,6 +69,7 @@ jobs:
         run: moon check --deny-warn
 
       - name: format and interface cleanliness (including untracked .mbti)
+        shell: bash
         run: |
           moon fmt
           moon info
@@ -81,6 +82,7 @@ jobs:
         run: moon test --target all --release
 
       - name: run CLI demo, in-repo exhaustive verifier, cross-version v0.2.2 and v0.4.0 oracles, and JS bridge (debug & release)
+        shell: bash
         run: |
           moon run cmd/main --target js
           moon run cmd/verify --target wasm-gc --release
