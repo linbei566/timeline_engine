@@ -1,5 +1,7 @@
 # timeline_engine (MoonBit)
 
+**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [安装与接入](#install--quick-start)
+
 A zero-dependency, deterministic **game-clock and timeline causality replay engine** written in [MoonBit](https://www.moonbitlang.com/), targeting JavaScript (ESM), WebAssembly (`wasm` / `wasm-gc`), and native backends.
 
 It is designed for time-travel narrative games, multi-day life simulations, and management games that need **calendar-date and opt-in minute jumps, deterministic backward truncation & replay, high-density static + dynamic event scheduling, isolated data lifetimes, and browser-ready JS interop**.
@@ -10,21 +12,34 @@ It is designed for time-travel narrative games, multi-day life simulations, and 
 
 ## 流光迷宫 · 多分支推演
 
-**第 118 分钟，第一条路线穿过出口。第 119 分钟，闸门关闭。** 另一条路线仍在探索，直到第 144 分钟才抵达。同一个出口，一条通过，一条超时。
+**每个岔路口代表一次选择，每条岔路代表一个剧情分支。**
 
-![限时闸门实机回放。光线在岔路分裂，西侧路线赶在关闸前通过，北侧路线超时](docs/maze-wave.gif)
+玩家可以直接去码头，也可以先绕路送一封信。**如果选了另一条路，还赶得上最后一班船吗？** 开发者可以用 `timeline_engine` 从同一个游戏状态出发，把两种选择都试一遍。
 
-用种子 **2130**，选择 **大型（65 × 39）→ 限时闸门**，保留自动关闸时间。点击「跑完」，拖动右侧曲线回看第 118 分钟，再点「单步」。把关闸时间改为 **118**，第一条路线也会被挡住，因为同一分钟先关闸，再移动。
+迷宫把这段推演画了出来。看左上角，入口的光点一分为二，一个向右，一个向下。**每个光点代表一条正在推演的时间线，身后的光轨就是它的行动历史。** 每走一格，分支上的时钟前进一分钟。
 
-| 在演示中试一试 | 验证的引擎行为 |
+**[▶ 直接在浏览器里玩](https://linbei566.github.io/timeline_engine/maze.html)** · [下载离线版（HTML）](https://github.com/linbei566/timeline_engine/releases/download/v0.5.0/maze-demo.html) · [查看推演代码](simulation/simulation.mbt) · [用代码重现第一步](docs/maze.md#从一次选择到两条时间线)
+
+![限时闸门实机回放。光点从同一个入口分头探索，西侧路线赶在关闸前通过，北侧路线超时](docs/maze-wave.gif)
+
+图中的闸门和开船一样，都是定时事件。第 **118** 分钟，第一个光点通过出口。第 **119** 分钟，闸门关闭。另一条时间线继续推进，到第 **144** 分钟才抵达，已经晚了。
+
+### 画面背后，引擎做了什么？
+
+| 画面里发生的事 | 对应的代码 |
 |---|---|
-| 切到「钥匙迷局」，点同一格的两段历史 | 持钥状态参与合并判断。走回同一个位置，携带钥匙的分支仍能继续 |
-| 切到[巨型地图](docs/maze-preview.png)，点出口记录 | 6,161 格地图上的路线按父节点还原，其他分支继续独立推进 |
-| 从「玩法说明」进入温室，切换同分钟顺序 | 同一套 [MoonBit 推演模块](simulation/simulation.mbt) 在温室保留全部 31 个开阀时刻。先完成开阀时，最晚可行时间从 11:54 推迟到 11:55 |
+| 一个光点在岔路口分成几个 | [迷宫规则](examples/maze/movement.mbt)列出能走的方向。每调用一次 [`step()`](simulation/simulation.mbt)，引擎就从每条活跃分支的当前位置，分别试走下一步。 |
+| 在「钥匙迷局」里，绕回同一格还能继续走 | [状态合并规则](examples/maze/movement.mbt)同时看位置和钥匙。拿到钥匙的分支可以折返开门，另一条分支的背包不会跟着改变。 |
+| 两条路线到了同一个出口，只有一条通过 | [时间线引擎](engine.mbt)按行动耗时推进时钟，途中结算关闸事件。到达和关闸恰好在同一分钟时，这个示例先关闸。 |
+| 点击出口记录，整条路线亮起 | [MoonBit 接口](web_bridge/maze.mbt)返回每一步的位置和上一步的编号。[网页](web/maze.js)沿编号往回找，把这段行动历史连成光轨。 |
+
+**自己改一次结局。** 保留种子 `2130`，选「大型」和「限时闸门」。把关闸时间从自动值 `119` 改成 `118`，点击「应用设置」，再点「跑完」。地图和走法都没变，原来能通过的那条路线也超时了。
+
+从「玩法说明」切到[温室](https://linbei566.github.io/timeline_engine/lab.html)，同一个推演器会尝试 31 个开阀时刻。这里每条分支代表一种浇水时间。换了游戏规则，推演代码照样能用。
 
 ### 本地试玩
 
-v0.5.0 内含独立的 [`simulation` 包](docs/simulation.md)、流光迷宫和温室实验。两个示例共用逐层推演接口。使用 MoonBit CLI 和 Node.js 18+ 在解压后的根目录运行两条命令。
+也可以从源码构建。安装 MoonBit CLI 和 Node.js 18+ 后，在解压后的根目录运行以下两条命令。
 
 ```sh
 node scripts/build-web.mjs --release
@@ -35,7 +50,9 @@ node scripts/export-maze.mjs
 
 [操作说明](docs/maze.md) · [地图与游戏规则](examples/maze/movement.mbt) · [独立搜索对照](scripts/check-maze.mjs) · [验证输出](docs/evidence/simulation.log)
 
-### 温室时间线实验室 · 源码版
+### 温室时间线实验室
+
+[在线体验温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [查看开阀推演代码](web_bridge/lab_search.mbt)
 
 同一棵植物，分支 A 在 11:55 开始浇水，分支 B 提早 1 分钟。点选一条分支，拖动时钟，预览会撤销哪些行动，再试着改变结果。展开「推演最晚开阀时间」，切换同一分钟的结算顺序，观察引擎如何找到可行路径和第一处事件差异。实验在独立会话运行，不会改写 A、B。
 

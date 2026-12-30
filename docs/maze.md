@@ -1,6 +1,40 @@
 # 流光迷宫
 
-v0.5.0 包含可独立导入的 [simulation](simulation.md) 子包。根包没有导入这个扩展。迷宫和温室分别给出行动与结局，扩展只看宿主传入的规则、起始会话和搜索限制。
+迷宫把剧情分支变成了看得见的路。游戏决定有哪些选择、每次行动耗时多久、何时关闸。[推演模块](simulation.md)负责从同一状态试走不同选择，保留每条路线的来历。
+
+## 从一次选择到两条时间线
+
+打开[在线迷宫](https://linbei566.github.io/timeline_engine/maze.html)或下载[离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.0/maze-demo.html)。选「大型」和「限时闸门」，保留种子 `2130`，点「重置」再点「单步」。入口的一个光点变成两个，时钟从第 0 分钟走到第 1 分钟。
+
+在仓库中新建一个测试包，或使用已依赖 `linbei566/timeline_engine@0.5.0` 的项目。把下面这段放进 `moon.pkg`。
+
+```moonbit
+import {
+  "linbei566/timeline_engine/examples/maze" @maze,
+} for "test"
+```
+
+把下面的测试存为同目录的 `fork_test.mbt`，在该目录运行 `moon test fork_test.mbt --target js`。格子从左上角的 0 开始逐行编号，地图每行有 65 格，所以右边是 1，下面是 65。
+
+```moonbit
+///|
+test "one choice, two timelines" {
+  let board = @maze.generate(1, 2130, Timed).unwrap()
+  let wave = board.simulate()
+  let first = wave.step().unwrap()
+  assert_eq(first.map(n => n.parent), [Some(0), Some(0)])
+  assert_eq(first.map(n => n.world.cell), [1, 65])
+  for node in first {
+    let clock = node.clock
+    assert_eq(clock.current_time.to_epoch_minutes() - clock.origin.to_epoch_minutes(), 1L)
+    let moves = wave.path(node.id).unwrap()
+    let replay = board.engine().try_plan(moves).unwrap()
+    assert_eq(replay.world_snapshot(), node.world)
+  }
+}
+```
+
+两条分支从同一个父节点出发，各走了一分钟。测试还会用 `path()` 取出各自的行动，在新会话里按原顺序执行，核对重放得到的世界状态是否与原节点一致。
 
 ## 试一张地图
 
