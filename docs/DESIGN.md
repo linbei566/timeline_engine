@@ -192,3 +192,71 @@ sequenceDiagram
 | **长历史、检查点与高事件密度复杂度** | 独占历史时，加速态活前沿非落点步推进与 `world_snapshot()` 为 `O(W)`（不随 `N`、`E` 增长），`clock_status()` 为 `O(1)`，`view()` 固有输出成本为 `O(W + N + E + M)`；每 `I` 步快照复制 `O(W)`，检查点各自仅存一个事件计数；固定日程接入 `static_events` 后窗口查找由 `O(E²)` 降至 `O(log E + K)`；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `O(W)` 深拷贝成本 |
 | **事件调度表达力与终止性** | 固定事件用 `static_events`，周期事件用 `recurring_rules`，可取消事件用 `scheduled_events(world)`，三路逐事件合并并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | 评估通用 JSON 编解码工具与宿主分支持久化需求 |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |
+
+---
+
+## Project Layout
+
+```text
+.
+├── calendar.mbt                   # Read-only Gregorian CalendarDate / GameTime, O(1) epoch math, Weekday & try_* APIs
+├── types.mbt                      # Opaque TimelineEngine, RulesMeta, EnginePolicy, StoryRules, SaveData, AccelerationOptions
+├── static_events.mbt              # Immutable sorted StaticEventIndex[E], O(log E + K) binary search & rule validators
+├── recurrence.mbt                 # Pure standalone RecurringRule helper (Daily/EveryNDays/Weekly/Monthly + budget guard)
+├── replay.mbt                     # Shared event scan, monotonic minute watermark & load validator
+├── schedule.mbt                   # Static, recurring & dynamic merge plus per-scan revision index
+├── recurrence_seek.mbt            # Calendar seek without materializing skipped occurrences
+├── branch.mbt                     # Copy-on-write history, typed TimelineDiff and event traces
+├── simulation/                    # Independent, bounded breadth-first exploration
+├── planning.mbt                   # Bounded search and isolated plan execution
+├── paged_array.mbt                # Optional copy-on-write storage for large worlds
+├── acceleration.mbt               # Opt-in Incremental Frontier (E2 zero-double-replay), bounded checkpoints & eviction
+├── engine.mbt                     # Constructors, lightweight reads (clock_status/world_snapshot/memories_snapshot/rules_meta) & ops
+├── jump.mbt                       # Transactional date and minute jumps, previews and prefix rewind
+├── save_load.mbt                  # Versioned SaveData (format_version = 2) export & validated restoration
+├── calendar_wbtest.mbt            # Package-internal whitebox calendar defense-in-depth tests
+├── minute_jump_test.mbt           # Cutoff, carry, previews and save validation
+├── minute_parity_test.mbt         # Branch reuse and generated accelerated vs. full replay traces
+├── replay_wbtest.mbt              # Event prefix ownership and isolation
+├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
+├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
+├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.5.0)
+├── docs/
+│   ├── guide.md                   # Local installation, custom rules, API examples and migration
+│   ├── hackathon.md               # Deliverables, acceptance evidence and credits
+│   ├── DESIGN.md                  # Architecture, causality invariants and trade-offs
+│   ├── VERIFICATION.md            # Verification harness, multi-round AI red-team log, and benchmark tables
+│   ├── evidence/                  # Raw captured harness/benchmark logs & commit-anchored audit-trace.md
+│   └── demo-preview.png           # Interactive browser micro-sandbox screenshot
+├── examples/
+│   ├── class_sandbox/             # Scenario 1: High-Freedom 2012 Class Time Capsule Micro-Sandbox (Web Demo engine)
+│   ├── time_capsule/              # Scenario 2: Classic Time Capsule + JSON codec + 0.1->0.2 migrator + frozen v0.2.2 test
+│   ├── greenhouse/                # Scenario 3: Greenhouse Watering (static_events) + tests
+│   ├── shop_ledger/               # Scenario 4: Management Cashflow Replay (generate_recurring_events + static_events) + tests
+│   └── maze/                      # Scenario 5: Seeded maze, key inventory and timed gate (v0.5.0)
+├── cmd/
+│   ├── main/                      # Headless CLI demo (runs without browser)
+│   ├── verify/                    # Reproducible exhaustive 3.65M-date calendar + 4,096-scenario/262k-step differential harness
+│   ├── bench_fork/                # Clone and first-write benchmark for long histories
+│   ├── bench_pages/               # Flat vs paged grids and a 340-step search with 32 prior actions
+│   ├── bench_schedule/            # 100-year calendar and a changing 2,048-event schedule
+│   ├── bench_rewind/              # Short and deep rewind benchmarks
+│   └── bench/                     # Reproducible 3-round interleaved history (500/2k/10k) + event-density (1k/5k) benchmarks
+├── web_bridge/                    # MoonBit foreign_library ESM bridge (tc_* + sb_* + maze_* + lab_*) + target-conditional JS type guards
+├── web/                           # High-Freedom 2012 Class Sandbox HTML/CSS/JS UI + ESM package.json + Layer 3 guide_store.js
+├── scripts/
+│   ├── build-web.mjs              # Compiles MoonBit -> JS (--debug / --release) and syncs to web/gen/
+│   ├── export-maze.mjs            # Build the offline maze and greenhouse HTML
+│   ├── check-maze.mjs             # Compare maze waves with an independent BFS
+│   ├── check-lab.mjs              # Validate the greenhouse outcomes and branch isolation
+│   ├── check-archive.mjs          # Rebuild a clean ZIP standalone and in a workspace
+│   ├── check-package.mjs          # Check version, source files and generated bundle exclusion after a web build
+│   ├── check-bridge.mjs           # 40 automated adversarial probes (29 legacy tc_* + 11 v0.3 class_sandbox & guide probes)
+│   ├── verify-cross-version.mjs   # Frozen v0.2.2 / v0.4.0 vs working tree 768-scenario / 49,152-step SHA-256 differential verifier
+│   ├── bench-rewind.mjs           # Same workload on a local baseline commit and the working tree
+│   ├── bench.mjs                  # Reproducible latency & scaling benchmark suite
+│   └── serve-web.mjs              # Path-traversal-hardened local HTTP server for web/
+└── .github/workflows/
+    ├── stable_check.yml           # Tests, replay comparisons, browser and package checks
+    └── pages.yml                  # Verify and publish the three browser demos
+```

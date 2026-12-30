@@ -29,7 +29,7 @@ node scripts/serve-web.mjs
 
 ### 惰性周期
 
-传给 `start`、`try_start`、`load` 的参数都是可选的。也可以用 `validate_rules_and_events` 在启动前校验规则。示例沿用 README 的花园规则。
+传给 `start`、`try_start`、`load` 的参数都是可选的。也可以用 `validate_rules_and_events` 在启动前校验规则。示例沿用[接入指南中的花园规则](guide.md#花园规则)，可放在 `garden_test.mbt` 的测试函数里，定义 `rules` 之后。
 
 ```moonbit nocheck
 let noon : @timeline_engine.RecurringRule[GardenEvent] = {

@@ -28,6 +28,7 @@ for (const name of [
   'simulation/simulation.mbt', 'examples/maze/grid.mbt', 'examples/maze/movement.mbt',
   'web_bridge/maze.mbt', 'scripts/check-maze.mjs', 'scripts/export-maze.mjs',
   'web/maze.html', 'web/maze.css', 'web/maze.js', 'simulation/moon.pkg', 'examples/maze/moon.pkg',
+  'docs/guide.md', 'docs/hackathon.md', 'docs/VERIFICATION.md', 'docs/DESIGN.md',
   'docs/maze.md', 'docs/simulation.md', 'docs/maze-wave.gif', 'docs/maze-preview.png',
   'docs/evidence/simulation.log', 'docs/evidence/release-guards-v050.log',
 ]) assert.ok(paths.has(name), 'Missing file in package: ' + name);

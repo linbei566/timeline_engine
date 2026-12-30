@@ -38,13 +38,17 @@ try {
   console.log('PASS extracted ZIP: standalone build, repackage, maze, greenhouse and offline export');
 
   mkdirSync(app);
-  // Compile the same four snippets shown in the ZIP setup instructions.
-  const readme = readFileSync(join(engine, 'README.md'), 'utf8').replaceAll('\r\n', '\n');
-  const setup = readme.split('### 用本地 ZIP 接入')[1]?.split('### 从源码重建网页')[0];
-  assert.ok(setup, 'ZIP installation instructions missing');
-  const snippets = Array.from(setup.matchAll(/\x60{3}(?:text|moonbit nocheck)\n([^]*?)\x60{3}/g), m => m[1]);
-  assert.equal(snippets.length, 5, 'Expected one layout and four setup examples');
-  const [, work, mod, pkg, test] = snippets;
+  // Compile the instructions distributed in the ZIP. Extract examples from
+  // their documents so code in the quick start cannot drift from the tests.
+  const blocks = (file, stopBefore) => {
+    const source = readFileSync(join(engine, file), 'utf8').replaceAll('\r\n', '\n');
+    const md = stopBefore ? source.split(stopBefore)[0] : source;
+    const fences = /\x60{3}(?:text|moonbit(?: nocheck)?)\n([^]*?)\x60{3}/g;
+    return Array.from(md.matchAll(fences), m => m[1]);
+  };
+  const guide = blocks('docs/guide.md', '## Explore multiple timelines');
+  assert.equal(guide.length, 7, 'Expected the ZIP setup and garden examples');
+  const [, work, mod, pkg, test, gardenPkg, garden] = guide;
   assert.ok(mod.includes(`linbei566/timeline_engine@${version}`), 'ZIP example version differs');
   writeFileSync(join(temp, 'moon.work'), work);
   writeFileSync(join(app, 'moon.mod'), mod);
@@ -52,17 +56,18 @@ try {
   writeFileSync(join(app, 'smoke_test.mbt'), test);
   run(app, 'moon', 'test', 'smoke_test.mbt', '--target', 'js', '--deny-warn');
 
-  // Verify that an external package can use the optional simulator from
-  // the extracted ZIP with no dependency on the browser interface.
-  const sample = readFileSync(join(engine, 'docs', 'simulation.md'), 'utf8').replaceAll('\r\n', '\n');
-  const snippetsSim = Array.from(sample.matchAll(/\x60{3}moonbit\n([^]*?)\x60{3}/g), m => m[1]);
-  assert.equal(snippetsSim.length, 2, 'Expected imports and working example in simulation.md');
-  const sim = join(app, 'simulation_demo');
-  mkdirSync(sim);
-  writeFileSync(join(sim, 'moon.pkg'), snippetsSim[0]);
-  writeFileSync(join(sim, 'valve_test.mbt'), snippetsSim[1]);
-  run(sim, 'moon', 'test', 'valve_test.mbt', '--target', 'js', '--release', '--deny-warn');
-  console.log('PASS moon.work: external simulation consumer');
+  function testExample(dir, name, snippets) {
+    assert.equal(snippets.length, 2, 'Expected imports and test for ' + dir);
+    const example = join(app, dir);
+    mkdirSync(example);
+    writeFileSync(join(example, 'moon.pkg'), snippets[0]);
+    writeFileSync(join(example, name), snippets[1]);
+    run(example, 'moon', 'test', name, '--target', 'js', '--release', '--deny-warn');
+  }
+  testExample('quickstart', 'demo_test.mbt', blocks('README.md'));
+  testExample('garden', 'garden_test.mbt', [gardenPkg, garden]);
+  testExample('simulation_demo', 'valve_test.mbt', blocks('docs/simulation.md'));
+  console.log('PASS moon.work: README, garden and simulation examples');
 
   // The workspace has no debug output yet. An old standalone release bundle
   // must also be ignored even when it exists in the old default location.

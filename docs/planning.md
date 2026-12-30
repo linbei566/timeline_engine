@@ -4,6 +4,10 @@
 
 ## 用浏览器复现
 
+[在线试玩](https://linbei566.github.io/timeline_engine/lab.html) · [温室实机截图](lab-preview.png) · [离线版下载](https://github.com/linbei566/timeline_engine/releases/download/v0.5.0/maze-demo.html)
+
+如果使用本地源码，运行以下命令。
+
 ```sh
 node scripts/build-web.mjs --release
 node scripts/check-lab.mjs
@@ -38,8 +42,9 @@ node scripts/serve-web.mjs
 
 ## 在自己的世界中搜索
 
+以下片段接续[接入指南中的花园规则](guide.md#花园规则)。在 `garden_test.mbt` 中创建 `eng` 后、第一次跳转前插入。
+
 ```moonbit nocheck
-// 接续 README 中的 GardenWorld 示例，在第一次浇水前执行。
 let search = eng.search_plan(
   fn(clock, world) {
     if world.bloomed {

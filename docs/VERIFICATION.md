@@ -1,8 +1,31 @@
-# 工程验证闭环、多轮 AI 红队防错实录与性能基准（Verification & Benchmarks）
+# 测试数据与复现方法
 
-本文档完整记录 `linbei566/timeline_engine` 的自动化验证 Harness、真实执行的多轮独立 AI 红队审计与防回归实录，以及可一键复现的跨维度性能基准数据。
+[返回首页](../README.md) · [复现命令](#一键本地复现命令) · [性能基准](#性能基准索引) · [审计记录](evidence/audit-trace.md) · [问题与修复](#检查点与分支修复)
 
----
+## v0.5.0 测试摘要
+
+| 检查项 | 测试范围 | 结果与证据 |
+|---|---|---|
+| 跨平台测试 | JS、Wasm、Wasm-GC、Native | 各后端 152/152 通过。[Windows、Ubuntu](https://github.com/linbei566/timeline_engine/actions/runs/52643735825) 运行 Debug 和 Release，[macOS](https://github.com/linbei566/timeline_engine/actions/runs/52644438533/job/162954628571) 运行 Release |
+| 公历穷举 | 0001 年至 9999 年的 3,652,059 天 | [日期往返、闰年、每月天数和星期独立对照](../cmd/verify/main.mbt)全部通过 |
+| 时间线差分 | 16 种策略，4,096 个场景，262,144 步 | [验证程序](../cmd/verify/main.mbt)未发现差异。另做 8,192 次读档后启用加速的检查 |
+| 跨版本回放 | 分别对照 v0.2.2 和 v0.4.0，每组 768 个场景、49,152 步 | [逐字节比较](../scripts/verify-cross-version.mjs)两组均一致 |
+| 网页与推演 | 40 项桥接检查，18 组迷宫，62 个温室结果 | [实测日志](evidence/simulation.log)记录了 Debug 和 Release 的检查结果，包括 72,273 个迷宫节点和 78 次路径回放 |
+| 源码包接入 | 独立解压、加入 `moon.work`、从旧产物目录重新构建 | [打包检查](../scripts/check-package.mjs)与[解压回归](../scripts/check-archive.mjs)在独立目录执行 |
+
+152 是一套测试的数量。同一套测试在多个平台和构建模式下重复运行，表中没有把它们相加。日期、差分步数和网页对照另行统计。
+
+## 性能基准索引
+
+不同测试采用不同的世界大小、初始历史和操作分布。下列链接给出每组输入、对照方法和结果。历史版本的体积与耗时见文末第 3 节，也可以查看[原始日志索引](evidence/audit-trace.md)。
+
+| 关注点 | 实测与边界 |
+|---|---|
+| 创建分支的成本 | [4,096 条行动下的纯复制和首次写入](scheduling.md#分支复制的实际成本)，对照默认检查点间隔与关闭检查点两种配置 |
+| 大世界的内存复制 | [512 × 512 地图](paged-world.md#复现实测)，对照局部写入与全图覆盖 |
+| 反事实推演 | [340 步搜索](planning.md#推演成本)，包含短历史平铺数组开启加速后变慢的反例 |
+| 事件调度 | [周期日程和版本键](scheduling.md#可复现的测量)与[短窗口复制次数](dynamic-windows.md#可复现实测)，包括频繁改期的开销 |
+| 长历史回拨 | [深浅回拨](rewind-benchmark.md)和[按事件工作量保存检查点](adaptive-checkpoints.md#可复现的回拨对照)，对照相同目标时刻的重放量 |
 
 ## 多分支推演验证
 
@@ -15,7 +38,7 @@ node scripts/check-maze.mjs
 node scripts/check-lab.mjs
 ```
 
-[本地运行输出](evidence/simulation.log)包含 11 项专项测试及两次网页接口对照。v0.5.0 共 152 项测试，含基础库的 141 项、[推演模块](../simulation/simulation_test.mbt)的 6 项与[迷宫规则](../examples/maze/maze_wbtest.mbt)的 5 项。JS、Wasm、Wasm-GC 的 Debug 和 Release 六组分别通过。Native 仅做了类型检查。
+[本地运行输出](evidence/simulation.log)包含 11 项专项测试及两次网页接口对照。v0.5.0 共 152 项测试，含基础库的 141 项、[推演模块](../simulation/simulation_test.mbt)的 6 项与[迷宫规则](../examples/maze/maze_wbtest.mbt)的 5 项。JS、Wasm、Wasm-GC 的 Debug 和 Release 六组分别通过。本地 Native 仅做类型检查，实际运行结果见上方跨平台 CI。
 
 | 要验证的行为 | 操作与预期结果 |
 |---|---|
@@ -36,12 +59,12 @@ node scripts/check-lab.mjs
 - [分支隔离](../fork_parity_test.mbt)在两套策略下各执行 150 步，每步将六个会话和独立读档对照。[推演测试](../planning_test.mbt)覆盖回溯搜索、预算边界、同 ID 事件分歧、拒绝和失败回滚。
 - `cmd/verify` 校验 3,652,059 个日期、262,144 步差分与 8,192 次读档加速。分别以 `v0.2.2` 和 `v0.4.0` 为基线，运行 `node scripts/verify-cross-version.mjs --baseline <tag> --target wasm-gc`，各 49,152 步的输出逐字节一致。
 - 两种 JS 构建模式都通过 40 项桥接探针、[温室检查](../scripts/check-lab.mjs)和[迷宫对照](../scripts/check-maze.mjs)。Edge 159 在 1280 × 900 和 375 × 812 下用鼠标坐标点击两种同分钟顺序，核对命中目标和 11:54、11:55 两个结果，并验证预览、回拨、复制分支和一万次行动。
-- [打包检查](../scripts/check-package.mjs)在生成浏览器文件后运行，核对两份 README、版本、引擎源码和网页构建脚本，要求包内不含 `web/gen/`。另在本地解压生成的 0.5.0 源码包，通过 `moon.work` 在独立项目验证 README 和推演用例，以及派生 `Eq`、`Debug` 的分页世界。三个后端各通过 2 项 Release 测试。解压后从源码重新构建网页，桥接和温室测试均通过。
+- [打包检查](../scripts/check-package.mjs)在生成浏览器文件后运行，核对两份 README、接入与验收文档、版本、引擎源码和网页构建脚本，要求包内不含 `web/gen/`。另在本地解压生成的 0.5.0 源码包，通过 `moon.work` 在独立项目验证 README 和推演用例，以及派生 `Eq`、`Debug` 的分页世界。三个后端各通过 2 项 Release 测试。解压后从源码重新构建网页，桥接和温室测试均通过。
 - 基准和适用范围见[分支复制](scheduling.md#分支复制的实际成本)、[分页世界](paged-world.md)、[动态事件](dynamic-windows.md)和[检查点](adaptive-checkpoints.md)。计时仅作本机对照，回调次数与世界结果由测试校验。
 
 [检查点与分支修复](#检查点与分支修复) · [候选包与搜索修复](#候选包与搜索修复) · [本地复测输出](evidence/release-guards-v050.log)
 
-[源码包回归](../scripts/check-archive.mjs)会重新生成 ZIP 并解压到独立临时目录。先在没有根目录 `.moonignore` 的源码包中构建网页和自检，再将这个目录和带版本依赖的消费项目加入同一个 `moon.work`。分别测试全新 Debug 构建和旧位置留有过期文件的 Release 构建，逐字节比较网页实际使用的文件与编译器报告的产物。两个搜索限制同时触发时的优先级由[搜索测试](../planning_test.mbt)单独覆盖。
+[源码包回归](../scripts/check-archive.mjs)会重新生成 ZIP 并解压到独立临时目录。它直接从包内文档提取示例，运行首页的温室回溯、接入指南中的自定义花园和推演模块的逐层探索。先在没有根目录 `.moonignore` 的源码包中构建网页和自检，再将这个目录和带版本依赖的消费项目加入同一个 `moon.work`。分别测试全新 Debug 构建和旧位置留有过期文件的 Release 构建，逐字节比较网页实际使用的文件与编译器报告的产物。两个搜索限制同时触发时的优先级由[搜索测试](../planning_test.mbt)单独覆盖。
 
 ## v0.4.0 本地验证
 
@@ -66,6 +89,23 @@ flowchart TD
 
 ### 一键本地复现命令
 
+在项目根目录执行。需要 MoonBit CLI 与 Node.js 18+。完整的 `--target all` 测试需要本机 C 编译器。只有源码 ZIP 时可先执行第一组命令。跨版本对照需要带对应标签的 Git 仓库。解压检查在 Windows 使用 `tar.exe`，其他平台使用 `unzip`。
+
+```bash
+moon check --target all --deny-warn
+moon test --target js --release
+moon test --target wasm-gc --release
+moon test --target wasm --release
+node scripts/build-web.mjs --release
+node scripts/check-bridge.mjs
+node scripts/check-maze.mjs
+node scripts/check-lab.mjs
+node scripts/check-package.mjs
+node scripts/check-archive.mjs
+```
+
+以下命令覆盖全后端、版本对照和独立基准。
+
 ```bash
 moon check --deny-warn
 moon fmt && moon info
@@ -76,12 +116,15 @@ moon run cmd/verify --target wasm-gc --release
 node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
+node scripts/check-maze.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
 node scripts/check-maze.mjs
 node scripts/export-maze.mjs
 node scripts/check-package.mjs
 node scripts/check-archive.mjs
+moon run cmd/bench_schedule --target js --release
 moon run cmd/bench_pages --target js --release
+node scripts/bench-rewind.mjs
 node scripts/bench-rewind.mjs --workload fork --baseline v0.4.0
 moon run cmd/bench --target js --release
 node scripts/bench.mjs
@@ -157,7 +200,7 @@ moon package --list
 | **P1-1 · 解压后自检**。解压首份 ZIP，构建网页，再执行 `node scripts/check-package.mjs`，出现 `Unexpected package file: web/gen/web_bridge.js`。 | 原 ZIP 本身未夹带这个文件。它也没有根目录的 `.moonignore`，所以再次打包会包含刚生成的 JS。[构建脚本](../scripts/build-web.mjs)在生成目录中补建缺失的忽略规则，保留用户已有配置。 | [解压重建测试](../scripts/check-archive.mjs)从真实 ZIP 构建网页并重新打包。文件清单仍排除 `web/gen/`，桥接与温室检查通过。 |
 | **P2-1 · 两种预算同时用尽**。仍有候选时，将深度和步数都设为 0 或都设为 1。没有兄弟分支时返回 `DepthLimit`，有兄弟分支时可能返回 `StepLimit`。 | [搜索循环](../planning.mbt)在最后一个栈帧弹出后也检查被截断的选择。若仍有未探索选项且步数耗尽，统一返回 `StepLimit`。 | [搜索边界测试](../planning_test.mbt)旧代码 5/7，修复后 7/7。最后一步达标仍是 `Found`，全部选项确实走完仍是 `Exhausted`。 |
 | **P2-2 · 工作区网页构建**。将源码作为 `moon.work` 成员。新目录找不到产物，留有旧文件时还可能错误复制旧版。 | [构建脚本](../scripts/build-web.mjs)读取本次构建返回的 JSON，按完整包名和 JS 后端匹配唯一产物，使用编译器报告的绝对路径。 | [工作区回归](../scripts/check-archive.mjs)先验证全新 Debug 构建，再向旧位置写入会抛错的文件。Release 输出须与当次编译产物逐字节相同。 |
-| **P3-1 · 本地依赖声明**。工作区已列出两个成员，应用仍无法导入库。 | [接入说明](../README.md#用本地-zip-接入)补上消费方 `moon.mod` 的版本依赖，并区分工作区成员、模块依赖和包导入。 | [源码包测试](../scripts/check-archive.mjs)直接从包内 README 提取四段配置与测试代码，创建独立项目并编译运行。 |
+| **P3-1 · 本地依赖声明**。工作区已列出两个成员，应用仍无法导入库。 | [接入说明](guide.md#用本地-zip-接入)补上消费方 `moon.mod` 的版本依赖，并区分工作区成员、模块依赖和包导入。 | [源码包测试](../scripts/check-archive.mjs)从包内接入指南提取配置与测试，创建独立项目，同时编译运行首页、花园和推演示例。 |
 
 独立终审报告另记录了 112,640 步多分支差分、约 4,420 次搜索结果对照和 5,120 次合法存档往返。这些是外部审计工作量，不计入本仓库的单元测试总数。当前可复跑的检查和结果见[专项复测日志](evidence/release-guards-v050.log)。
 
