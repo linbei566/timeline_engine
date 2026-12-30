@@ -4,7 +4,7 @@
 
 ## 从一次选择到两条时间线
 
-打开[在线迷宫](https://linbei566.github.io/timeline_engine/maze.html)或下载[离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.0/maze-demo.html)。选「大型」和「限时闸门」，保留种子 `2130`，点「重置」再点「单步」。入口的一个光点变成两个，时钟从第 0 分钟走到第 1 分钟。
+打开[在线迷宫](https://linbei566.github.io/timeline_engine/maze.html)或下载[离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.1/maze-demo.html)。选「大型」和「限时闸门」，保留种子 `2130`，点「重置」再点「单步」。入口的一个光点变成两个，时钟从第 0 分钟走到第 1 分钟。
 
 在仓库中新建一个测试包，或使用已依赖 `linbei566/timeline_engine@0.5.0` 的项目。把下面这段放进 `moon.pkg`。
 

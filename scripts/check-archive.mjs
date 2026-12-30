@@ -67,7 +67,8 @@ try {
   testExample('quickstart', 'demo_test.mbt', blocks('README.md'));
   testExample('garden', 'garden_test.mbt', [gardenPkg, garden]);
   testExample('simulation_demo', 'valve_test.mbt', blocks('docs/simulation.md'));
-  console.log('PASS moon.work: README, garden and simulation examples');
+  testExample('json_save', 'save_test.mbt', blocks('docs/save-json.md', '## 自定义格式'));
+  console.log('PASS moon.work: README, garden, simulation and JSON save examples');
 
   // The workspace has no debug output yet. An old standalone release bundle
   // must also be ignored even when it exists in the old default location.

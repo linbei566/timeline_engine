@@ -1,9 +1,16 @@
 # Changelog
 
 All notable changes to `linbei566/timeline_engine` are documented in this file.
-`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.5.0`.
+`SaveData` keeps **`format_version = 2`** from `v0.2.0` through `v0.5.1`.
 
 ---
+
+## [0.5.1] - 2026-12-30
+
+- Added the optional [`save_json` package](docs/save-json.md) for `SaveData[A, M]`. Use derived JSON traits or supply custom payload functions. No new root-package dependency.
+- The greenhouse now demonstrates a complete JSON round trip. Time Capsule and Class Sandbox share envelope handling while retaining their existing payload tags and key order.
+- Retained save format v2. Readers reject duplicate object keys, malformed counters and over-deep payloads. Always load with the intended story rules and schedule after decoding.
+- Added a [two-way compatibility check](scripts/check-save-compat.mjs) against v0.5.0, including resumed gameplay. The condensed README and archive checks now cover the published quick start and JSON example.
 
 ## [0.5.0] - 2026-12-30
 

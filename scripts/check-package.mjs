@@ -25,6 +25,9 @@ const paths = new Set(output.split(/\r?\n/).map(s => s.trim().replaceAll('\\', '
 for (const name of [
   'moon.mod', 'moon.pkg', 'LICENSE', 'README.mbt.md', 'branch.mbt', 'planning.mbt',
   'paged_array.mbt', 'web_bridge/lab_search.mbt', 'scripts/build-web.mjs', 'scripts/check-archive.mjs', 'web/lab.html',
+  'save_json/moon.pkg', 'save_json/codec.mbt', 'save_json/read.mbt', 'save_json/pkg.generated.mbti',
+  'internal/save_wire/moon.pkg', 'internal/save_wire/envelope.mbt', 'internal/save_wire/text.mbt',
+  'docs/save-json.md', 'scripts/check-save-compat.mjs',
   'simulation/simulation.mbt', 'examples/maze/grid.mbt', 'examples/maze/movement.mbt',
   'web_bridge/maze.mbt', 'scripts/check-maze.mjs', 'scripts/export-maze.mjs',
   'web/maze.html', 'web/maze.css', 'web/maze.js', 'simulation/moon.pkg', 'examples/maze/moon.pkg',

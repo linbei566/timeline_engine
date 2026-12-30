@@ -2,7 +2,7 @@
 
 用 MoonBit 编写的游戏时间线引擎，无第三方依赖。跳到未来时，它会结算沿途发生的事件。回到过去时，它会撤销之后的行动，重新计算世界状态，同时保留角色的记忆。
 
-**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [下载离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.0/maze-demo.html)
+**[▶ 在线试玩流光迷宫](https://linbei566.github.io/timeline_engine/maze.html)** · [温室实验室](https://linbei566.github.io/timeline_engine/lab.html) · [班级时间胶囊](https://linbei566.github.io/timeline_engine/) · [下载离线演示](https://github.com/linbei566/timeline_engine/releases/download/v0.5.1/maze-demo.html)
 
 [安装与使用](#install--quick-start) · [测试与性能](#测试与性能) · [黑客松验收](docs/hackathon.md) · [Developer guide](docs/guide.md)
 
@@ -22,10 +22,10 @@
 
 ## Install & Quick Start
 
-在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [v0.5.0](https://mooncakes.io/docs/linbei566/timeline_engine)。
+在 [MoonBit](https://www.moonbitlang.com/download/) 项目中安装 [v0.5.1](https://mooncakes.io/docs/linbei566/timeline_engine)。
 
 ```sh
-moon add linbei566/timeline_engine@0.5.0
+moon add linbei566/timeline_engine@0.5.1
 ```
 
 用内置温室试一次回溯。把这行导入加到测试包的 `moon.pkg`。
@@ -54,11 +54,11 @@ test "回到过去开阀，植物存活，角色依然记得它曾经枯萎" {
 
 接入自己的游戏时，导入 `"linbei566/timeline_engine"`，用 `StoryRules` 定义行动、事件和记忆。需要同时探索多个选项时，再导入 `"linbei566/timeline_engine/simulation"`。
 
-[从零编写游戏规则](docs/guide.md#花园规则) · [本地 ZIP 接入](docs/guide.md#用本地-zip-接入) · [构建网页](docs/guide.md#从源码重建网页)
+[JSON 存读档](docs/save-json.md) · [从零编写游戏规则](docs/guide.md#花园规则) · [本地 ZIP 接入](docs/guide.md#用本地-zip-接入) · [构建网页](docs/guide.md#从源码重建网页)
 
 ## 测试与性能
 
-v0.5.0 的 JS、Wasm、Wasm-GC 和 Native 测试均通过 **152/152**。另有 **262,144 步**随机差分验证，检查加速与完整回放的结果是否一致。
+v0.5.1 在 JS、Wasm、Wasm-GC 上均通过 **161/161** 项测试。另有 **262,144 步**差分验证和[新旧版双向读档测试](docs/save-json.md#兼容性验证)。
 
 **[详细测试数据与复现命令](docs/VERIFICATION.md)** · [性能基准](docs/VERIFICATION.md#性能基准索引) · [审计发现与修复](docs/VERIFICATION.md#检查点与分支修复) · [CI 记录](https://github.com/linbei566/timeline_engine/actions/workflows/stable_check.yml)
 

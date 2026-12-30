@@ -4,7 +4,7 @@
 
 ## 用浏览器复现
 
-[在线试玩](https://linbei566.github.io/timeline_engine/lab.html) · [温室实机截图](lab-preview.png) · [离线版下载](https://github.com/linbei566/timeline_engine/releases/download/v0.5.0/maze-demo.html)
+[在线试玩](https://linbei566.github.io/timeline_engine/lab.html) · [温室实机截图](lab-preview.png) · [离线版下载](https://github.com/linbei566/timeline_engine/releases/download/v0.5.1/maze-demo.html)
 
 如果使用本地源码，运行以下命令。
 

@@ -18,7 +18,7 @@
 | 自动检查、构建和测试 | [GitHub Actions](https://github.com/linbei566/timeline_engine/actions/workflows/stable_check.yml) · [源码包回归](../scripts/check-archive.mjs) |
 | 可运行示例 | [三项原始场景](#三个申报场景的验收结果) · [班级沙盒](https://linbei566.github.io/timeline_engine/) · [班级截图](demo-preview.png) · [迷宫](maze.md) |
 | 核心路径覆盖 | [完整验证记录](VERIFICATION.md) · [复测输出](evidence/release-guards-v050.log) |
-| 包发布 | [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.5.0](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.0) |
+| 包发布 | [Mooncakes](https://mooncakes.io/docs/linbei566/timeline_engine) · [v0.5.1](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.1) |
 | 许可证 | [Apache-2.0](../LICENSE) · [模块声明](../moon.mod) |
 
 ### 申报目标与实际交付
@@ -41,6 +41,8 @@
 | [时间胶囊](../examples/time_capsule/time_capsule_test.mbt) | 角色问出答案后回溯。聊天记录消失，角色仍记得答案。封存“苹果”并打赌，2026 年同桌欠主角一瓶可乐。 | 改为封存“梨”，再到同一天，主角反欠同桌一瓶可乐。 |
 | [温室浇水](../examples/greenhouse/greenhouse_test.mbt) | 第 1 天未开阀，跳到第 3 天，植物枯萎。 | 回到第 1 天开阀，再跳到第 3 天，植物存活。 |
 | [小卖部账本](../examples/shop_ledger/shop_ledger_test.mbt) | 提价后未补货，第 10 天扣租后现金余额为 **−50**。 | 回到第 3 天调价并补货，同一结算期末现金余额为 **320**。 |
+
+**v0.5.1** · [通用 JSON 存档](save-json.md)在时间胶囊和班级沙盒中共用 v2 读写逻辑。温室演示如何用自动派生的行动与记忆类型存档。
 
 **v0.5.0** · [温室推演](planning.md)自动寻找最晚的开阀时间，定位首次出现不同结果的事件。还可用[分页快照](paged-world.md)、[分支复制](scheduling.md#分支复制的实际成本)和[按工作量保存检查点](adaptive-checkpoints.md)降低试走和回拨开销。存档仍为 v2。
 

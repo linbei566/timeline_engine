@@ -190,7 +190,7 @@ sequenceDiagram
 | **存档安全边界与校验范围** | 纯客户端存档校验提供**结构检查、版本检查、规则一致性、确定性重放与部分历史可达性必要条件筛查**（如 `jumps_used == 0` 连续序号、不相交缺口/重叠下界、末日保留动作与多日 `ApplyAtStart` 锁时分 2 次回溯下界），**不宣称证明任意手工篡改存档的完整历史可达性**，亦不替代服务端反作弊 | 联网/竞技场景在服务端做权威计次、结算与签名票据 |
 | **泛型载荷、深拷贝与 `memory_key` 契约** | `TimelineEngine` 内部全封闭；默认约定 `A`/`E`/`M` 为不可变值类型，含可变容器时必须通过可选 `clone_action`/`clone_event`/`clone_memory` 实现全边界深隔离，且 `clone_memory` 须保持 `Eq` 与 `memory_key` 输出一致；只读回调不得原地篡改 `W`。<br>启用可选 `memory_key`（`start`/`try_start`/`load`）时，调用方须保证键函数**确定、稳定、无副作用**且满足 `m1 == m2 => memory_key(m1) == memory_key(m2)`；良好键分布下单次去重期望 `O(1)`，桶内扫描最坏 `O(B)`（`B` 为桶长），全碰撞时累计插入退化至 `O(M²)`；未提供 `memory_key` 保持旧版线性查找；`load()` 须重新传入 `memory_key` 才能恢复索引加速 | 未来若语言层出现通用深拷 trait 可进一步简化接入 |
 | **长历史、检查点与高事件密度复杂度** | 独占历史时，加速态活前沿非落点步推进与 `world_snapshot()` 为 `O(W)`（不随 `N`、`E` 增长），`clock_status()` 为 `O(1)`，`view()` 固有输出成本为 `O(W + N + E + M)`；每 `I` 步快照复制 `O(W)`，检查点各自仅存一个事件计数；固定日程接入 `static_events` 后窗口查找由 `O(E²)` 降至 `O(log E + K)`；`load()` 后开加速零二次重放（E2）；`history_epoch` 为会话内修订号（`start`/`load` 归零，宿主切换会话需重置游标） | 业务层超长聊天记录可配合分块数组降低 `O(W)` 深拷贝成本 |
-| **事件调度表达力与终止性** | 固定事件用 `static_events`，周期事件用 `recurring_rules`，可取消事件用 `scheduled_events(world)`，三路逐事件合并并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | 评估通用 JSON 编解码工具与宿主分支持久化需求 |
+| **事件调度表达力与终止性** | 固定事件用 `static_events`，周期事件用 `recurring_rules`，可取消事件用 `scheduled_events(world)`，三路逐事件合并并约定有限窗口内可达动态事件有限；同时支持可选 `max_events_per_minute` 可组合单分钟事件预算护栏（加速/非加速/`load()` 完全等价）防无限事件链；提供 `CalendarDate::weekday()` 与独立规则自检 `validate_rules_and_events` | [JSON 存档](save-json.md)由子包提供，分支持久化策略留给宿主 |
 | **静态演示服务器** | [serve-web.mjs](../scripts/serve-web.mjs) 使用 `path.relative` + `realpathSync` 阻断目录穿越，仅定位本地开发演示 | 生产部署直接托管静态文件到任意标准 Web/CDN 服务 |
 
 ---
@@ -207,6 +207,8 @@ sequenceDiagram
 ├── schedule.mbt                   # Static, recurring & dynamic merge plus per-scan revision index
 ├── recurrence_seek.mbt            # Calendar seek without materializing skipped occurrences
 ├── branch.mbt                     # Copy-on-write history, typed TimelineDiff and event traces
+├── save_json/                     # Optional v2 save codec with derived and custom payloads
+├── internal/save_wire/            # Shared wire layout and string handling for existing formats
 ├── simulation/                    # Independent, bounded breadth-first exploration
 ├── planning.mbt                   # Bounded search and isolated plan execution
 ├── paged_array.mbt                # Optional copy-on-write storage for large worlds
@@ -220,7 +222,7 @@ sequenceDiagram
 ├── replay_wbtest.mbt              # Event prefix ownership and isolation
 ├── engine_test.mbt                # Core domain-agnostic black-box & red-team regression tests
 ├── v030_test.mbt                  # v0.3.0 encapsulation, E2, static index, recurrence & 1,000-event 16-policy migration tests
-├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.5.0)
+├── CHANGELOG.md                   # User-facing release history & upgrade notes (v0.1.0 .. v0.5.1)
 ├── docs/
 │   ├── guide.md                   # Local installation, custom rules, API examples and migration
 │   ├── hackathon.md               # Deliverables, acceptance evidence and credits
@@ -250,6 +252,7 @@ sequenceDiagram
 │   ├── check-maze.mjs             # Compare maze waves with an independent BFS
 │   ├── check-lab.mjs              # Validate the greenhouse outcomes and branch isolation
 │   ├── check-archive.mjs          # Rebuild a clean ZIP standalone and in a workspace
+│   ├── check-save-compat.mjs      # Byte and replay comparison against v0.5.0
 │   ├── check-package.mjs          # Check version, source files and generated bundle exclusion after a web build
 │   ├── check-bridge.mjs           # 40 automated adversarial probes (29 legacy tc_* + 11 v0.3 class_sandbox & guide probes)
 │   ├── verify-cross-version.mjs   # Frozen v0.2.2 / v0.4.0 vs working tree 768-scenario / 49,152-step SHA-256 differential verifier

@@ -6,11 +6,11 @@
 
 `timeline_engine` is a zero-dependency MoonBit library for deterministic game clocks, scheduled events and timeline replay. It targets JavaScript, Wasm, Wasm-GC and Native.
 
-Run `moon add linbei566/timeline_engine@0.5.0` in your MoonBit module. Import the root package for timeline operations. The optional [`simulation` package](simulation.md) explores multiple choices one layer at a time. For a runnable example using the included greenhouse rules, follow the [quick start](../README.md#install--quick-start).
+Run `moon add linbei566/timeline_engine@0.5.1` in your MoonBit module. Import the root package for timeline operations. The optional [`simulation` package](simulation.md) explores multiple choices one layer at a time. For a runnable example using the included greenhouse rules, follow the [quick start](../README.md#install--quick-start).
 
 ## 本地源码
 
-如果你拿到的是[发布页的源码包](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.0)，可以在本地工作区接入，无需先从 Mooncakes 安装。
+如果你拿到的是[发布页的源码包](https://github.com/linbei566/timeline_engine/releases/tag/v0.5.1)，可以在本地工作区接入，无需先从 Mooncakes 安装。
 
 ### 用本地 ZIP 接入
 
@@ -37,7 +37,7 @@ members = ["engine", "consumer"]
 
 ```text
 name = "example/consumer"
-import { "linbei566/timeline_engine@0.5.0", }
+import { "linbei566/timeline_engine@0.5.1", }
 ```
 
 在 `consumer/moon.pkg` 导入包。这个例子仅在测试中使用它，业务代码也需要时去掉末尾的 `for "test"`。
@@ -196,6 +196,10 @@ Import `"linbei566/timeline_engine/simulation" @sim` in your `moon.pkg` for step
 - [Simulation API and example](simulation.md) · [Maze rules](../examples/maze/movement.mbt) · [Greenhouse comparison](../web_bridge/lab_search.mbt)
 - Use a state key only when merging equal keys preserves the question you want to answer. The maze keeps the first arrival per state. The greenhouse retains every start time.
 
+## JSON saves (v0.5.1)
+
+Import `"linbei566/timeline_engine/save_json" @saves` in your package. With `ToJson` and `FromJson` on both action and memory types, call `@saves.encode(engine.save())` and `@saves.decode(raw)`. Pass the decoded value to `TimelineEngine::load` with the trusted rules and schedules. Existing payload formats can use `encode_with` and `decode_with` instead. See the [tested example and limits](save-json.md).
+
 ## Counterfactual plans and event traces (v0.5.0)
 
 - `search_plan(decide, max_steps=..., max_depth=...)` explores choices in host order. A found plan can be replayed with `try_plan(steps)` on an isolated branch. A budget cutoff and an exhausted candidate tree have separate results.
@@ -290,4 +294,4 @@ fn preview_example(
 
 - **Client-side save contract**: Validation guarantees structural, version, rule consistency, deterministic replay, and sound necessary-condition screening for chronological/rewind bounds (not a complete proof of full historical reachability for arbitrary tampered saves); competitive online anti-cheat requires server-authoritative counters and signatures.
 - **CI runner coverage**: `ubuntu-latest` and `windows-latest` run automatically on every push/PR; `macos-latest` is kept as manual `workflow_dispatch` to avoid free-tier queue cancellations.
-- **Remaining work**: A generic JSON codec toolkit beyond the existing story-specific codecs. Branch storage, labels and merge policy stay with the host.
+- Use [save_json](save-json.md) to encode and decode v2 saves. Your application chooses where to store a branch and how to label or merge it.

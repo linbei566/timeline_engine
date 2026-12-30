@@ -87,6 +87,7 @@ jobs:
           moon run cmd/verify --target wasm-gc --release
           node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
           node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
+          node scripts/check-save-compat.mjs
           node scripts/build-web.mjs --debug
           node scripts/check-bridge.mjs
           node scripts/check-lab.mjs
@@ -142,6 +143,7 @@ jobs:
           moon run cmd/verify --target wasm-gc --release
           node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
           node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
+          node scripts/check-save-compat.mjs
           node scripts/build-web.mjs --release
           node scripts/check-bridge.mjs
           node scripts/check-lab.mjs

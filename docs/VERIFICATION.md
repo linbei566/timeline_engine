@@ -2,6 +2,12 @@
 
 [返回首页](../README.md) · [复现命令](#一键本地复现命令) · [性能基准](#性能基准索引) · [审计记录](evidence/audit-trace.md) · [问题与修复](#检查点与分支修复)
 
+## v0.5.1 JSON 存档
+
+在基础库的 152 项测试上新增 9 项。[通用编解码](../save_json/roundtrip_test.mbt)覆盖 16 种时间策略与 3 种跳转额度组合、跨闰日、可变载荷和自定义格式。[边界检查](../save_json/validation_test.mbt)覆盖版本、非法计数、容量、嵌套、重复键和回调错误。另有[温室读档后回拨](../examples/greenhouse/greenhouse_test.mbt)与[时间胶囊导出校验](../examples/time_capsule/time_capsule_test.mbt)。
+
+[双向读档验证](save-json.md#兼容性验证)用同一套动作生成两个示例的 v0.5.0 和 v0.5.1 存档，并验证交叉加载和后续行动。[打包检查](../scripts/check-archive.mjs)在独立消费者项目中编译本页链接的存读档示例。原有 v0.5.0 测试记录保留在下方。
+
 ## v0.5.0 测试摘要
 
 | 检查项 | 测试范围 | 结果与证据 |
@@ -115,6 +121,7 @@ moon run cmd/main --target js
 moon run cmd/verify --target wasm-gc --release
 node scripts/verify-cross-version.mjs --baseline v0.2.2 --target wasm-gc
 node scripts/verify-cross-version.mjs --baseline v0.4.0 --target wasm-gc
+node scripts/check-save-compat.mjs
 node scripts/build-web.mjs --debug && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
 node scripts/check-maze.mjs
 node scripts/build-web.mjs --release && node scripts/check-bridge.mjs && node scripts/check-lab.mjs
